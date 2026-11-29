@@ -170,6 +170,7 @@ class SerialBatchBundle:
 			)
 			return
 
+		storage_location = self.sle.get("storage_location")
 		sn_doc = SerialBatchCreation(
 			{
 				"item_code": self.item_code,
@@ -187,6 +188,7 @@ class SerialBatchBundle:
 				"is_packed": self.is_packed_entry(),
 				"make_bundle_from_sle": 1,
 				"sle": self.sle,
+				**({"storage_location": storage_location} if storage_location else {}),
 			}
 		).make_serial_and_batch_bundle()
 
