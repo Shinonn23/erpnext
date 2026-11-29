@@ -14,8 +14,6 @@
   {"role": "Stock User"},
   {"role": "Stock Manager"},
   {"role": "Accounts User"},
-  {"role": "Accounts Manager"},
-  {"role": "Managing Director"},
-  {"role": "Chief Executive Officer"}
+  {"role": "Accounts Manager"}
  ]
 }

@@ -88,11 +88,6 @@ def get_withholding_category_choices(company, date=None, direction="Pay"):
 def create_tax_invoice_on_gl_tax(doc, method):
 	if doc.flags.from_repost:
 		return
-	# Auto create Tax Invoice only when account equal to tax account.
-	setting = get_thai_tax_settings(doc.company)
-	doctype = False
-	tax_amount = 0.0
-
 	# Check if the voucher is a tax invoice related doctypes
 	if doc.voucher_type not in [
 		"Sales Invoice",
@@ -102,6 +97,15 @@ def create_tax_invoice_on_gl_tax(doc, method):
 		"Journal Entry",
 	]:
 		return
+
+	from erpnext.regional.thailand.runtime import is_enabled
+
+	if not is_enabled(doc.company):
+		return
+	# Resolve settings only for supported vouchers in an enabled company.
+	setting = get_thai_tax_settings(doc.company)
+	doctype = False
+	tax_amount = 0.0
 
 	voucher = frappe.get_doc(doc.voucher_type, doc.voucher_no)
 

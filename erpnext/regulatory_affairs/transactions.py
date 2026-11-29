@@ -219,26 +219,11 @@ def _lookup_mapping(item_code, coverage_date, warn_only, reported):
 		return AMBIGUOUS
 
 
-_SYSTEM_RUN_FLAGS = ("in_migrate", "in_install", "in_patch", "in_import", "in_setup_wizard")
-_SCHEDULED_JOB = "frappe.core.doctype.scheduled_job_type.scheduled_job_type.run_scheduled_job"
-
-
-def _is_administrator():
-	"""Administrator does everything (Siwat, 6 Nov 2026, for his testing): Administrator at the desk, never a system
-	run as Administrator (migrate, patch, install, data import, a scheduled job such as Auto Repeat or Subscription
-	making a Sales Invoice), which stays blocked like everyone (the app's ``workflows/superuser.is_system_run``)."""
-	try:
-		if frappe.session.user != "Administrator":
-			return False
-	except RuntimeError:  # no session bound (an offline test)
-		return False
-	try:
-		if any(frappe.flags.get(flag) for flag in _SYSTEM_RUN_FLAGS):
-			return False
-		job = getattr(frappe.local, "job", None)
-	except RuntimeError:  # nothing else bound (an offline test): not a system run
-		return True
-	return not (job and job.get("method") == _SCHEDULED_JOB)
+def is_transaction_exempt(doc=None):
+	"""Ask installed policy providers; without a provider every blocking message is enforced."""
+	return any(
+		frappe.get_attr(handler)(doc) for handler in frappe.get_hooks("regulatory_transaction_exemptions")
+	)
 
 
 def report_messages(reported, *, warn_only, doc=None, item_codes=(), force_block=False):
@@ -247,8 +232,10 @@ def report_messages(reported, *, warn_only, doc=None, item_codes=(), force_block
 		return
 
 	body = "<br>".join(display_message(message) for message in reported)
-	# Administrator's testing exemption does not apply to Items explicitly assessed Required.
-	blocking = not warn_only and has_blocking_message(reported) and (force_block or not _is_administrator())
+	# Required-product blocks cannot be relaxed by an installed policy provider.
+	blocking = (
+		not warn_only and has_blocking_message(reported) and (force_block or not is_transaction_exempt(doc))
+	)
 	advice = what_to_do(doc, blocking=blocking, warn_only=warn_only)
 	if advice:
 		body += "<br><br>" + advice

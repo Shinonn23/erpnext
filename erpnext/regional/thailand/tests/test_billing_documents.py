@@ -70,7 +70,9 @@ class TestDoctypeJson(unittest.TestCase):
 			self.assertEqual(rows["Accounts User"].get(right), 1, right)
 
 	def test_hook_closes_purchase_billing_on_submit_and_cancel(self):
-		hooks = (DOCTYPES.parents[1] / "hooks.py").read_text()
+		from connect_diagnostics_setup.setup import thailand
+
+		hooks = Path(thailand.__file__).read_text()
 		handler = "purchase_billing.update_purchase_billing_outstanding_amount"
 		self.assertEqual(hooks.count(handler), 2)
 		self.assertEqual(hooks.count("payment_entry.update_sales_billing_outstanding_amount"), 2)

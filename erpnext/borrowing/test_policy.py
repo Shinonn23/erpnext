@@ -42,3 +42,65 @@ class TestBorrowingPolicy(TestCase):
 			self.assertTrue(policy.may_edit_demo_acquisition(frappe._dict(review_stage="Entered")))
 			self.assertTrue(policy.may_edit_demo_acquisition(frappe._dict(review_stage="Rework")))
 			self.assertFalse(policy.may_edit_demo_acquisition(frappe._dict(review_stage="Review")))
+
+	def test_no_site_policy_grants_no_administrator_override_or_batch_substitution(self):
+		with patch.object(frappe, "get_hooks", return_value=[]):
+			self.assertFalse(policy.is_demo_superuser("Administrator"))
+			self.assertFalse(policy.allows_alternate_return_batches(frappe._dict(), frappe._dict()))
+			self.assertEqual(policy.request_policy(frappe._dict(material_request_type="Borrow")), {})
+			self.assertEqual(
+				policy.requester_details(frappe._dict(owner="maker@example.test"), "Example"),
+				{"requested_by_user": "maker@example.test"},
+			)
+
+	def test_explicit_site_batch_denial_is_preserved(self):
+		with (
+			patch.object(frappe, "get_hooks", return_value=[Mock(return_value=False)]),
+		):
+			self.assertFalse(policy.allows_alternate_return_batches(frappe._dict(), frappe._dict()))
+
+	def test_site_policy_preserves_borrower_and_report_legacy_mapping(self):
+		from importlib.util import find_spec
+
+		if not find_spec("connect_diagnostics_setup"):
+			self.skipTest("Connect Setup is not available")
+		from connect_diagnostics_setup.workflows import borrowing_policy as connect_policy
+
+		from erpnext.borrowing.report import requester
+
+		request = frappe._dict(material_request_type="Borrow")
+		self.assertEqual(connect_policy.request_policy(request)["borrower_type"], "Employee")
+		self.assertTrue(connect_policy.allows_alternate_return_batches(None, None))
+		with patch.object(frappe, "get_hooks", return_value=[]):
+			self.assertNotIn("tabEmployee", requester.requester_select())
+		with patch.object(frappe, "get_hooks", return_value=[connect_policy.report_requester_expressions]):
+			self.assertIn("tabEmployee", requester.requester_select())
+
+	def test_no_policy_does_not_overwrite_a_recorded_employee_snapshot(self):
+		from erpnext.borrowing.doctype.borrowing.borrowing_core import Borrowing
+
+		doc = Mock(material_request="MR-1", company="Example")
+		with patch.object(frappe, "get_hooks", return_value=[]):
+			Borrowing.set_requester(doc, frappe._dict(owner="maker@example.test"))
+		doc.set.assert_called_once_with("requested_by_user", "maker@example.test")
+
+	def test_no_policy_does_not_create_batch_swap_entries(self):
+		from erpnext.borrowing.doctype.borrowing import borrowing_core as core
+
+		with (
+			patch.object(frappe, "get_hooks", return_value=[]),
+			patch.object(core, "get_balances") as balances,
+		):
+			self.assertEqual(core.return_batch_swaps(frappe._dict(), frappe._dict()), [])
+		balances.assert_not_called()
+
+	def test_no_policy_does_not_infer_a_material_request_employee(self):
+		from erpnext.assets.doctype.material_request.material_request import CustomerMaterialRequest
+
+		request = Mock()
+		with (
+			patch.object(frappe, "get_hooks", return_value=[]),
+			patch.object(frappe, "db", Mock()) as db,
+		):
+			CustomerMaterialRequest.set_responsible_employee(request)
+		db.get_value.assert_not_called()

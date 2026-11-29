@@ -44,20 +44,7 @@ def may_edit_demo_acquisition(doc):
 
 def has_administrator_override(user, hook):
 	user = user or frappe.session.user
-	if providers := frappe.get_hooks(hook):
-		return any(frappe.call(provider, user=user) for provider in providers)
-	if user != "Administrator":
-		return False
-	if any(
-		frappe.flags.get(flag)
-		for flag in ("in_migrate", "in_install", "in_patch", "in_import", "in_setup_wizard")
-	):
-		return False
-	job = getattr(frappe.local, "job", None)
-	return (
-		not job
-		or job.get("method") != "frappe.core.doctype.scheduled_job_type.scheduled_job_type.run_scheduled_job"
-	)
+	return any(frappe.call(provider, user=user) for provider in frappe.get_hooks(hook))
 
 
 def is_demo_superuser(user=None):
@@ -98,3 +85,30 @@ def asset_location_defaults():
 	for hook in frappe.get_hooks("borrowing_demo_asset_locations"):
 		locations.update(frappe.call(hook) or {})
 	return locations
+
+
+def request_policy(request):
+	"""Optional borrower constraints for a request; explicit recipients are the native default."""
+	for provider in frappe.get_hooks("borrowing_request_policies"):
+		result = frappe.call(provider, request=request)
+		if result is not None:
+			return frappe._dict(result)
+	return frappe._dict()
+
+
+def requester_details(request, company):
+	"""Snapshot the request owner unless a site supplies a responsible employee."""
+	for provider in frappe.get_hooks("borrowing_requester_policies"):
+		result = frappe.call(provider, request=request, company=company)
+		if result is not None:
+			return result
+	return {"requested_by_user": request.owner}
+
+
+def allows_alternate_return_batches(loan, delivery_note):
+	"""Sites may allow batch substitution; serial identity remains mandatory."""
+	for provider in frappe.get_hooks("borrowing_return_batch_policies"):
+		decision = frappe.call(provider, loan=loan, delivery_note=delivery_note)
+		if decision is not None:
+			return bool(decision)
+	return False

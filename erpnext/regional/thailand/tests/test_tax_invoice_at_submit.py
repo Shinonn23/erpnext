@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 import frappe
 
-from erpnext import hooks
+from connect_diagnostics_setup.setup import thailand
 from erpnext.regional.thailand.custom import custom_api
 
 SETTINGS = SimpleNamespace(purchase_tax_account="1154-00")
@@ -33,7 +33,7 @@ def _throw(message, *args, **kwargs):
 class TestTaxInvoiceAtSubmit(unittest.TestCase):
 	def test_hooks_run_on_submit_only(self, *_mocks):
 		for doctype in ("Purchase Invoice", "Expense Claim"):
-			events = hooks.doc_events[doctype]
+			events = thailand.DOC_EVENTS[doctype]
 			target = "erpnext.regional.thailand.custom.custom_api.validate_tax_invoice"
 			self.assertEqual(events["before_submit"], target)
 			self.assertNotIn("after_insert", events)

@@ -5,12 +5,10 @@ from frappe.contacts.doctype.contact.contact import get_contact_details
 from frappe.utils import cint, flt, getdate
 
 from erpnext.accounts.party import get_party_shipping_address
+from erpnext.borrowing.policy import request_policy
 from erpnext.stock.doctype.material_request.material_request import MaterialRequest
 
-# Siwat, 16 Nov 2026: "Borrow" lends to an Employee who holds the goods, "Customer Borrow" to a Customer who uses
-# and returns them; "Customer Demo" is unchanged.
 BORROW_TYPES = ("Borrow", "Customer Borrow")
-BORROWER_TYPE_OF = {"Borrow": "Employee", "Customer Borrow": "Customer"}
 CUSTOMER_REQUEST_TYPES = ("Customer Demo", *BORROW_TYPES)
 ASSET_TRANSFER_TYPE = "Asset Transfer"
 MATERIAL_REQUEST_PURPOSES = (
@@ -256,11 +254,10 @@ class CustomerMaterialRequest(MaterialRequest):
 				row.schedule_date = row.schedule_date or self.schedule_date or self.transaction_date
 
 		if purpose in BORROW_TYPES:
-			# derived from the request type, never asked; a different stored type is refused in validate
-			self.loan_recipient_type = self.loan_recipient_type or BORROWER_TYPE_OF[purpose]
-			if purpose == "Borrow":
-				# the Employee who borrows is the one who answers for the items (Siwat, 18 Nov 2026)
-				self.loan_recipient = self.responsible_employee
+			policy = request_policy(self)
+			self.loan_recipient_type = self.loan_recipient_type or policy.get("borrower_type")
+			if recipient_field := policy.get("recipient_field"):
+				self.loan_recipient = self.get(recipient_field)
 			if self.loan_recipient_type == "Customer":
 				self.loan_recipient = self.loan_recipient or self.customer
 				self.customer = self.loan_recipient
@@ -367,13 +364,11 @@ class CustomerMaterialRequest(MaterialRequest):
 			self.validate_material_issue_items()
 
 	def validate_loan_recipient(self):
-		expected = BORROWER_TYPE_OF[self.material_request_type]
-		if self.loan_recipient_type != expected:
-			frappe.throw(
-				_("A Borrow request lends to an Employee")
-				if expected == "Employee"
-				else _("A Customer Borrow request lends to a Customer")
-			)
+		expected = request_policy(self).get("borrower_type")
+		if expected and self.loan_recipient_type != expected:
+			frappe.throw(_("This request requires a {0} Borrower").format(expected))
+		if self.loan_recipient_type not in ("Employee", "Customer"):
+			frappe.throw(_("Select an Employee or a Customer Borrower Type"))
 		if not self.loan_recipient or not frappe.db.exists(self.loan_recipient_type, self.loan_recipient):
 			frappe.throw(_("Select a valid {0} Borrower").format(self.loan_recipient_type))
 		if (
@@ -541,28 +536,9 @@ class CustomerMaterialRequest(MaterialRequest):
 			self.customer_contact_display = None
 
 	def set_responsible_employee(self):
-		"""A Demo / Borrow request names an Employee who answers for the items (default: the requester's own Active
-		Employee in the request's company); other purposes have none (Siwat, 5 Nov 2026)."""
-		if not is_customer_request(self):
-			self.responsible_employee = None
-			return
-		if not self.get("responsible_employee"):
-			self.responsible_employee = frappe.db.get_value(
-				"Employee",
-				{"user_id": self.owner or frappe.session.user, "company": self.company, "status": "Active"},
-				"name",
-			)
-		if not self.get("responsible_employee"):
-			if (self.owner or frappe.session.user) == "Administrator":
-				return  # Administrator has no Employee (Siwat, 6 Nov 2026: he does everything)
-			frappe.throw(_("Select the Responsible Employee."))
-		employee = frappe.db.get_value(
-			"Employee", self.responsible_employee, ["status", "company"], as_dict=True
-		)
-		if not employee or employee.status != "Active" or employee.company != self.company:
-			frappe.throw(
-				_("The Responsible Employee must be an Active Employee of {0}.").format(self.company)
-			)
+		"""Apply the installed site's responsibility policy."""
+		for provider in frappe.get_hooks("borrowing_request_responsibility_policies"):
+			frappe.call(provider, request=self)
 
 	def set_default_contact(self):
 		"""The Customer's primary Contact when the requester names none (it is optional for him)."""

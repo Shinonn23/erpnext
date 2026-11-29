@@ -17,6 +17,19 @@ from erpnext.regional.thailand.custom import custom_api
 from erpnext.regional.thailand.custom.payment_entry import PaymentEntry
 
 
+def setUpModule():
+	global _company_policy, _gl_policy
+	_company_policy = patch("erpnext.regional.thailand.custom.payment_entry.is_enabled", return_value=True)
+	_gl_policy = patch("erpnext.regional.thailand.runtime.is_enabled", return_value=True)
+	_company_policy.start()
+	_gl_policy.start()
+
+
+def tearDownModule():
+	_company_policy.stop()
+	_gl_policy.stop()
+
+
 def _receipt():
 	doc = MagicMock()
 	doc.company = "CD"
@@ -76,6 +89,8 @@ class _ERPNextPaymentEntry:
 
 
 class _Receipt(PaymentEntry, _ERPNextPaymentEntry):
+	company = "Thai Company"
+
 	def __init__(self, taxes):
 		self.taxes = taxes
 

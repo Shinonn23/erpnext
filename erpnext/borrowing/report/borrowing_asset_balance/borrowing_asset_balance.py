@@ -2,11 +2,11 @@ import frappe
 
 from erpnext.borrowing.report.requester import (
 	REQUEST_JOIN,
-	REQUESTER_SELECT,
 	UNIT_VALUE,
 	add_requester_filter,
 	insert_columns_after,
 	requester_columns,
+	requester_select,
 	value_columns,
 )
 
@@ -53,7 +53,7 @@ def execute(filters=None):
 	columns = insert_columns_after(columns, "outstanding_qty", value_columns())
 	data = frappe.db.sql(
 		f"""SELECT loan.name AS loan, loan.material_request, loan.borrower_type,
-			loan.borrower, {REQUESTER_SELECT}, loan.expected_return_date, item.asset, asset.asset_name,
+			loan.borrower, {requester_select()}, loan.expected_return_date, item.asset, asset.asset_name,
 			item.item_code, asset.asset_serial_number, asset.location AS current_location,
 			asset.custodian, item.outstanding_qty, {UNIT_VALUE} AS unit_value,
 			item.qty * {UNIT_VALUE} AS loan_value, item.outstanding_qty * {UNIT_VALUE} AS outstanding_value, loan.status, loan.asset_movement, loan.company

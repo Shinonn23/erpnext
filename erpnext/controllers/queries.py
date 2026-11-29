@@ -223,14 +223,15 @@ def item_query(
 
 	restricted_items_cond = ""
 	regulatory_cond = ""
-	if filters and isinstance(filters, dict) and filters.pop("regulatory_sale", None):
-		# Quotation, Sales Order, Delivery Note and Sales Invoice offer only Items RA classified and, when regulated,
-		# registered on the document's date (Siwat, 5 Nov 2026)
-		from erpnext.regulatory_affairs.transactions import sellable_items_condition
-
-		regulatory_cond = sellable_items_condition(filters.pop("regulatory_date", None))
-	elif filters and isinstance(filters, dict):
-		filters.pop("regulatory_date", None)
+	if isinstance(filters, dict):
+		use_regulatory_filter = filters.pop("regulatory_sale", None)
+		transaction_date = filters.pop("regulatory_date", None)
+		if use_regulatory_filter:
+			regulatory_cond = " ".join(
+				condition
+				for provider in frappe.get_hooks("regulatory_sale_item_conditions")
+				if (condition := frappe.call(provider, transaction_date))
+			)
 	if filters and isinstance(filters, dict):
 		if filters.get("customer") or filters.get("supplier"):
 			party_type = "Customer" if filters.get("customer") else "Supplier"

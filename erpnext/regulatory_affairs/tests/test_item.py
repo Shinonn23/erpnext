@@ -61,6 +61,7 @@ class TestNotRegulatedTransactions(unittest.TestCase):
 
 			with (
 				self.subTest(doctype=doctype),
+				patch.object(frappe, "get_meta", return_value=MagicMock(has_field=lambda field: False)),
 				patch.object(
 					transactions, "get_settings", return_value=frappe._dict(transactions.POLICY_DEFAULTS)
 				),
@@ -99,16 +100,26 @@ class TestValidate(unittest.TestCase):
 		with patch.object(ra_item, "check_category_change"):
 			ra_item.validate(doc)
 
-	def test_current_coverage_comes_from_the_register(self):
+	def test_current_coverage_comes_from_installed_provider(self):
 		doc = object.__new__(Item)
 		doc.__dict__.update(name="ITEM-1", regulatory_product_category="Drug", **COVERAGE)
 		mapping = {"registration": "R2", "newcode": "NC2", "official_status": "Active"}
-		with patch.object(coverage, "get_effective_mapping", return_value=mapping) as lookup:
+		with (
+			patch.object(frappe, "get_hooks", return_value=["test.coverage"]),
+			patch.object(frappe, "call", return_value=mapping) as lookup,
+		):
 			self.assertEqual(doc.current_regulatory_registration, "R2")
 			self.assertEqual(doc.current_newcode, "NC2")
 			self.assertEqual(doc.current_registration_status, "Active")
 			self.assertIsNone(doc.current_registration_expiry)
-		lookup.assert_called_once_with("ITEM-1")
+		lookup.assert_called_once_with("test.coverage", doc)
+
+	def test_without_provider_current_coverage_is_empty(self):
+		doc = object.__new__(Item)
+		with patch.object(frappe, "get_hooks", return_value=[]), patch.object(frappe, "call") as call:
+			self.assertIsNone(doc.current_regulatory_registration)
+			self.assertIsNone(doc.current_newcode)
+		call.assert_not_called()
 
 	def test_other_fields_are_untouched(self):
 		values = dict(regulatory_other_category="Toy", medical_device_category="IVD")

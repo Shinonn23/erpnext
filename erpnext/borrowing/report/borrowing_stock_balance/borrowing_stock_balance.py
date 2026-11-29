@@ -2,12 +2,12 @@ import frappe
 
 from erpnext.borrowing.report.requester import (
 	REQUEST_JOIN,
-	REQUESTER_SELECT,
 	UNIT_VALUE,
 	add_requester_filter,
 	expand_serial_batches,
 	insert_columns_after,
 	requester_columns,
+	requester_select,
 	value_columns,
 )
 
@@ -88,7 +88,7 @@ def execute(filters=None):
 			column.update(label="Serial No", fieldtype="Link", options="Serial No")
 	data = frappe.db.sql(
 		f"""SELECT loan.name AS loan, loan.material_request, loan.borrower_type,
-			loan.borrower, {REQUESTER_SELECT}, loan.expected_return_date, item.name AS loan_item, item.item_code, item.item_name,
+			loan.borrower, {requester_select()}, loan.expected_return_date, item.name AS loan_item, item.item_code, item.item_name,
 			item.source_warehouse, loan.customer_loan_warehouse, item.batch_no, item.serial_no,
 			item.qty, item.returned_qty, item.adjusted_qty,
 			item.outstanding_qty, {UNIT_VALUE} AS unit_value,

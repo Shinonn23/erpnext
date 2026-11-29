@@ -188,11 +188,12 @@ class ReportRequesterTest(unittest.TestCase):
 			names, ["loan", "borrower", "requested_by", "requested_by_name", "requested_by_user", "status"]
 		)
 
-	def test_requester_filter_uses_the_material_request_fallback(self):
+	def test_requester_filter_uses_the_recorded_employee_without_site_policy(self):
 		conditions, values = [], {}
-		requester.add_requester_filter(frappe._dict(requested_by="EMP-1"), conditions, values)
+		with patch.object(frappe, "get_hooks", return_value=[]):
+			requester.add_requester_filter(frappe._dict(requested_by="EMP-1"), conditions, values)
 		self.assertEqual(values, {"requested_by": "EMP-1"})
-		self.assertIn("request.owner", conditions[0])
+		self.assertEqual(conditions, ["loan.requested_by = %(requested_by)s"])
 
 	def test_open_batches_split_report_rows(self):
 		row = frappe._dict(

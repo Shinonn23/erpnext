@@ -5,8 +5,8 @@ import unittest
 from unittest.mock import Mock, patch
 
 import frappe
+from connect_diagnostics_setup.setup import thailand
 
-from erpnext import hooks
 from erpnext.regional.thailand.custom import withholding_cert as certificates
 
 
@@ -124,7 +124,7 @@ class TestInvoiceRecipients(unittest.TestCase):
 
 	def test_purchase_invoice_is_a_voucher_and_hooks_make_and_cancel(self):
 		self.assertIn("Purchase Invoice", certificates.VOUCHER_TYPES)
-		events = hooks._thailand_doc_events["Purchase Invoice"]
+		events = thailand.DOC_EVENTS["Purchase Invoice"]
 		self.assertEqual(
 			events["on_submit"],
 			"erpnext.regional.thailand.custom.withholding_cert.create_invoice_withholding_certificates",

@@ -51,12 +51,7 @@ develop_version = "15.x.x-develop"
 app_include_js = [
 	"erpnext.bundle.js",
 	"/assets/erpnext/js/storage_location.js?v=20261122-1",
-	"/assets/erpnext/js/regulatory_notify.js",
 	"/assets/erpnext/js/item_uom.js",
-	"/assets/erpnext/js/thailand/address.js?v=20261116-1",
-	"/assets/erpnext/js/thailand/print_format.js",
-	"/assets/erpnext/js/thailand/deposit_utils.js",
-	"/assets/erpnext/js/thailand/party_tax_id.js",
 ]
 app_include_css = "erpnext.bundle.css"
 web_include_css = "erpnext-web.bundle.css"
@@ -75,7 +70,6 @@ doctype_js = {
 	"Address": "public/js/address.js",
 	"Asset": "public/js/asset_inspection_hold.js",
 	"Asset Repair": ["public/js/repair_parts_request.js", "public/js/repair_connections.js"],
-	"Item": "regulatory_affairs/item.js",
 	"Material Request": [
 		"assets/doctype/material_request/material_request.js",
 		"public/js/demo_reservations.js",
@@ -99,17 +93,8 @@ doctype_js = {
 	"Event": "public/js/event.js",
 	"Newsletter": "public/js/newsletter.js",
 	"Contact": "public/js/contact.js",
-	"Journal Entry": "public/js/thailand/journal_entry.js",
-	"Payment Entry": "public/js/thailand/payment_entry.js",
-	"Expense Claim": "public/js/thailand/expense_claim.js",
-	"Purchase Invoice": ["public/js/thailand/purchase_invoice.js", "public/js/receipt_quarantine.js"],
-	"Sales Order": "public/js/thailand/sales_order.js",
-	"Purchase Order": "public/js/thailand/purchase_order.js",
-	"Sales Invoice": ["public/js/thailand/sales_invoice.js", "public/js/receipt_quarantine.js"],
-	"Purchase Tax Invoice": "public/js/thailand/purchase_tax_invoice.js",
-	"Sales Tax Invoice": "public/js/thailand/sales_tax_invoice.js",
-	"Currency Exchange Settings": "public/js/thailand/currency_exchange_settings.js",
-	"Tax Withholding Category": "public/js/thailand/tax_withholding_category.js",
+	"Purchase Invoice": "public/js/receipt_quarantine.js",
+	"Sales Invoice": "public/js/receipt_quarantine.js",
 }
 doctype_list_js = {
 	"Asset": "public/js/asset_list_inspection_hold.js",
@@ -128,7 +113,6 @@ page_js = {"print": "public/js/print.js"}
 extend_doctype_class = {
 	"Material Request": "erpnext.borrowing.demo_reservations.DemoMaterialRequestMixin",
 	"Address": "erpnext.accounts.custom.address.ERPNextAddress",
-	"Payment Entry": "erpnext.regional.thailand.custom.payment_entry.PaymentEntry",
 	"Pick List": "erpnext.stock.pick_stock.PickListFefoMixin",
 	"Quality Inspection": [
 		"erpnext.borrowing.doctype.borrowing.borrowing_core.BorrowingQualityInspectionMixin",
@@ -136,13 +120,11 @@ extend_doctype_class = {
 		"erpnext.assets.doctype.asset_repair.reinspection.RepairInspectionMixin",
 	],
 	# a Pay Account and a Receive Account per company, required by Applies To
-	"Tax Withholding Category": "erpnext.regional.thailand.custom.withholding.TaxWithholdingCategory",
 }
 
 override_whitelisted_methods = {
 	"erpnext.controllers.stock_controller.make_quality_inspections": "erpnext.borrowing.loan_inspection.make_quality_inspections",
 	"frappe.www.contact.send_message": "erpnext.templates.utils.send_message",
-	"erpnext.accounts.doctype.payment_entry.payment_entry.get_outstanding_reference_documents": "erpnext.regional.thailand.custom.payment_entry.get_outstanding_reference_documents",
 }
 
 welcome_email = "erpnext.setup.utils.welcome_email"
@@ -154,17 +136,12 @@ setup_wizard_stages = "erpnext.setup.setup_wizard.setup_wizard.get_setup_stages"
 after_install = "erpnext.setup.install.after_install"
 after_migrate = [
 	"erpnext.stock.doctype.storage_location.storage_location.setup_storage_location_dimension",
-	"erpnext.regulatory_affairs.install.after_migrate",
 ]
 
 after_app_install = "erpnext.setup.install.after_app_install"
 after_app_uninstall = "erpnext.setup.install.after_app_uninstall"
 
 override_doctype_class = {
-	"Currency Exchange Settings": "erpnext.regional.thailand.custom.currency_exchange_settings.CurrencyExchangeSettings",
-	"Journal Entry": "erpnext.regional.thailand.custom.journal_entry.JournalEntry",
-	"GL Entry": "erpnext.regional.thailand.custom.gl_entry.GLEntry",
-	"Expense Claim": "erpnext.regional.thailand.custom.expense_claim.ExpenseClaim",
 	"Material Request": "erpnext.assets.doctype.material_request.material_request.CustomerMaterialRequest",
 }
 
@@ -177,7 +154,6 @@ never_skip_patches = [
 ]
 
 before_migrate = [
-	"erpnext.regulatory_affairs.install.before_migrate",
 	"erpnext.patches.v16_0.remove_customer_use_request_doctypes.assert_no_legacy_data",
 ]
 
@@ -223,156 +199,14 @@ jinja = {
 	],
 }
 
-_thailand_doc_events = {
-	"GL Entry": {"after_insert": "erpnext.regional.thailand.custom.custom_api.create_tax_invoice_on_gl_tax"},
-	"Payment Entry": {
-		"validate": "erpnext.regional.thailand.custom.custom_api.validate_company_address",
-		"on_update": "erpnext.regional.thailand.custom.custom_api.clear_invoice_undue_tax",
-		"on_submit": [
-			"erpnext.regional.thailand.custom.payment_entry.reconcile_undue_tax",
-			"erpnext.regional.thailand.custom.payment_entry.update_sales_billing_outstanding_amount",
-			"erpnext.regional.doctype.purchase_billing.purchase_billing.update_purchase_billing_outstanding_amount",
-			"erpnext.regional.thailand.custom.withholding_cert.create_withholding_certificates",
-		],
-		"on_cancel": [
-			"erpnext.regional.thailand.custom.payment_entry.update_sales_billing_outstanding_amount",
-			"erpnext.regional.doctype.purchase_billing.purchase_billing.update_purchase_billing_outstanding_amount",
-			"erpnext.regional.thailand.custom.withholding_cert.cancel_withholding_certificates",
-		],
-	},
-	"Unreconcile Payment": {
-		"on_submit": "erpnext.regional.thailand.custom.unreconcile_payment.unreconcile_undue_tax"
-	},
-	"Quotation": {"validate": "erpnext.regional.thailand.custom.company_branch.validate_company_branch"},
-	"Sales Order": {"validate": "erpnext.regional.thailand.custom.company_branch.validate_company_branch"},
-	"Delivery Note": {"validate": "erpnext.regional.thailand.custom.company_branch.validate_company_branch"},
-	"Sales Invoice": {
-		"validate": [
-			"erpnext.regional.thailand.custom.custom_api.validate_sales_tax_invoice_zero_tax",
-			"erpnext.regional.thailand.custom.company_branch.validate_company_branch",
-		],
-		"on_submit": "erpnext.regional.thailand.custom.custom_api.create_sales_tax_invoice_on_zero_tax",
-		"before_cancel": "erpnext.regional.thailand.custom.custom_api.cancel_related_tax_invoice",
-		"before_validate": [
-			"erpnext.regional.thailand.custom.deposit_utils.validate_invoice",
-			"erpnext.regional.thailand.custom.deposit_utils.apply_deposit_deduction",
-		],
-		"on_cancel": "erpnext.regional.thailand.custom.deposit_utils.cancel_deposit_invoice",
-		"on_trash": "erpnext.regional.thailand.custom.deposit_utils.cancel_deposit_invoice",
-	},
-	"Purchase Invoice": {
-		"before_submit": "erpnext.regional.thailand.custom.custom_api.validate_tax_invoice",
-		"on_submit": "erpnext.regional.thailand.custom.withholding_cert.create_invoice_withholding_certificates",
-		"before_cancel": "erpnext.regional.thailand.custom.custom_api.cancel_related_tax_invoice",
-		"before_validate": [
-			"erpnext.regional.thailand.custom.deposit_utils.validate_invoice",
-			"erpnext.regional.thailand.custom.deposit_utils.apply_deposit_deduction",
-			"erpnext.regional.thailand.custom.custom_api.copy_supplier_invoice_to_tax_invoice",
-		],
-		"on_cancel": [
-			"erpnext.regional.thailand.custom.deposit_utils.cancel_deposit_invoice",
-			"erpnext.regional.thailand.custom.withholding_cert.cancel_withholding_certificates",
-		],
-		"on_trash": "erpnext.regional.thailand.custom.deposit_utils.cancel_deposit_invoice",
-	},
-	"Expense Claim": {
-		"before_submit": "erpnext.regional.thailand.custom.custom_api.validate_tax_invoice",
-	},
-	"Journal Entry": {
-		"on_update": "erpnext.regional.thailand.custom.custom_api.prepare_journal_entry_tax_invoice_detail",
-		"before_cancel": "erpnext.regional.thailand.custom.custom_api.cancel_related_tax_invoice",
-		"on_submit": [
-			"erpnext.regional.thailand.custom.journal_entry.reconcile_undue_tax",
-			"erpnext.regional.thailand.custom.withholding_cert.create_withholding_certificates",
-		],
-		"on_cancel": "erpnext.regional.thailand.custom.withholding_cert.cancel_withholding_certificates",
-	},
-	"Print Format": {
-		"before_validate": "erpnext.regional.thailand.custom.print_format.allow_update_standard"
-	},
-	"Address": {"on_update": "erpnext.regional.thailand.custom.address.update_tax_info_in_linked_doc"},
-	"Customer": {
-		"before_insert": "erpnext.regional.thailand.utils.fill_rd_address_before_insert",
-	},
-	"Supplier": {
-		"before_insert": "erpnext.regional.thailand.utils.fill_rd_address_before_insert",
-	},
-	"Item": {"validate": "erpnext.regional.thailand.custom.item.validate_deposit_item"},
-	"Currency": {
-		"on_update": "erpnext.regional.thailand.custom.currency_exchange_bot_api.clear_exchange_rate_cache"
-	},
-}
+auto_cancel_exempted_doctypes = ["Payment Entry"]
 
-# vouchers keep their link to the Thai tax invoices made from them: a draft starts without one (Amend, Duplicate),
-# a submitted one is not blanked by a form that does not carry it
-for _doctype in ("Sales Invoice", "Purchase Invoice", "Payment Entry", "Journal Entry", "Expense Claim"):
-	_events = _thailand_doc_events.setdefault(_doctype, {})
-	for _event, _handler in (
-		("validate", "erpnext.regional.thailand.custom.custom_api.reset_draft_tax_invoice_links"),
-		("before_update_after_submit", "erpnext.regional.thailand.custom.custom_api.keep_tax_invoice_links"),
-	):
-		_existing = _events.get(_event, [])
-		_events[_event] = [*(_existing if isinstance(_existing, list) else [_existing]), _handler]
-
-_regulatory_affairs_doc_events = {
-	"Item": {
-		"validate": "erpnext.regulatory_affairs.item.validate",
-		"on_trash": "erpnext.regulatory_affairs.item.detach_deleted_item",
-	},
-	"Purchase Order": {
-		"validate": "erpnext.regulatory_affairs.transactions.validate_warning_transaction",
-		"before_submit": "erpnext.regulatory_affairs.transactions.capture_transaction_snapshot",
-	},
-	# Quotation and Sales Order only warn on save and are blocked on submit (Siwat, 4 and 16 Nov 2026); Delivery Note
-	# and Sales Invoice are refused already on save (Siwat, 5 Nov 2026) and checked again on submit.
-	# A Quotation carries no snapshot.
-	"Quotation": {
-		"validate": "erpnext.regulatory_affairs.transactions.validate_warning_transaction",
-		"before_submit": "erpnext.regulatory_affairs.transactions.validate_transaction",
-	},
-	"Sales Order": {
-		"validate": "erpnext.regulatory_affairs.transactions.validate_warning_transaction",
-		"before_submit": [
-			"erpnext.regulatory_affairs.transactions.validate_transaction",
-			"erpnext.regulatory_affairs.transactions.capture_transaction_snapshot",
-		],
-	},
-	**{
-		_doctype: {
-			"validate": "erpnext.regulatory_affairs.transactions.validate_transaction",
-			"before_submit": [
-				"erpnext.regulatory_affairs.transactions.validate_transaction",
-				"erpnext.regulatory_affairs.transactions.capture_transaction_snapshot",
-			],
-		}
-		for _doctype in ("Delivery Note", "Sales Invoice")
-	},
-	**{
-		_doctype: {
-			"before_submit": [
-				"erpnext.regulatory_affairs.transactions.validate_transaction",
-				"erpnext.regulatory_affairs.transactions.capture_transaction_snapshot",
-			]
-		}
-		for _doctype in ("Purchase Receipt", "Stock Entry")
-	},
-}
-
-auto_cancel_exempted_doctypes = ["Payment Entry", "Sales Tax Invoice", "Purchase Tax Invoice"]
-
-on_print_pdf = "erpnext.regional.thailand.custom.print_utils.add_comment_on_print_pdf"
 
 # Connections of a payment / journal: its Withholding Tax Certs and Thai tax invoices (Voucher Type / Voucher No)
 override_doctype_dashboards = {
 	"Asset Repair": "erpnext.assets.doctype.asset_repair.parts_dashboard.asset_repair",
 	"Stock Entry": "erpnext.assets.doctype.asset_repair.parts_dashboard.stock_entry",
-	"Payment Entry": "erpnext.regional.thailand.custom.dashboard_overrides.get_dashboard_data_for_payment_entry",
-	"Journal Entry": "erpnext.regional.thailand.custom.dashboard_overrides.get_dashboard_data_for_journal_entry",
-	"Sales Invoice": "erpnext.regional.thailand.custom.dashboard_overrides.get_dashboard_data_for_sales_invoice",
-	"Purchase Invoice": "erpnext.regional.thailand.custom.dashboard_overrides.get_dashboard_data_for_purchase_invoice",
-	"Expense Claim": "erpnext.regional.thailand.custom.dashboard_overrides.get_dashboard_data_for_expense_claim",
 }
-on_gle_rename = "erpnext.regional.thailand.custom.gl_entry.rename_gl_entry_in_tax_invoice"
 
 # website
 webform_list_context = "erpnext.controllers.website_list_for_contact.get_webform_list_context"
@@ -862,7 +696,6 @@ scheduler_events = {
 		"erpnext.accounts.doctype.bank_transaction_rule.bank_transaction_rule.scheduler_run_rule_evaluation",
 	],
 	"daily": [
-		"erpnext.regulatory_affairs.alerts.run_daily_expiry_processing",
 		"erpnext.borrowing.demo_reservations.send_demo_reminders",
 	],
 	"daily_long": [],
@@ -900,7 +733,6 @@ scheduler_events = {
 	"weekly": [
 		"erpnext.accounts.utils.auto_create_exchange_rate_revaluation_weekly",
 		"erpnext.stock.doctype.stock_reposting_settings.stock_reposting_settings.repost_incorrect_valuation_entries",
-		"erpnext.regulatory_affairs.alerts.send_weekly_regulatory_digest",
 	],
 	"monthly_long": [
 		"erpnext.accounts.deferred_revenue.process_deferred_accounting",
@@ -1147,37 +979,6 @@ fixtures = [
 		],
 	},
 ]
-
-# Thailand localization and Regulatory Affairs hooks are merged after the standard hook
-# declarations so they augment ERPNext's existing events instead of replacing them.
-for _doctype, _events in [*_thailand_doc_events.items(), *_regulatory_affairs_doc_events.items()]:
-	_doc_events = doc_events.setdefault(_doctype, {})
-	for _event, _handler in _events.items():
-		_existing = _doc_events.get(_event)
-		if not _existing:
-			_doc_events[_event] = _handler
-		else:
-			_existing = _existing if isinstance(_existing, list) else [_existing]
-			_handlers = _handler if isinstance(_handler, list) else [_handler]
-			_doc_events[_event] = list(dict.fromkeys([*_existing, *_handlers]))
-
-override_whitelisted_methods.update(
-	{
-		"erpnext.accounts.doctype.payment_entry.payment_entry.get_outstanding_reference_documents": "erpnext.regional.thailand.custom.payment_entry.get_outstanding_reference_documents"
-	}
-)
-auto_cancel_exempted_doctypes = list(
-	dict.fromkeys([*auto_cancel_exempted_doctypes, "Sales Tax Invoice", "Purchase Tax Invoice"])
-)
-naming_series_variables.update(
-	{
-		variable: "erpnext.regional.thailand.custom.naming.parse_naming_series_variable"
-		for variable in ("YYYY-DATE", "YY-DATE", "MM-DATE", "DD-DATE", "WW-DATE", "BRANCH")
-	}
-)
-after_migrate.append("erpnext.regional.thailand.migration.transfer_thailand_module_ownership")
-# Last of erpnext's hooks: sees every Item Custom DocPerm the other migrate steps made (idempotent).
-after_migrate.append("erpnext.regulatory_affairs.install.ensure_item_category_permissions")
 
 # Resolve defaults on stock vouchers before their controllers calculate balances or costs.
 for _doctype in (

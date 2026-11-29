@@ -63,6 +63,7 @@ class TestReturnBatchSwaps(unittest.TestCase):
 		with (
 			patch.object(core, "get_balances", return_value=balances) as balances_of,
 			patch.object(core, "conversion_factors", return_value={}),
+			patch.object(core, "allows_alternate_return_batches", return_value=True),
 		):
 			result = core.return_batch_swaps(return_note(rows), loan)
 		balances_of.assert_called_once_with(loan, exclude=("Delivery Note", "DN-RET-1"))

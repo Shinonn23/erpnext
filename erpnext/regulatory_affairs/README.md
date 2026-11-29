@@ -334,7 +334,7 @@ Then run `bench --site <site> migrate`, which will
    DocType sync itself; `install.ensure_module_def` also creates the Module Def if the sync did not, because the DocTypes name it);
 2. run the post-model-sync patches: `translate_thai_fda_to_english`, then the merge patch (which calls
    `install.ensure_configuration`), then `remove_thai_fda_assessment_status`;
-3. run `erpnext.regulatory_affairs.install.after_migrate`: ensures the roles and the level-1 Item rights, and seeds the expiry alert rules once (only when the settings have never been saved).
+3. when Connect Setup is installed, its migration hooks run `erpnext.regulatory_affairs.install.after_migrate`: ensure the roles and level-1 Item rights, and seed expiry alert rules once (only when the settings have never been saved).
 
 **Warning: first scheduler run.** The migrated registrations are new RA records, so the first daily run after migrating treats every
 one inside the renewal window as new work: with *Auto Create Renewal Action* on (renewal window default 365 days) it creates a Renewal
@@ -342,7 +342,7 @@ Action for each, and with *Enable Expiry Alerts* on it sends catch-up alerts (sy
 threshold each registration has already crossed. To avoid the flood, switch off *Auto Create Renewal Action* and *Send Email* in Regulatory
 Settings before the first scheduler run (and, if needed, *Enable Expiry Alerts*), review the migrated registrations, then switch them back on.
 
-Fresh installs call the same setup from `erpnext.setup.install.after_install`. Restart the web/worker processes afterwards when they run
+Connect Setup activates the same setup on fresh installs, along with transaction and Item validation, alerts and the Item form script. ERPNext retains the schema and reusable engine without activating these policies. Restart the web/worker processes afterwards when they run
 with `--preload`. Roll back by removing the hooks; the Custom Fields and DocTypes stay until deleted explicitly.
 
 Suggested rollout: assign the roles; in Settings set every *Violation Policy* field to **Warning**; set the Product Category of the
@@ -386,10 +386,13 @@ so with the default **Block** policies an expired or suspended legacy registrati
 * Legacy reminder logs are not migrated (alert idempotency starts fresh, so the first daily run may send alerts again).
 * Legacy tables remain in the database until dropped manually.
 
-## Administrator (Siwat, 6 Nov 2026)
+## Transaction policy providers
 
-Administrator does everything, for Siwat's testing: `transactions.report_messages` shows him the sale block as a
-warning and does not stop him, and the sales Item picker (`controllers/queries.py`) does not hide unregistered Items
-from him. Nobody else is affected; there is still no override for any other user. A system run as Administrator
-(migrate, patch, install, data import, a scheduled job such as Auto Repeat or Subscription making a Sales Invoice) is
-not him and stays blocked (`transactions._is_administrator`).
+`transactions.report_messages` enforces blocking messages by default. Installed apps can register
+`regulatory_transaction_exemptions` providers receiving the transaction document; a true result downgrades optional
+blocks to warnings. An Item explicitly assessed Required cannot use this exemption. The sales Item picker applies
+classification and coverage requirements to every user.
+
+Connect Setup owns the interactive Administrator testing exception in `regulatory.policy.is_transaction_exempt`,
+using its shared `workflows.superuser` policy. Migration, patch, install, import and scheduled jobs retain checks.
+ERPNext has no built-in Administrator transaction exception.

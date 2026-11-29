@@ -295,6 +295,7 @@ class TestVerifyActivateAndSupersede(unittest.TestCase):
 			is_new=lambda: False,
 		)
 		with (
+			patch.object(registration_module, "today", return_value="2026-11-29"),
 			patch.object(registration_module, "is_approver", return_value=True),
 			patch.object(
 				registration_module, "verify_pending_certificates", return_value=["DOC-1"]

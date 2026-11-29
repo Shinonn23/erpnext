@@ -16,6 +16,7 @@ from erpnext.accounts.doctype.payment_entry.payment_entry import PaymentEntry as
 from erpnext.regional.thailand.custom import (
 	custom_api,
 	dashboard_overrides,
+	journal_entry,
 	payment_entry,
 	withholding,
 	withholding_cert,
@@ -49,6 +50,9 @@ def setUpModule():
 	# flt(x, precision) reads the rounding method from System Settings; frappe.bold wraps names in markup
 	global _module_patches
 	_module_patches = [
+		patch.object(withholding, "is_enabled", return_value=True),
+		patch.object(payment_entry, "is_enabled", return_value=True),
+		patch.object(journal_entry, "is_enabled", return_value=True),
 		patch.object(frappe, "get_system_settings", side_effect=system_settings),
 		patch.object(frappe, "bold", side_effect=lambda text: text),
 	]
@@ -409,7 +413,7 @@ class TestCategoryAccounts(unittest.TestCase):
 				return getattr(self, key, default)
 
 		with patch.object(withholding, "validate_category_accounts") as check:
-			Category([]).validate_companies_and_accounts()
+			Category([Row(company=CD)]).validate_companies_and_accounts()
 		check.assert_called_once()
 		category = Category([Row(company=CD, account=None), Row(company=UB, account="WHT Payable - UB")])
 		with World().active():
@@ -1255,19 +1259,20 @@ class TestConnections(unittest.TestCase):
 
 class TestWiring(unittest.TestCase):
 	def test_hooks_and_fields(self):
-		from erpnext import hooks
+		from connect_diagnostics_setup import hooks
+		from connect_diagnostics_setup.setup import thailand
 		from erpnext.regional.thailand.constants import ERP_PROPERTY_SETTERS
 		from erpnext.regional.thailand.tests.utils import doctype_fields
 
-		self.assertEqual(
-			hooks.extend_doctype_class["Tax Withholding Category"],
+		self.assertIn(
 			"erpnext.regional.thailand.custom.withholding.TaxWithholdingCategory",
+			hooks.extend_doctype_class["Tax Withholding Category"],
 		)
-		self.assertEqual(
-			hooks.doctype_js["Tax Withholding Category"], "public/js/thailand/tax_withholding_category.js"
+		self.assertIn(
+			"public/js/thailand/tax_withholding_category.js", hooks.doctype_js["Tax Withholding Category"]
 		)
 		for doctype in ("Payment Entry", "Journal Entry"):
-			events = hooks.doc_events[doctype]
+			events = thailand.DOC_EVENTS[doctype]
 			self.assertIn(
 				"erpnext.regional.thailand.custom.withholding_cert.create_withholding_certificates",
 				events["on_submit"],
@@ -1310,6 +1315,7 @@ class TestWiring(unittest.TestCase):
 	def test_documents_expose_withhold_tax_and_check_their_rows_on_save(self):
 		from erpnext.regional.thailand.custom.journal_entry import JournalEntry
 
+		doc = SimpleNamespace(company=CD)
 		for cls in (payment_entry.PaymentEntry, JournalEntry):
 			with self.subTest(cls=cls.__name__):
 				method = cls.apply_thai_withholding
@@ -1321,8 +1327,8 @@ class TestWiring(unittest.TestCase):
 					"apply_receive_withholding",
 					return_value="done",
 				) as apply:
-					self.assertEqual(method("doc", SERVICE, 10000, 300, "Manual"), "done")
-				apply.assert_called_once_with("doc", SERVICE, 10000, 300, "Manual")
+					self.assertEqual(method(doc, SERVICE, 10000, 300, "Manual"), "done")
+				apply.assert_called_once_with(doc, SERVICE, 10000, 300, "Manual")
 
 
 def run_unit_tests():
