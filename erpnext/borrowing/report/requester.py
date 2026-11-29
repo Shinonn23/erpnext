@@ -1,33 +1,30 @@
-"""Shared pieces of the Borrowing reports: who requested the loan, and the open serials / batches of a loan row.
-
-The employee who requested a loan answers for the items until they come back (Connect Diagnostics, Siwat,
-5 Nov 2026, relayed by the user), so every loan report shows the requester and can be filtered by them. Loans
-submitted before the requester was stored on the loan fall back to the Employee of the user who raised the
-Material Request.
-"""
+"""Requester snapshots and open serial/batch rows shared by Borrowing reports."""
 
 import frappe
 from frappe import _
 
 REQUEST_JOIN = "LEFT JOIN `tabMaterial Request` request ON request.name = loan.material_request"
 
-_OWNER_EMPLOYEE = """(SELECT {field} FROM `tabEmployee` owner_employee
-	WHERE owner_employee.user_id = request.owner AND owner_employee.company = loan.company
-	ORDER BY owner_employee.status = 'Active' DESC LIMIT 1)"""
 
-REQUESTED_BY = (
-	f"COALESCE(NULLIF(loan.requested_by, ''), {_OWNER_EMPLOYEE.format(field='owner_employee.name')})"
-)
-REQUESTED_BY_NAME = (
-	"COALESCE(NULLIF(loan.requested_by_name, ''), "
-	f"{_OWNER_EMPLOYEE.format(field='owner_employee.employee_name')})"
-)
-REQUESTED_BY_USER = "COALESCE(NULLIF(loan.requested_by_user, ''), request.owner)"
+def requester_expressions():
+	"""Use recorded requester identities, with optional site-specific legacy resolution."""
+	for provider in frappe.get_hooks("borrowing_report_requester_policies"):
+		if expressions := frappe.call(provider):
+			return expressions
+	return (
+		"loan.requested_by",
+		"loan.requested_by_name",
+		"COALESCE(NULLIF(loan.requested_by_user, ''), request.owner)",
+	)
 
-REQUESTER_SELECT = (
-	f"{REQUESTED_BY} AS requested_by, {REQUESTED_BY_NAME} AS requested_by_name, "
-	f"{REQUESTED_BY_USER} AS requested_by_user"
-)
+
+def requester_select():
+	return ", ".join(
+		f"{expression} AS {field}"
+		for expression, field in zip(
+			requester_expressions(), ("requested_by", "requested_by_name", "requested_by_user"), strict=True
+		)
+	)
 
 
 # Values remain those recorded for the loan: later Asset depreciation must not rewrite lending history.
@@ -81,7 +78,7 @@ def requester_columns():
 
 def add_requester_filter(filters, conditions, values):
 	if filters.get("requested_by"):
-		conditions.append(f"{REQUESTED_BY} = %(requested_by)s")
+		conditions.append(f"{requester_expressions()[0]} = %(requested_by)s")
 		values["requested_by"] = filters.requested_by
 
 

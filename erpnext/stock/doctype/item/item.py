@@ -706,12 +706,12 @@ class Item(Document):
 
 	@cached_property
 	def _regulatory_coverage(self):
-		from erpnext.regulatory_affairs import coverage
-		from erpnext.regulatory_affairs.item import is_regulated
-
-		if self.is_new() or not is_regulated(self):
+		if self.is_new():
 			return {}
-		return coverage.get_effective_mapping(self.name) or {}
+		for provider in frappe.get_hooks("regulatory_item_coverage"):
+			if coverage := frappe.call(provider, self):
+				return coverage
+		return {}
 
 	@property
 	def current_regulatory_registration(self):

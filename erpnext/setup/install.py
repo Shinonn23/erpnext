@@ -43,13 +43,6 @@ def after_install():
 	update_pegged_currencies()
 	create_letter_head()
 	toggle_hidden_fields()
-	from erpnext.regional.thailand.install import after_install as thailand_after_install
-
-	thailand_after_install()
-
-	from erpnext.regulatory_affairs.install import after_install as regulatory_affairs_after_install
-
-	regulatory_affairs_after_install()
 	grant_address_read_to_accounts_manager()
 	frappe.db.commit()
 

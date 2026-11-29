@@ -8,10 +8,10 @@ from frappe import _
 
 from erpnext.borrowing.report.requester import (
 	REQUEST_JOIN,
-	REQUESTER_SELECT,
 	add_requester_filter,
 	insert_columns_after,
 	requester_columns,
+	requester_select,
 )
 
 FILTER_FIELDS = ("company", "loan_type", "borrower_type", "borrower", "status")
@@ -39,7 +39,7 @@ def execute(filters=None):
 
 	rows = frappe.db.sql(
 		f"""SELECT loan.name AS loan, loan.material_request, loan.loan_type, DATE(loan.creation) AS posting_date,
-			loan.expected_return_date, loan.borrower_type, loan.borrower, {REQUESTER_SELECT},
+			loan.expected_return_date, loan.borrower_type, loan.borrower, {requester_select()},
 			item.name AS loan_item, item.item_code, item.item_name, item.source_warehouse,
 			item.asset, asset.asset_serial_number, item.batch_no, item.serial_no,
 			item.qty, item.issued_qty, item.returned_qty, item.adjusted_qty, item.sold_qty, item.outstanding_qty,

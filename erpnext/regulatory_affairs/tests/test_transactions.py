@@ -328,6 +328,7 @@ class ValidationHarness:
 	@contextmanager
 	def patched(self):
 		with ExitStack() as stack:
+			stack.enter_context(patch.object(frappe, "get_hooks", return_value=[]))
 			stack.enter_context(
 				patch.object(
 					transactions,
@@ -387,6 +388,39 @@ class ValidationHarness:
 			self.scope_calls = list(self.get_scope.call_args_list)
 			self.settings_calls = list(self.get_settings.call_args_list)
 		return self
+
+
+class TestTransactionExemptions(unittest.TestCase):
+	def test_no_policy_provider_blocks_even_for_administrator(self):
+		with (
+			patch.object(frappe, "session", frappe._dict(user="Administrator")),
+			patch.object(frappe, "get_hooks", return_value=[]) as hooks,
+		):
+			self.assertFalse(transactions.is_transaction_exempt(make_doc()))
+		hooks.assert_called_once_with("regulatory_transaction_exemptions")
+
+	def test_policy_provider_receives_the_document(self):
+		doc = make_doc()
+		provider = MagicMock(return_value=True)
+		with (
+			patch.object(frappe, "get_hooks", return_value=["policy.provider"]),
+			patch.object(frappe, "get_attr", return_value=provider),
+		):
+			self.assertTrue(transactions.is_transaction_exempt(doc))
+		provider.assert_called_once_with(doc)
+
+	def test_exemption_downgrades_optional_blocks_but_never_required_product_blocks(self):
+		with (
+			patch.object(transactions, "is_transaction_exempt", return_value=True) as exemption,
+			patch.object(frappe, "msgprint") as warn,
+			patch.object(frappe, "throw", side_effect=frappe.ValidationError),
+		):
+			transactions.report_messages(["Block: missing"], warn_only=False)
+			warn.assert_called_once()
+			exemption.reset_mock()
+			with self.assertRaises(frappe.ValidationError):
+				transactions.report_messages(["Block: missing"], warn_only=False, force_block=True)
+			exemption.assert_not_called()
 
 
 class TestValidateTransaction(unittest.TestCase):
@@ -804,33 +838,8 @@ class TestHardening(unittest.TestCase):
 class TestSalesOrderAndQuotation(unittest.TestCase):
 	"""A Sales Order warns on save and is blocked on submit; a Quotation only warns."""
 
-	def handlers(self, doctype, event):
-		from erpnext import hooks
-
-		value = hooks.doc_events.get(doctype, {}).get(event) or []
-		return value if isinstance(value, list) else [value]
-
 	def sales_order(self, **values):
 		return make_doc("Sales Order", transaction_date="2026-08-09", delivery_date="2026-08-09", **values)
-
-	def test_hooks_warn_on_save_and_check_sales_order_and_quotation_on_submit(self):
-		validate = "erpnext.regulatory_affairs.transactions.validate_transaction"
-		snapshot = "erpnext.regulatory_affairs.transactions.capture_transaction_snapshot"
-		warn = "erpnext.regulatory_affairs.transactions.validate_warning_transaction"
-		handlers = self.handlers("Sales Order", "before_submit")
-		self.assertLess(handlers.index(validate), handlers.index(snapshot))
-		# Quotation and Sales Order only warn on save (Siwat, 16 Nov 2026); Delivery Note and Invoice refuse it
-		for doctype in ("Quotation", "Sales Order"):
-			self.assertIn(warn, self.handlers(doctype, "validate"), doctype)
-			self.assertNotIn(validate, self.handlers(doctype, "validate"), doctype)
-		for doctype in ("Delivery Note", "Sales Invoice"):
-			self.assertIn(validate, self.handlers(doctype, "validate"), doctype)
-			self.assertNotIn(warn, self.handlers(doctype, "validate"), doctype)
-		self.assertIn(warn, self.handlers("Purchase Order", "validate"))
-		self.assertIn(validate, self.handlers("Quotation", "before_submit"))
-		# A Quotation carries no snapshot.
-		self.assertNotIn(snapshot, self.handlers("Quotation", "before_submit"))
-		self.assertNotIn(validate, self.handlers("Purchase Order", "before_submit"))
 
 	def test_sales_order_submit_blocks_without_a_registration(self):
 		harness = ValidationHarness({}).run_with(self.sales_order(docstatus=1))
@@ -1002,8 +1011,9 @@ class TestClassification(unittest.TestCase):
 				make_mapping(official_status="Revoked", in_force=False),
 				make_mapping(expiry_date=date(2026, 1, 1), in_force=False),
 			):
-				with self.subTest(doctype=doctype, mapping=mapping), patch.object(
-					transactions, "_is_administrator", return_value=True
+				with (
+					self.subTest(doctype=doctype, mapping=mapping),
+					patch.object(transactions, "is_transaction_exempt", return_value=True),
 				):
 					harness = ValidationHarness(
 						{"DEVICE-1": mapping}, settings, required={"DEVICE-1"}
@@ -1033,6 +1043,12 @@ class TestClassification(unittest.TestCase):
 
 		db = MagicMock(estimate_count=lambda doctype: 0)
 		with (
+			patch.object(frappe, "get_hooks", return_value=["test.sale_condition"]),
+			patch.object(
+				frappe,
+				"call",
+				side_effect=lambda provider, on_date: transactions.sellable_items_condition(on_date),
+			),
 			patch.object(frappe, "db", db),
 			patch.object(frappe, "session", frappe._dict(user="Administrator")),
 			patch.object(frappe, "get_meta", return_value=MagicMock(get_search_fields=lambda: ["name"])),
@@ -1125,7 +1141,7 @@ class TestClassification(unittest.TestCase):
 				ValidationHarness(
 					{"DEVICE-1": make_mapping()}, in_scope=set(), required={"DEVICE-1"}
 				).patched(),
-				patch.object(transactions, "_is_administrator", return_value=True),
+				patch.object(transactions, "is_transaction_exempt", return_value=True),
 				patch.object(transactions, "get_unclassified_items", side_effect=lookup),
 				patch.object(frappe, "get_meta", return_value=MagicMock(has_field=lambda field: True)),
 				patch.object(frappe, "get_all", side_effect=[["DEVICE-1"], ["DEVICE-1"]]) as get_all,

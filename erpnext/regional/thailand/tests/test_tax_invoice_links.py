@@ -11,6 +11,7 @@ from unittest import mock
 
 import frappe
 
+from connect_diagnostics_setup.setup import thailand
 from erpnext.regional.doctype.purchase_tax_invoice.purchase_tax_invoice import PurchaseTaxInvoice
 from erpnext.regional.doctype.sales_tax_invoice.sales_tax_invoice import SalesTaxInvoice
 from erpnext.regional.thailand.custom import custom_api, dashboard_overrides
@@ -85,7 +86,6 @@ class TestCancelAll(unittest.TestCase):
 		self.assertEqual(docs, ["PTI-1", "PTI-2"])
 
 	def test_registered_journal_cancel_cancels_only_its_tax_invoices_and_clears_its_rows(self):
-		hooks = importlib.import_module("erpnext.hooks")
 		invoices = [
 			tinv(name="PTI-1", voucher_type="Journal Entry", voucher_no="JV-1", docstatus=1),
 			tinv(name="PTI-2", voucher_type="Journal Entry", voucher_no="JV-1", docstatus=1),
@@ -136,7 +136,7 @@ class TestCancelAll(unittest.TestCase):
 
 		fake.get_all.side_effect = get_all
 		fake.get_doc.side_effect = get_doc
-		handlers = hooks.doc_events["Journal Entry"].get("before_cancel", [])
+		handlers = thailand.DOC_EVENTS["Journal Entry"].get("before_cancel", [])
 		handlers = handlers if isinstance(handlers, list) else [handlers]
 		with mock.patch.object(custom_api, "frappe", fake):
 			for handler in handlers:
@@ -235,7 +235,7 @@ class TestDefinitions(unittest.TestCase):
 			self.assertIn("tax_invoice_ref", order)
 
 	def test_invoices_and_claims_show_their_tax_invoices_in_connections(self):
-		hooks = importlib.import_module("erpnext.hooks")
+		hooks = importlib.import_module("connect_diagnostics_setup.hooks")
 		for doctype in ("Sales Invoice", "Purchase Invoice", "Expense Claim"):
 			self.assertIn(doctype, hooks.override_doctype_dashboards)
 		data = dashboard_overrides.get_dashboard_data_for_sales_invoice(
@@ -493,9 +493,8 @@ class TestLinksFollowTheLifeOfTheTaxInvoice(unittest.TestCase):
 		self.assertEqual((doc.tax_invoice_ref_type, doc.tax_invoice_ref), ("Sales Tax Invoice", invoice.name))
 
 	def test_the_hooks_are_registered_for_the_five_vouchers(self):
-		hooks = importlib.import_module("erpnext.hooks")
 		for doctype in custom_api.TAX_INVOICE_SOURCE_DOCTYPES:
-			events = hooks.doc_events[doctype]
+			events = thailand.DOC_EVENTS[doctype]
 			self.assertIn(
 				"erpnext.regional.thailand.custom.custom_api.reset_draft_tax_invoice_links",
 				events["validate"],

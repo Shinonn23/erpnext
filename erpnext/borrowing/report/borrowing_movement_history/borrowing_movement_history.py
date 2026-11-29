@@ -3,10 +3,10 @@ from frappe.utils import add_days
 
 from erpnext.borrowing.report.requester import (
 	REQUEST_JOIN,
-	REQUESTED_BY,
-	REQUESTER_SELECT,
 	insert_columns_after,
 	requester_columns,
+	requester_expressions,
+	requester_select,
 )
 
 
@@ -35,13 +35,13 @@ def execute(filters=None):
 			values[bound] = filters[bound]
 
 	if filters.get("requested_by"):
-		asset_conditions.append(f"{REQUESTED_BY} = %(requested_by)s")
-		stock_conditions.append(f"{REQUESTED_BY} = %(requested_by)s")
+		asset_conditions.append(f"{requester_expressions()[0]} = %(requested_by)s")
+		stock_conditions.append(f"{requester_expressions()[0]} = %(requested_by)s")
 		values["requested_by"] = filters.requested_by
 
 	asset_rows = frappe.db.sql(
 		f"""SELECT movement.transaction_date, loan.name AS loan,
-			loan.material_request, loan.loan_type, loan.borrower_type, loan.borrower, {REQUESTER_SELECT},
+			loan.material_request, loan.loan_type, loan.borrower_type, loan.borrower, {requester_select()},
 			'Asset Movement' AS source_doctype, movement.name AS source_document,
 			CASE WHEN movement.purpose = 'Receipt' THEN 'Return' ELSE 'Issue' END AS action,
 			item.asset_item_code AS item_code, asset.asset_name AS item_name,
@@ -60,7 +60,7 @@ def execute(filters=None):
 	)
 	stock_rows = frappe.db.sql(
 		f"""SELECT entry.posting_date AS transaction_date, loan.name AS loan,
-			loan.material_request, loan.loan_type, loan.borrower_type, loan.borrower, {REQUESTER_SELECT},
+			loan.material_request, loan.loan_type, loan.borrower_type, loan.borrower, {requester_select()},
 			'Stock Entry' AS source_doctype, entry.name AS source_document,
 			CASE entry.borrowing_source_doctype
 				WHEN 'Borrowing' THEN 'Batch Swap'
@@ -82,7 +82,7 @@ def execute(filters=None):
 	# Entries remain the source for adjustments and older loan transactions.
 	delivery_rows = frappe.db.sql(
 		f"""SELECT entry.posting_date AS transaction_date, loan.name AS loan,
-			loan.material_request, loan.loan_type, loan.borrower_type, loan.borrower, {REQUESTER_SELECT},
+			loan.material_request, loan.loan_type, loan.borrower_type, loan.borrower, {requester_select()},
 			'Delivery Note' AS source_doctype, entry.name AS source_document,
 			CASE WHEN entry.is_return = 1 THEN 'Return' ELSE 'Issue' END AS action,
 			item.item_code, product.item_name, NULL AS asset, NULL AS asset_serial_number,

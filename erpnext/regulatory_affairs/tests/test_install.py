@@ -83,10 +83,10 @@ class TestBeforeMigrate(unittest.TestCase):
 			install.before_migrate()
 		clear_global_cache.assert_called_once_with()
 
-	def test_is_registered_ahead_of_the_legacy_data_check(self):
+	def test_native_hooks_do_not_activate_regulatory_setup(self):
 		from erpnext import hooks
 
-		self.assertEqual(hooks.before_migrate[0], "erpnext.regulatory_affairs.install.before_migrate")
+		self.assertNotIn("erpnext.regulatory_affairs.install.before_migrate", hooks.before_migrate)
 
 
 class TestEnsureSettings(unittest.TestCase):
@@ -192,11 +192,11 @@ class TestEnsureItemCategoryPermissions(unittest.TestCase):
 
 
 class TestHookOrder(unittest.TestCase):
-	def test_the_permission_step_is_the_last_after_migrate_hook(self):
+	def test_native_hooks_do_not_change_regulatory_permissions(self):
 		from erpnext import hooks
 
-		self.assertEqual(
-			hooks.after_migrate[-1], "erpnext.regulatory_affairs.install.ensure_item_category_permissions"
+		self.assertNotIn(
+			"erpnext.regulatory_affairs.install.ensure_item_category_permissions", hooks.after_migrate
 		)
 
 	def test_item_json_regulatory_level_zero_rows_only_read(self):

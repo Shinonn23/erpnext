@@ -4,6 +4,8 @@ import frappe
 from frappe import _
 from frappe.utils import flt
 
+from erpnext.regional.thailand.runtime import is_enabled
+
 try:
 	from hrms.overrides.employee_payment_entry import (
 		get_payment_entry_for_employee as origin_get_payment_entry_for_employee,
@@ -44,11 +46,18 @@ class PaymentEntry:
 		self, tax_withholding_category=None, base_amount=None, withholding_amount=None, based_on="Manual"
 	):
 		"""Withhold Tax on a receipt from a customer: deductions on the types' Receive Accounts (withholding.py)."""
+		if not is_enabled(self.company):
+			frappe.throw(_("Thai withholding is not enabled for this company."))
 		return apply_receive_withholding(
 			self, tax_withholding_category, base_amount, withholding_amount, based_on
 		)
 
 	def before_submit(self):
+		parent = getattr(super(), "before_submit", None)
+		if parent:
+			parent()
+		if not is_enabled(self.company):
+			return
 		if self.is_petty_cash:
 			is_petty_cash_paid_from = frappe.get_value(
 				"Account",
@@ -68,6 +77,8 @@ class PaymentEntry:
 				)
 
 	def validate(self):
+		if not is_enabled(self.company):
+			return super().validate()
 		if self.party_type == "Employee" and self.apply_tds and self.tax_withholding_category:
 			employee_income_tax_form(
 				frappe.db.get_value(
@@ -91,6 +102,8 @@ class PaymentEntry:
 		ERPNext gives every tax row not included in the paid amount a paid-account counter-line, and an Actual charge
 		cannot be included (validate_inclusive_tax): the pair would show on the bank as Dr and Cr lines that bank
 		reconciliation adds to the payment. Build the pair's GL as included, so the bank gets only what moved."""
+		if not is_enabled(self.company):
+			return super().add_tax_gl_entries(gl_entries)
 		pair = [
 			d
 			for d in self.get("taxes")
@@ -108,7 +121,7 @@ class PaymentEntry:
 
 	def get_gl_dict(self, args, account_currency=None, item=None):
 		gl_dict = super().get_gl_dict(args, account_currency=account_currency, item=item)
-		if item and item.doctype == "Payment Entry":
+		if is_enabled(self.company) and item and item.doctype == "Payment Entry":
 			is_petty_cash_account = frappe.get_value(
 				"Account",
 				gl_dict["account"],
@@ -133,7 +146,7 @@ def get_payment_entry_for_employee(dt, dn, party_amount=None, bank_account=None,
 	)
 	doc = frappe.get_doc(dt, dn)
 	# Petty Cash
-	if doc.is_petty_cash:
+	if is_enabled(doc.company) and doc.is_petty_cash:
 		pe.is_petty_cash = doc.is_petty_cash
 		pe.petty_cash_holder = doc.petty_cash_holder
 		petty_cash_account = frappe.get_value(
@@ -410,6 +423,8 @@ def get_outstanding_reference_documents(args, validate=False):
 	data = erpnext_get_outstanding(args, validate)
 	# Filter by Sales billing / Purchase Billing
 	args = frappe._dict(json.loads(args))
+	if not is_enabled(args.company):
+		return data
 	invoices = []
 	if args.sales_billing:
 		sales_billing = frappe.get_doc("Sales Billing", args.sales_billing)

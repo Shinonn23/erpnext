@@ -195,6 +195,7 @@ class TestReturnDeliveryNote(Patched):
 			),
 			patch.object(core, "loan_item_available_to_receive", return_value=available) as room,
 			patch.object(core, "validate_tracked_rows") as tracked,
+			patch.object(core, "allows_alternate_return_batches", return_value=False),
 			patch.object(core, "require_quarantine_warehouse"),
 			patch.object(core, "borrowing_return_row_requires_inspection", return_value=False),
 		):
@@ -205,7 +206,7 @@ class TestReturnDeliveryNote(Patched):
 		room, tracked = self.validate(self.note())
 		room.assert_called_once()
 		self.assertEqual(room.call_args.kwargs["exclude_return"], ("Delivery Note", "DN-R1"))
-		self.assertEqual(tracked.call_args.kwargs, {"allow_other_lots": True})
+		self.assertEqual(tracked.call_args.kwargs, {"allow_other_lots": False})
 
 	def test_more_than_is_still_with_the_borrower_is_refused(self):
 		with self.assertRaisesRegex(frappe.ValidationError, "still with the borrower"):

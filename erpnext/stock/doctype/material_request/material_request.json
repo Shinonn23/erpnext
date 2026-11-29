@@ -159,15 +159,14 @@
   {
    "depends_on": "eval:['Customer Demo', 'Borrow', 'Customer Borrow'].includes(doc.material_request_type)",
    "fieldname": "loan_approval_band",
-   "fieldtype": "Select",
+   "fieldtype": "Data",
    "hidden": 1,
    "label": "Borrowing Approval Band",
    "no_copy": 1,
-   "options": "\nProduct Group\nManaging Director\nChief Executive Officer",
    "read_only": 1
   },
   {
-   "depends_on": "eval:doc.loan_approval_band == 'Product Group'",
+   "depends_on": "eval:doc.loan_group_approver_roles",
    "fieldname": "loan_group_approver_roles",
    "fieldtype": "Small Text",
    "hidden": 1,

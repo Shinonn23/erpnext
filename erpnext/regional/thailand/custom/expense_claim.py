@@ -1,6 +1,8 @@
 import frappe
 from frappe import _
 
+from erpnext.regional.thailand.runtime import is_enabled
+
 try:
 	from hrms.hr.doctype.expense_claim.expense_claim import (
 		ExpenseClaim as HRMSExpenseClaim,
@@ -12,6 +14,11 @@ if HRMSExpenseClaim:
 
 	class ExpenseClaim(HRMSExpenseClaim):
 		def before_submit(self):
+			parent = getattr(super(), "before_submit", None)
+			if parent:
+				parent()
+			if not is_enabled(self.company):
+				return
 			if self.is_petty_cash:
 				petty_cash_limit = frappe.get_value(
 					"Petty Cash Holder",
@@ -23,6 +30,8 @@ if HRMSExpenseClaim:
 
 		def validate(self):
 			super().validate()
+			if not is_enabled(self.company):
+				return
 			if not self.is_petty_cash and (
 				self.petty_cash_holder or self.petty_cash_holder_name
 			):

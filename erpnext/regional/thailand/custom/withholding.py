@@ -21,6 +21,8 @@ import frappe
 from frappe import _
 from frappe.utils import cint, cstr, flt, getdate, today
 
+from erpnext.regional.thailand.runtime import is_enabled
+
 PAY = "Pay"
 RECEIVE = "Receive"
 PAY_AND_RECEIVE = "Pay and Receive"
@@ -194,14 +196,15 @@ def validate_category_accounts(category):
 		if row.company in companies:
 			frappe.throw(_("Company {0} added multiple times").format(frappe.bold(row.company)))
 		companies.add(row.company)
-		receive_account = row.get(RECEIVE_ACCOUNT)
-		if PAY in wanted and not row.account:
+		row_directions = wanted if is_enabled(row.company) else (PAY,)
+		receive_account = row.get(RECEIVE_ACCOUNT) if is_enabled(row.company) else None
+		if PAY in row_directions and not row.account:
 			frappe.throw(
 				_("Row #{0}: set the Pay Account (tax we withhold) for {1}: Applies To includes Pay.").format(
 					row.idx, frappe.bold(row.company)
 				)
 			)
-		if RECEIVE in wanted and not receive_account:
+		if RECEIVE in row_directions and not receive_account:
 			frappe.throw(
 				_(
 					"Row #{0}: set the Receive Account (tax withheld by customers) for {1}: Applies To includes "
@@ -256,9 +259,13 @@ class TaxWithholdingCategory:
 	per company, each required for the directions Applies To names."""
 
 	def validate_companies_and_accounts(self):
+		if not any(is_enabled(row.company) for row in self.get("accounts") or []):
+			return super().validate_companies_and_accounts()
 		validate_category_accounts(self)
 
 	def get_company_account(self, company):
+		if not is_enabled(company):
+			return super().get_company_account(company)
 		# ERPNext's withholding on payments, journals and purchase invoices uses the Pay Account
 		if any(row.company == company and row.account for row in self.get("accounts") or []):
 			return super().get_company_account(company)

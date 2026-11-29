@@ -156,9 +156,7 @@ class TestRegulatoryFields(unittest.TestCase):
 			if doctype == "Item":
 				block.insert(1, "registration_requirement")
 			start = order.index(block[0])
-			self.assertEqual(
-				order[start : start + len(block)], block, f"{doctype}: block is not contiguous"
-			)
+			self.assertEqual(order[start : start + len(block)], block, f"{doctype}: block is not contiguous")
 
 	def test_the_fields_are_not_made_as_custom_fields_any_more(self):
 		self.assertFalse(
@@ -238,42 +236,12 @@ class TestRegulatoryFields(unittest.TestCase):
 
 
 class TestHooksAndWorkspace(unittest.TestCase):
-	def test_ra_hook_handlers_resolve(self):
-		handlers = []
-		for events in hooks._regulatory_affairs_doc_events.values():
-			for handler in events.values():
-				handlers.extend(handler if isinstance(handler, list) else [handler])
-		handlers.extend(
-			[
-				"erpnext.regulatory_affairs.alerts.run_daily_expiry_processing",
-				"erpnext.regulatory_affairs.alerts.send_weekly_regulatory_digest",
-				"erpnext.regulatory_affairs.install.after_migrate",
-			]
-		)
-		for dotted in handlers:
-			module_name, function_name = dotted.rsplit(".", 1)
-			module = importlib.import_module(module_name)
-			self.assertTrue(callable(getattr(module, function_name)), dotted)
-
-	def test_hooks_are_merged_into_doc_events_and_scheduler(self):
-		for doctype in hooks._regulatory_affairs_doc_events:
-			self.assertIn(doctype, hooks.doc_events)
-		purchase_receipt = hooks.doc_events["Purchase Receipt"]["before_submit"]
-		purchase_receipt = purchase_receipt if isinstance(purchase_receipt, list) else [purchase_receipt]
-		self.assertIn("erpnext.regulatory_affairs.transactions.validate_transaction", purchase_receipt)
-		self.assertLess(
-			purchase_receipt.index("erpnext.regulatory_affairs.transactions.validate_transaction"),
-			purchase_receipt.index("erpnext.regulatory_affairs.transactions.capture_transaction_snapshot"),
-		)
-		self.assertIn(
-			"erpnext.regulatory_affairs.alerts.run_daily_expiry_processing", hooks.scheduler_events["daily"]
-		)
-		self.assertIn(
-			"erpnext.regulatory_affairs.alerts.send_weekly_regulatory_digest",
-			hooks.scheduler_events["weekly"],
-		)
-		self.assertIn("erpnext.regulatory_affairs.install.after_migrate", hooks.after_migrate)
-		self.assertTrue((APP / hooks.doctype_js["Item"]).exists())
+	def test_native_hooks_do_not_activate_regulatory_policy(self):
+		self.assertFalse(hasattr(hooks, "_regulatory_affairs_doc_events"))
+		self.assertNotIn("erpnext.regulatory_affairs", repr(hooks.doc_events))
+		self.assertNotIn("erpnext.regulatory_affairs", repr(hooks.scheduler_events))
+		self.assertNotIn("regulatory_affairs", repr(hooks.doctype_js))
+		self.assertNotIn("erpnext.regulatory_affairs", repr(hooks.after_migrate))
 
 	def test_module_is_registered(self):
 		self.assertIn(constants.MODULE, (APP / "modules.txt").read_text().splitlines())

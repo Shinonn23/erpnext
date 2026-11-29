@@ -97,7 +97,7 @@ frappe.ui.form.on("Material Request", {
 				loan_recipient_contact_display: null,
 				loan_recipient_contact_email: null,
 			});
-		} else if (frm.doc.loan_recipient_type !== borrower_type_of(purpose)) {
+		} else if (borrower_type_of(purpose) && frm.doc.loan_recipient_type !== borrower_type_of(purpose)) {
 			// the request type names the borrower: Borrow lends to an Employee, Customer Borrow to a Customer
 			Object.assign(values, {
 				loan_recipient_type: borrower_type_of(purpose),
@@ -514,6 +514,7 @@ function configure_material_request_item_columns(frm) {
 // The Responsible Employee of a Demo / Borrow request is the requester's own Employee unless he names another: the
 // system fills it, nobody types it (the server does the same when it is left empty).
 function set_responsible_employee(frm) {
+	if (!frappe.boot.borrowing_request_policy?.default_responsible_employee) return;
 	frappe.db
 		.get_value(
 			"Employee",
@@ -529,18 +530,24 @@ function set_responsible_employee(frm) {
 
 // The Employee who borrows is the Responsible Employee (Siwat, 18 Nov 2026): a Borrow's Recipient follows it.
 function sync_borrow_recipient(frm) {
-	const is_borrow = frm.doc.material_request_type === "Borrow";
+	const recipient_field = frappe.boot.borrowing_request_policy?.recipient_fields?.[frm.doc.material_request_type];
+	const is_borrow = Boolean(recipient_field);
+	frm.set_df_property("loan_recipient_type", "read_only", Boolean(borrower_type_of(frm.doc.material_request_type)));
+	if (!recipient_field && ["Borrow", "Customer Borrow"].includes(frm.doc.material_request_type)) {
+		frm.set_df_property("loan_recipient", "depends_on", null);
+		frm.set_df_property("loan_recipient", "hidden", 0);
+	}
 	frm.set_df_property("loan_recipient", "read_only", is_borrow ? 1 : 0);
 	if (
 		is_borrow &&
 		frm.doc.docstatus === 0 &&
 		frm.doc.loan_recipient_type === "Employee" &&
-		frm.doc.loan_recipient !== frm.doc.responsible_employee
+		frm.doc.loan_recipient !== frm.doc[recipient_field]
 	) {
-		frm.set_value("loan_recipient", frm.doc.responsible_employee || null);
+		frm.set_value("loan_recipient", frm.doc[recipient_field] || null);
 	}
 }
 
 function borrower_type_of(purpose) {
-	return purpose === "Borrow" ? "Employee" : "Customer";
+	return frappe.boot.borrowing_request_policy?.borrower_types?.[purpose];
 }

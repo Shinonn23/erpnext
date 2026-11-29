@@ -3,6 +3,7 @@ from frappe import _
 from frappe.utils import flt, fmt_money, get_link_to_form
 
 from erpnext.accounts.doctype.journal_entry.journal_entry import JournalEntry
+from erpnext.regional.thailand.runtime import is_enabled
 
 from .payment_entry import reconcile_undue_tax_gls
 from .withholding import apply_receive_withholding, validate_receive_rows
@@ -15,12 +16,16 @@ class JournalEntry(JournalEntry):
 	):
 		"""Withhold Tax on a journal that credits a customer: debit lines on the types' Receive Accounts
 		(withholding.py)."""
+		if not is_enabled(self.company):
+			frappe.throw(_("Thai withholding is not enabled for this company."))
 		return apply_receive_withholding(
 			self, tax_withholding_category, base_amount, withholding_amount, based_on
 		)
 
 	def before_submit(self):
 		super().before_submit()
+		if not is_enabled(self.company):
+			return
 		for line in self.accounts:
 			is_petty_cash_account = frappe.get_value(
 				"Account",
@@ -38,6 +43,8 @@ class JournalEntry(JournalEntry):
 
 	def validate(self):
 		super().validate()
+		if not is_enabled(self.company):
+			return
 		for line in self.accounts:
 			if not line.is_petty_cash_account and (line.petty_cash_holder or line.petty_cash_holder_name):
 				line.update(
@@ -52,7 +59,7 @@ class JournalEntry(JournalEntry):
 
 	def get_gl_dict(self, args, account_currency=None, item=None):
 		gl_dict = super().get_gl_dict(args, account_currency=account_currency, item=item)
-		if item and item.doctype == "Journal Entry Account":
+		if is_enabled(self.company) and item and item.doctype == "Journal Entry Account":
 			gl_dict.update(
 				{
 					"petty_cash_holder": item.petty_cash_holder,
@@ -72,6 +79,8 @@ def reconcile_undue_tax(jv, method):
 
 def company_tax_accounts(company):
 	"""The company's row of Thai Tax Settings (None for a company that has none)."""
+	if not is_enabled(company):
+		return None
 	settings = frappe.get_cached_doc("Thai Tax Settings")
 	return next((row for row in settings.company_accounts if row.company == company), None)
 

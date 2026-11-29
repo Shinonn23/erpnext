@@ -24,6 +24,9 @@ class Certificate(frappe._dict):
 
 class TestEmployeeWithholdingCertificate(unittest.TestCase):
 	def setUp(self):
+		company_policy = patch.object(payment_entry, "is_enabled", return_value=True)
+		company_policy.start()
+		self.addCleanup(company_policy.stop)
 		for module in (certificates, controller, payment_entry):
 			translation = patch.object(module, "_", lambda text: text)
 			translation.start()

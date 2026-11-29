@@ -3,11 +3,11 @@ from frappe.desk.reportview import get_match_cond
 
 from erpnext.borrowing.report.requester import (
 	REQUEST_JOIN,
-	REQUESTER_SELECT,
 	UNIT_VALUE,
 	add_requester_filter,
 	insert_columns_after,
 	requester_columns,
+	requester_select,
 	value_columns,
 )
 
@@ -98,7 +98,7 @@ def execute(filters=None):
 			)
 	data = frappe.db.sql(
 		f"""SELECT loan.name AS loan, loan.material_request, request.material_request_type AS purpose, loan.loan_type,
-			loan.borrower_type, loan.borrower, {REQUESTER_SELECT}, loan.expected_return_date,
+			loan.borrower_type, loan.borrower, {requester_select()}, loan.expected_return_date,
 			COUNT(item.name) AS item_count, SUM(item.qty) AS prepared_qty, SUM(item.issued_qty) AS issued_qty,
 			SUM(item.returned_qty) AS returned_qty, SUM(item.adjusted_qty) AS adjusted_qty, SUM(item.sold_qty) AS sold_qty,
 			SUM(item.outstanding_qty) AS outstanding_qty,

@@ -19,6 +19,7 @@ from erpnext.borrowing.doctype.borrowing.borrowing_tracking import (
 	transaction_row_entries,
 	validate_tracked_rows,
 )
+from erpnext.borrowing.policy import allows_alternate_return_batches, request_policy, requester_details
 from erpnext.stock.doctype.pick_list.pick_identity import refuse_mismatch
 from erpnext.stock.doctype.serial_no.serial_no import get_serial_nos
 from erpnext.stock.doctype.storage_location.storage_location import (
@@ -32,8 +33,6 @@ from erpnext.stock.serial_batch_bundle import get_serial_nos_from_bundle
 from erpnext.stock.warehouse_policy import warehouse_type_allows
 
 BORROWER_TYPES = {"Employee", "Customer"}
-# Siwat, 16 Nov 2026: the request type names the borrower (Customer Demo lends to its Customer)
-BORROWER_TYPE_OF = {"Borrow": "Employee", "Customer Borrow": "Customer"}
 # Siwat, 18 Nov 2026 (UX WP4): a borrowing chains like selling. The goods come back on a return Delivery Note made
 # from the issue Delivery Note (an Asset on a return Asset Movement made from the issue movement): both name the
 # Borrowing as their source. There is no Borrowing Return document.
@@ -176,13 +175,9 @@ class Borrowing(Document):
 		self.borrower = request.loan_recipient or request.customer
 		if self.borrower_type not in BORROWER_TYPES or not self.borrower:
 			frappe.throw(_("Select an Employee or a Customer on the Material Request"))
-		expected = BORROWER_TYPE_OF.get(request.material_request_type)
+		expected = request_policy(request).get("borrower_type")
 		if expected and self.borrower_type != expected:
-			frappe.throw(
-				_("A Borrow request lends to an Employee")
-				if expected == "Employee"
-				else _("A Customer Borrow request lends to a Customer")
-			)
+			frappe.throw(_("This request requires a {0} Borrower").format(expected))
 		if not frappe.db.exists(self.borrower_type, self.borrower):
 			frappe.throw(_("Borrower {0} does not exist as a {1}").format(self.borrower, self.borrower_type))
 		self.set_requester(request)
@@ -217,20 +212,11 @@ class Borrowing(Document):
 			self.customer_loan_warehouse = None
 
 	def set_requester(self, request=None):
-		"""The Responsible Employee of the request answers for the items until they come back (Connect Diagnostics,
-		Siwat, 5 Nov 2026, relayed by the user): the one named on the Material Request (the requester by default),
-		else the Employee of the user who raised it."""
+		"""Copy the requester's snapshot using the installed site policy."""
 		request = request or frappe.get_cached_doc("Material Request", self.material_request)
-		employee = (
-			request.get("responsible_employee")
-			or request.get("requesting_employee")
-			or frappe.db.get_value("Employee", {"user_id": request.owner, "company": self.company}, "name")
-		)
-		self.requested_by = employee or None
-		self.requested_by_name = (
-			frappe.db.get_value("Employee", employee, "employee_name") if employee else None
-		)
-		self.requested_by_user = request.owner
+		for field, value in requester_details(request, self.company).items():
+			if field in ("requested_by", "requested_by_name", "requested_by_user"):
+				self.set(field, value)
 
 	def backfill_requester(self):
 		"""Borrowings submitted before the requester fields existed get them the first time their status is refreshed."""
@@ -1277,6 +1263,8 @@ def return_batch_swaps(delivery_note, loan):
 	"""[(borrowing item, item code, lent batch, returned batch, stock qty)]: the rows of a return Delivery Note that
 	bring back a batch the borrowing did not lend (Siwat, 5 Nov 2026: allowed for the same Item), each taken from the
 	lent batches of the same borrowing row still out, earliest batch first."""
+	if not allows_alternate_return_batches(loan, delivery_note):
+		return []
 	balances = get_balances(loan, exclude=("Delivery Note", delivery_note.name))
 	factors = conversion_factors(loan)
 	room = {
@@ -1506,9 +1494,11 @@ def receive_row_into_quarantine(row, company, near=None):
 		row.storage_location = location
 		return warehouse
 	if typed_location(warehouse, None, QUALITY_INSPECTION):
-		frappe.throw(_("No Quality Inspection location in {0} supports Item {1}.").format(
-			warehouse, row.get("item_code")
-		))
+		frappe.throw(
+			_("No Quality Inspection location in {0} supports Item {1}.").format(
+				warehouse, row.get("item_code")
+			)
+		)
 	if current and is_quarantine_warehouse(current, company):
 		return current
 	quarantine = quarantine_warehouse_for(company, near or current)
@@ -2361,7 +2351,12 @@ def validate_borrowing_return_delivery_note(doc, loan, source_doctype, source_na
 				),
 				title=_("More than was lent"),
 			)
-	validate_tracked_rows(_return_rows_view(doc), loan, "returned_qty", allow_other_lots=True)
+	validate_tracked_rows(
+		_return_rows_view(doc),
+		loan,
+		"returned_qty",
+		allow_other_lots=allows_alternate_return_batches(loan, doc),
+	)
 	require_quarantine_warehouse(doc)
 
 

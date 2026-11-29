@@ -16,6 +16,16 @@ from erpnext.accounts.doctype.journal_entry.journal_entry import JournalEntry as
 from erpnext.regional.thailand.custom import custom_api, journal_entry
 from erpnext.regional.thailand.custom.journal_entry import JournalEntry
 
+def setUpModule():
+	global _company_policy
+	_company_policy = patch("erpnext.regional.thailand.runtime.is_enabled", return_value=True)
+	_company_policy.start()
+
+
+def tearDownModule():
+	_company_policy.stop()
+
+
 CD = "CD"
 SETTINGS = SimpleNamespace(
 	company_accounts=[
@@ -71,6 +81,7 @@ class _Stubs:
 		self.sql = Mock(side_effect=_sql)
 		db = SimpleNamespace(sql=self.sql, get_value=lambda doctype, name, field: RETURNS.get(name, 0))
 		for target in (
+			patch.object(journal_entry, "is_enabled", return_value=True),
 			patch.object(journal_entry.frappe, "throw", side_effect=_throw),
 			patch.object(journal_entry.frappe, "db", db),
 			patch.object(journal_entry.frappe, "get_cached_doc", return_value=SETTINGS),

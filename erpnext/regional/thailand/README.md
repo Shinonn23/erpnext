@@ -47,3 +47,18 @@ and branch number, verifies the certificate (the RD chain validates with certifi
 times out after 5 s connect / 15 s read, never retries, caches an answer for an hour per Tax ID and branch, and
 logs a failure to the Error Log with one friendly message. The whitelisted lookups and the preview save are rate limited (30 a minute).
 Offline tests: `tests/test_rd_party_lookup.py`, `tests/js/party_tax_id.test.mjs`.
+
+
+Runtime ownership
+-----------------
+
+The fork retains Thai schemas, statutory controllers, reports and callable tax mechanisms. It does not enable
+Thai runtime behavior merely by installing ERPNext. Connect Setup registers the runtime document hooks and
+controller/API extensions, and supplies `thailand_company_policies`. Its company policy enables Thai accounting
+behavior when the Company's Country is Thailand; other companies keep native controller behavior. Shared master
+rules are registered by Setup. Installing ERPNext alone does not import Thai postcode data or create Thai Custom
+Fields/property setters. Existing site records are retained; this boundary performs no cleanup or migration.
+
+`create_tax_invoice_on_gl_tax` checks the voucher type and company policy before resolving Thai Tax Settings.
+This keeps stock and other unrelated GL postings independent of Thai tax configuration. Optional HRMS controllers
+remain optional, and Payment Entry extensions delegate to the active parent controller.

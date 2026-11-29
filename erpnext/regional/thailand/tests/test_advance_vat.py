@@ -30,10 +30,14 @@ def setUpModule():
 	global _rounding
 	_rounding = patch.object(frappe, "get_system_settings", return_value=None, create=True)
 	_rounding.start()
+	global _company_policy
+	_company_policy = patch.object(payment_entry, "is_enabled", return_value=True)
+	_company_policy.start()
 
 
 def tearDownModule():
 	_rounding.stop()
+	_company_policy.stop()
 
 
 ORDER = {"base_net_total": 10000, "base_grand_total": 10700}

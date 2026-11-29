@@ -2,10 +2,16 @@ import frappe
 from frappe import _
 
 from erpnext.accounts.doctype.gl_entry.gl_entry import GLEntry
+from erpnext.regional.thailand.runtime import is_enabled
 
 
 class GLEntry(GLEntry):
 	def after_insert(self):
+		parent = getattr(super(), "after_insert", None)
+		if parent:
+			parent()
+		if not is_enabled(self.company):
+			return
 		is_petty_cash_account = frappe.get_value(
 			"Account",
 			self.account,
