@@ -157,9 +157,7 @@ function configure_item_columns(frm) {
 			}
 		}
 	}
-	grid.visible_columns = null;
-	grid.setup_visible_columns?.();
-	grid.refresh();
+	grid.reset_grid();
 }
 
 async function add_demo_consumption_button(frm) {
