@@ -569,9 +569,13 @@ def on_loan_submit(doc, method=None):
 
 def _load_loan(loan_name, *, executive=False):
 	_require_configuration()
+	if executive:
+		request_name = frappe.db.get_value("Borrowing", loan_name, "material_request")
+		if request_name:
+			_native().lock_material_request(request_name)
 	_native().lock_borrowing(loan_name)
 	loan = frappe.get_doc("Borrowing", loan_name, for_update=True)
-	request = frappe.get_doc("Material Request", loan.material_request)
+	request = frappe.get_doc("Material Request", loan.material_request, for_update=executive)
 	_authorize_request(request, executive=executive)
 	if (
 		loan.company != request.company
@@ -649,6 +653,13 @@ def decide_extension(borrowing, approve):
 		),
 	)
 	if approved:
+		if request.material_request_type == "Customer Demo" and (
+			not request.expected_return_date
+			or getdate(loan.expected_return_date) > getdate(request.expected_return_date)
+		):
+			frappe.db.set_value(
+				"Material Request", request.name, "expected_return_date", loan.expected_return_date
+			)
 		for row in loan.items:
 			if row.get("asset"):
 				waiting = frappe.db.get_value("Asset", row.asset, "demo_reserved_request")
