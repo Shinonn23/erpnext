@@ -564,5 +564,5 @@ erpnext.patches.v16_0.unhide_accounting_dimensions_section
 erpnext.patches.v16_0.remove_warehouse_zone_links
 erpnext.patches.v16_0.retire_warehouse_type
 erpnext.patches.v16_0.remove_retired_party_fields
-erpnext.patches.v16_0.move_customer_demo_fulfillment_to_borrowing
+erpnext.patches.v16_0.move_customer_demo_fulfillment_to_borrowing #2026-12-01
 erpnext.patches.v16_0.move_setup_reports_sidebar_to_erpnext
