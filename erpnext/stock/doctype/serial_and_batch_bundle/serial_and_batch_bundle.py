@@ -314,7 +314,28 @@ class SerialandBatchBundle(Document):
 				}
 			)
 
-		available_serial_nos = get_available_serial_nos(frappe._dict(kwargs))
+		allowed_restricted_locations = ()
+		if self.voucher_type == "Stock Entry":
+			from erpnext.stock.doctype.storage_location.storage_location import (
+				PUTAWAY_LOCATION_TYPES,
+				get_location_type,
+				is_receiving_location,
+			)
+			from erpnext.stock.quarantine.quarantine_release import ROUTE, zone_transfer_route
+
+			entry = frappe.get_doc("Stock Entry", self.voucher_no)
+			row = next((row for row in entry.items if row.name == self.voucher_detail_no), None)
+			if row and entry.purpose == "Material Transfer" and row.s_warehouse == row.t_warehouse:
+				putaway = is_receiving_location(row.storage_location, row.s_warehouse) and (
+					get_location_type(row.to_storage_location, row.t_warehouse) in PUTAWAY_LOCATION_TYPES
+				)
+				# The Stock Entry checks the putaway rule or the inspected receipt before posting.
+				if putaway or zone_transfer_route(entry) == ROUTE:
+					allowed_restricted_locations = (row.storage_location,)
+
+		available_serial_nos = get_available_serial_nos(
+			frappe._dict(kwargs), allowed_restricted_locations=allowed_restricted_locations
+		)
 
 		serial_no_warehouse = {}
 		for data in available_serial_nos:
@@ -2734,7 +2755,7 @@ def get_available_batches_qty(available_batches):
 	return available_batches_qty
 
 
-def get_available_serial_nos(kwargs):
+def get_available_serial_nos(kwargs, *, allowed_restricted_locations=()):
 	fields = ["name as serial_no", "warehouse"]
 	if kwargs.has_batch_no:
 		fields.append("batch_no")
@@ -2776,7 +2797,7 @@ def get_available_serial_nos(kwargs):
 		):
 			filters["name"] = ("in", reserved_serial_nos)
 			serial_rows = get_serial_nos_based_on_filters(filters, fields, order_by, kwargs)
-			return _exclude_restricted_current_serials(serial_rows, kwargs)
+			return _exclude_restricted_current_serials(serial_rows, kwargs, allowed_restricted_locations)
 
 		# Check if serial nos are reserved for other vouchers then ignore those serial nos
 		elif ignore_reserved_serial_nos := get_other_doc_reserved_serials(
@@ -2816,10 +2837,10 @@ def get_available_serial_nos(kwargs):
 		filters["batch_no"] = ("in", batches)
 
 	serial_rows = get_serial_nos_based_on_filters(filters, fields, order_by, kwargs)
-	return _exclude_restricted_current_serials(serial_rows, kwargs)
+	return _exclude_restricted_current_serials(serial_rows, kwargs, allowed_restricted_locations)
 
 
-def _exclude_restricted_current_serials(serial_rows, kwargs):
+def _exclude_restricted_current_serials(serial_rows, kwargs, allowed_restricted_locations=()):
 	if kwargs.get("posting_datetime") or kwargs.get("ignore_warehouse") or not serial_rows:
 		return serial_rows
 	# Serial No tracks its current Warehouse but not its Storage Location. Resolve the current ledger identity before
@@ -2843,7 +2864,9 @@ def _exclude_restricted_current_serials(serial_rows, kwargs):
 	restricted = {
 		row.name
 		for row in locations
-		if row.storage_location and is_restricted_location(row.storage_location)
+		if row.storage_location
+		and row.storage_location not in allowed_restricted_locations
+		and is_restricted_location(row.storage_location)
 	}
 	return [row for row in serial_rows if row.serial_no not in restricted]
 
