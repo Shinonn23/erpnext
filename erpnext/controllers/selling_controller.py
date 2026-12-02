@@ -866,6 +866,7 @@ class SellingController(StockController):
 		self.make_sl_entries(sl_entries, allow_negative_stock=allow_negative_stock)
 
 	def get_sle_for_source_warehouse(self, item_row):
+		storage_location = (item_row.get("item_row") or item_row).get("storage_location")
 		serial_and_batch_bundle = (
 			item_row.serial_and_batch_bundle
 			if not self.is_internal_transfer() or self.docstatus == 1
@@ -875,7 +876,11 @@ class SellingController(StockController):
 		if self.is_internal_transfer():
 			if serial_and_batch_bundle and self.docstatus == 1 and self.is_return:
 				serial_and_batch_bundle = self.make_package_for_transfer(
-					serial_and_batch_bundle, item_row.warehouse, type_of_transaction="Inward"
+					serial_and_batch_bundle,
+					item_row.warehouse,
+					type_of_transaction="Inward",
+					storage_location=storage_location,
+					set_storage_location=True,
 				)
 			elif not serial_and_batch_bundle:
 				serial_and_batch_bundle = frappe.db.get_value(
@@ -888,7 +893,7 @@ class SellingController(StockController):
 			item_row,
 			{
 				"actual_qty": -1 * get_ledger_qty(item_row.qty),
-				"storage_location": (item_row.get("item_row") or item_row).get("storage_location"),
+				"storage_location": storage_location,
 				"incoming_rate": item_row.incoming_rate,
 				"recalculate_rate": cint(self.is_return),
 				"serial_and_batch_bundle": serial_and_batch_bundle,

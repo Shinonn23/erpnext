@@ -13,6 +13,7 @@ from unittest.mock import MagicMock, patch
 import frappe
 
 from erpnext.borrowing.doctype.borrowing import borrowing_core as core
+from erpnext.controllers.selling_controller import SellingController
 from erpnext.stock.stock_ledger import update_entries_after
 
 
@@ -146,6 +147,30 @@ class TestSwapPostedWithTheReturn(unittest.TestCase):
 
 
 class TestBorrowingReturnValuation(unittest.TestCase):
+	def test_receiving_bundle_uses_the_ledger_receiving_location(self):
+		note = Note(
+			docstatus=1,
+			is_return=1,
+			is_internal_transfer=lambda: True,
+			make_package_for_transfer=MagicMock(return_value="INWARD"),
+			get_sl_entries=lambda row, fields: frappe._dict(fields),
+		)
+		row = frappe._dict(
+			serial_and_batch_bundle="OUTWARD",
+			warehouse="STORE",
+			target_warehouse="LOAN",
+			storage_location="STORE / SHELF",
+			to_storage_location="LOAN / HOLDING",
+			qty=-1,
+		)
+		with patch.object(frappe, "get_precision", return_value=6):
+			sle = SellingController.get_sle_for_source_warehouse(note, row)
+		note.make_package_for_transfer.assert_called_once_with(
+			"OUTWARD", "STORE", type_of_transaction="Inward",
+			storage_location=sle.storage_location, set_storage_location=True,
+		)
+		self.assertEqual(sle.storage_location, "STORE / SHELF")
+
 	def test_return_receiving_leg_uses_amount_removed_from_loan_warehouse(self):
 		ledger = update_entries_after.__new__(update_entries_after)
 		sle = frappe._dict(
