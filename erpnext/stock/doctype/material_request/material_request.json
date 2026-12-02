@@ -41,6 +41,7 @@
   "loan_recipient",
   "column_break_uopw",
   "customer_loan_warehouse",
+  "uses_responsible_borrowing_warehouse",
   "loan_recipient_location",
   "warehouse_section",
   "set_from_warehouse",
@@ -380,6 +381,15 @@
    "label": "Borrowing Warehouse",
    "options": "Warehouse",
    "read_only": 1,
+   "depends_on": "eval:doc.uses_responsible_borrowing_warehouse && (doc.items || []).some(row => row.item_type === 'Stock Item')"
+  },
+  {
+   "default": "0",
+   "fieldname": "uses_responsible_borrowing_warehouse",
+   "fieldtype": "Check",
+   "label": "Use Responsible Employee Borrowing Warehouse",
+   "read_only": 1,
+   "no_copy": 1,
    "hidden": 1
   },
   {
@@ -697,7 +707,7 @@
    "in_list_view": 1,
    "in_standard_filter": 1,
    "label": "Request Progress Status",
-   "options": "Draft\nPending\nPending Pick\nPending Delivery\nOn Hold\nPartially Fulfilled\nFulfilled\nPartially Returned\nReturned\nClosed\nCancelled",
+   "options": "Draft\nPending\nPending Pick\nPending Delivery\nReady for Pickup\nOn Hold\nPartially Fulfilled\nFulfilled\nPartially Returned\nReturned\nClosed\nCancelled",
    "read_only": 1
   },
   {

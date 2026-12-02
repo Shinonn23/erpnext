@@ -96,6 +96,7 @@
   "has_batch_no",
   "create_new_batch",
   "batch_number_series",
+  "allow_different_borrowing_return_batch",
   "has_expiry_date",
   "shelf_life_in_days",
   "min_remaining_shelf_life",
@@ -105,6 +106,7 @@
   "column_break_37",
   "has_serial_no",
   "serial_no_series",
+  "allow_different_borrowing_return_serial",
   "use_serial_no_wise_valuation",
   "variants_section",
   "variant_of",
@@ -547,6 +549,13 @@
   },
   {
    "default": "0",
+   "depends_on": "eval:doc.has_batch_no && !doc.has_serial_no",
+   "fieldname": "allow_different_borrowing_return_batch",
+   "fieldtype": "Check",
+   "label": "Allow Different Batch on Borrowing Return"
+  },
+  {
+   "default": "0",
    "depends_on": "has_batch_no",
    "description": "Batch number will be created based on expiry date. Expiry dates can be set in the Batch master.",
    "fieldname": "has_expiry_date",
@@ -593,6 +602,13 @@
    "fieldtype": "Data",
    "label": "Serial Number Series",
    "show_description_on_click": 1
+  },
+  {
+   "default": "0",
+   "depends_on": "has_serial_no",
+   "fieldname": "allow_different_borrowing_return_serial",
+   "fieldtype": "Check",
+   "label": "Allow Different Serial on Borrowing Return"
   },
   {
    "default": "1",
@@ -1227,7 +1243,7 @@
    "label": "Model"
   },
   {
-   "description": "Days. A batch with fewer days left before its expiry date is listed in the report Stock Age Limits. 0 = no limit.",
+   "description": "Days. Lots below this minimum are blocked for outbound sale and borrowing and appear in the Stock Age Limits report. 0 = no limit.",
    "fieldname": "min_remaining_shelf_life",
    "fieldtype": "Int",
    "label": "Min Remaining Shelf Life"

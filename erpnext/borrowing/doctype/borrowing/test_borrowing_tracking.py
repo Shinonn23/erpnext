@@ -88,6 +88,17 @@ class TrackingTest(unittest.TestCase):
 			(written_off.batch_no, written_off.outstanding_qty, written_off.status), ("B-2", 0, "Written Off")
 		)
 
+	def test_an_approved_serial_substitution_settles_the_chosen_original(self):
+		doc = loan(("L1", "SERIAL"))
+		substitution = movement("returned", "L1", 1, "B-NEW", "SN-9")
+		substitution[1].expected_return_serial = "SN-2"
+		balances = self.balances(
+			doc, {"L1": [("B-1", "SN-1", 1), ("B-2", "SN-2", 1)]}, [substitution]
+		)
+		self.assertEqual(balances[("L1", None, "SN-1")].outstanding_qty, 1)
+		settled = balances[("L1", None, "SN-2")]
+		self.assertEqual((settled.outstanding_qty, settled.batch_no, settled.returned_as), (0, "B-2", "SN-9 x 1"))
+
 	def test_items_without_batch_or_serial_are_not_tracked(self):
 		self.assertEqual(self.balances(loan(("L1", "PLAIN")), {"L1": [(None, None, 4)]}), {})
 

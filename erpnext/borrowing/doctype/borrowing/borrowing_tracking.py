@@ -76,11 +76,13 @@ def _key(loan_item, batch_no, serial_no):
 def issued_entries(loan):
 	"""{borrowing item: [(batch, serial, stock qty)]} issued on the submitted borrowing Delivery Note."""
 	issued = defaultdict(list)
-	if loan.loan_type != "Stock" or not loan.delivery_note:
+	if loan.loan_type != "Stock":
 		return issued
-	if frappe.db.get_value("Delivery Note", loan.delivery_note, "docstatus") != 1:
+	doctype = "Delivery Note" if loan.delivery_note else "Stock Entry"
+	name = loan.delivery_note or loan.get("stock_entry")
+	if not name or frappe.db.get_value(doctype, name, "docstatus") != 1:
 		return issued
-	for row in frappe.get_doc("Delivery Note", loan.delivery_note).items:
+	for row in frappe.get_doc(doctype, name).items:
 		if row.borrowing_item:
 			issued[row.borrowing_item].extend(transaction_row_entries(row))
 	return issued
@@ -89,7 +91,13 @@ def issued_entries(loan):
 def conversion_factors(loan):
 	"""Stock UOM per borrowing UOM for each borrowing item, from the issue Delivery Note (1 before it exists)."""
 	factors = {}
-	if loan.get("delivery_note"):
+	if loan.get("stock_entry") and not loan.get("delivery_note"):
+		for row in loan.items:
+			if row.get("material_request_item"):
+				factors[row.name] = flt(frappe.db.get_value(
+					"Material Request Item", row.material_request_item, "conversion_factor"
+				)) or 1
+	elif loan.get("delivery_note"):
 		for row in frappe.get_all(
 			"Delivery Note Item",
 			filters={"parent": loan.delivery_note},
@@ -174,6 +182,16 @@ def get_balances(loan, *, exclude=None, attribute=True):
 		if row.borrowing_item not in items:
 			continue
 		item_code = items[row.borrowing_item].item_code
+		expected_serial = row.get("expected_return_serial")
+		expected_batch = row.get("expected_return_batch")
+		if expected_serial or expected_batch:
+			entry = balance(_key(row.borrowing_item, expected_batch, expected_serial), item_code)
+			qty = 1 if expected_serial else flt(row.qty) * factors.get(row.borrowing_item, 1)
+			entry[field[kind]] += qty
+			label = row.serial_no or row.batch_no
+			note = f"{label} x {flt(qty):g}" + (f" ({_('pending')})" if kind == "pending" else "")
+			entry.returned_as = ", ".join(filter(None, (entry.get("returned_as"), note)))
+			continue
 		serials = _serials(row.serial_no)
 		conversion = "serial_and_batch_bundle" in row
 		converted = kind == "adjusted" and conversion
@@ -198,7 +216,7 @@ def get_balances(loan, *, exclude=None, attribute=True):
 	for entry in balances.values():
 		if entry.serial_no:
 			entry.batch_no = serial_batch.get((entry.borrowing_item, entry.serial_no))
-		entry.returned_as = ""
+		entry.returned_as = entry.get("returned_as") or ""
 		entry.other_lot = entry.issued_qty <= 0 and (entry.returned_qty > 0 or entry.pending_return_qty > 0)
 	if attribute:
 		attribute_other_lots(balances)
@@ -416,10 +434,10 @@ def validate_tracked_rows(doc, loan, qty_field, allow_other_lots=False):
 						row.idx, flt(entry.open_qty), row.batch_no
 					)
 				)
-		pair = (loan_item.name, row.batch_no or None)
-		if pair in seen_pairs:
-			frappe.throw(_("Row {0}: Use one row per Borrowing Item and Batch").format(row.idx))
-		seen_pairs.add(pair)
+			row_key = (key, row.get("borrowing_issue_detail"))
+			if row_key in seen_pairs:
+				frappe.throw(_("Row {0}: Use one row per Borrowing Item and Batch").format(row.idx))
+			seen_pairs.add(row_key)
 
 
 @frappe.whitelist()

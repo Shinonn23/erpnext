@@ -96,6 +96,34 @@ def request_policy(request):
 	return frappe._dict()
 
 
+def responsible_borrowing_warehouse(request, *, required=False):
+	"""Resolve custody from the responsible employee, independently of the entered warehouses."""
+	employee = request.get("responsible_employee")
+	warehouse = None
+	if employee and frappe.db.exists(
+		"Employee", {"name": employee, "company": request.company, "status": "Active"}
+	):
+		warehouse = frappe.db.get_value(
+			"Warehouse",
+			{
+				"borrowing_responsible_employee": employee,
+				"company": request.company,
+				"warehouse_type": "Borrowed",
+				"is_group": 0,
+				"disabled": 0,
+			},
+			"name",
+			for_update=required,
+		)
+	if required and not warehouse:
+		frappe.throw(
+			frappe._("The Responsible Employee needs an enabled Borrowed warehouse in Company {0}.").format(
+				request.company
+			)
+		)
+	return warehouse
+
+
 def requester_details(request, company):
 	"""Snapshot the request owner unless a site supplies a responsible employee."""
 	for provider in frappe.get_hooks("borrowing_requester_policies"):

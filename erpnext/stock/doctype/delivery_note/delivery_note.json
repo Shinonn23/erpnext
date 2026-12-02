@@ -24,7 +24,14 @@
   "is_return",
   "issue_credit_note",
   "return_against",
+  "borrowing_return_issue",
   "return_reason",
+  "borrowing_return_resolution",
+  "borrowing_reported_return_serial",
+  "borrowing_return_requires_approval",
+  "borrowing_return_approval_pairs",
+  "borrowing_return_approved_by",
+  "borrowing_return_approved_at",
   "borrowing_section",
   "borrowing",
   "borrowing_request_type",
@@ -1578,12 +1585,71 @@
    "print_hide": 1
   },
   {
-   "depends_on": "eval:doc.is_return && !doc.is_borrowing_transaction",
+   "depends_on": "eval:doc.is_return && (!doc.is_borrowing_transaction || ['Substitute', 'Pending Investigation'].includes(doc.borrowing_return_resolution))",
    "fieldname": "return_reason",
    "fieldtype": "Small Text",
    "label": "Return Reason",
    "mandatory_depends_on": "eval:doc.is_return && !doc.is_borrowing_transaction",
    "no_copy": 1
+  },
+  {
+   "depends_on": "eval:doc.is_return && doc.is_borrowing_transaction",
+   "fieldname": "borrowing_return_issue",
+   "fieldtype": "Link",
+   "label": "Borrowing Issue Stock Entry",
+   "options": "Stock Entry",
+   "no_copy": 1,
+   "read_only": 1
+  },
+  {
+   "depends_on": "eval:doc.is_return && doc.is_borrowing_transaction",
+   "fieldname": "borrowing_return_resolution",
+   "fieldtype": "Select",
+   "label": "Borrowing Return Resolution",
+   "no_copy": 1,
+   "options": "\nExact\nSubstitute\nPending Investigation"
+  },
+  {
+   "depends_on": "eval:doc.borrowing_return_resolution === 'Pending Investigation'",
+   "fieldname": "borrowing_reported_return_serial",
+   "fieldtype": "Data",
+   "label": "Reported Serial No",
+   "no_copy": 1
+  },
+  {
+   "default": "0",
+   "fieldname": "borrowing_return_requires_approval",
+   "fieldtype": "Check",
+   "hidden": 1,
+   "label": "Borrowing Return Requires Approval",
+   "no_copy": 1,
+   "read_only": 1
+  },
+  {
+   "depends_on": "eval:doc.is_return && doc.borrowing_return_requires_approval",
+   "fieldname": "borrowing_return_approval_pairs",
+   "fieldtype": "Code",
+   "label": "Borrowing Return Pairing",
+   "no_copy": 1,
+   "options": "JSON",
+   "read_only": 1
+  },
+  {
+   "depends_on": "borrowing_return_approved_by",
+   "fieldname": "borrowing_return_approved_by",
+   "fieldtype": "Link",
+   "label": "Borrowing Return Approved By",
+   "no_copy": 1,
+   "options": "User",
+   "read_only": 1
+  },
+  {
+   "depends_on": "borrowing_return_approved_by",
+   "fieldname": "borrowing_return_approved_at",
+   "fieldtype": "Datetime",
+   "label": "Borrowing Return Approved At",
+   "no_copy": 1,
+   "read_only": 1
   },
   {
    "fieldname": "connect_operations_tab",

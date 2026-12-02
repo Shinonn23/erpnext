@@ -117,6 +117,7 @@ class PickList(TransactionBase):
 				item.update(get_item_details(item.item_code, item.uom, item.warehouse, company))
 
 	def validate(self):
+		from erpnext.stock.minimum_shelf_life import validate_pick
 		from erpnext.stock.warehouse_policy import validate_document_policy
 
 		validate_document_policy(self)
@@ -127,7 +128,8 @@ class PickList(TransactionBase):
 		self.validate_picked_serial_batch()
 		self.validate_customer_demo_workflow()
 		self.validate_borrowing()
-		self.validate_expired_batches()
+		if self.docstatus == 0:
+			validate_pick(self)
 		self.validate_for_qty()
 		self.validate_stock_qty()
 		self.check_serial_no_status()
@@ -492,8 +494,11 @@ class PickList(TransactionBase):
 				)
 
 	def before_submit(self):
+		from erpnext.stock.minimum_shelf_life import validate_pick
+
 		self.validate_sales_order()
 		self.validate_picked_items()
+		validate_pick(self)
 		if self.get("borrowing"):
 			self.validate_stock_qty()
 			from erpnext.borrowing.doctype.borrowing.borrowing_core import validate_borrowing_pick_list
@@ -598,33 +603,6 @@ class PickList(TransactionBase):
 		if existing:
 			return frappe.get_doc("Stock to Asset Conversion", existing).as_dict()
 		frappe.throw(_("Create Stock to Asset Conversions directly without a Pick List."))
-
-	def validate_expired_batches(self):
-		batches = []
-		for row in self.get("locations"):
-			if row.get("batch_no") and row.get("picked_qty"):
-				batches.append(row.batch_no)
-
-		if batches:
-			batch = frappe.qb.DocType("Batch")
-			query = (
-				frappe.qb.from_(batch)
-				.select(batch.name)
-				.where(
-					(batch.name.isin(batches))
-					& (batch.expiry_date <= frappe.utils.nowdate())
-					& (batch.expiry_date.isnotnull())
-				)
-			)
-
-			expired_batches = query.run(as_dict=True)
-			if expired_batches:
-				msg = "<ul>" + "".join(f"<li>{batch.name}</li>" for batch in expired_batches) + "</ul>"
-
-				frappe.throw(
-					_("The following batches are expired, please restock them: <br> {0}").format(msg),
-					title=_("Expired Batches"),
-				)
 
 	def make_bundle_using_old_serial_batch_fields(self):
 		from erpnext.stock.doctype.serial_no.serial_no import get_serial_nos

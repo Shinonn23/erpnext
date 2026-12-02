@@ -75,6 +75,34 @@ class SerialNo(StockController):
 
 		self.set_maintenance_status()
 		self.validate_warehouse()
+		self.validate_borrowing_replacement_custody()
+
+	def validate_borrowing_replacement_custody(self):
+		fields = (
+			"borrowing_replacement_custody_type",
+			"borrowing_replacement_custodian",
+			"borrowing_replacement_batch",
+			"borrowing_replacement_custody_evidence",
+		)
+		before = self.get_doc_before_save()
+		if all((self.get(field) or "") == ((before.get(field) if before else None) or "") for field in fields):
+			return
+		if frappe.session.user != "Administrator" and "Stock Manager" not in frappe.get_roles():
+			frappe.throw(_("Only a Stock Manager can verify borrowing replacement custody."), frappe.PermissionError)
+		kind, custodian, batch, evidence = (self.get(field) for field in fields)
+		if not any((kind, custodian, batch, evidence)):
+			return
+		if kind not in ("Customer", "Employee") or not custodian or not (evidence or "").strip():
+			frappe.throw(_("Record the verified custodian and evidence of company ownership."))
+		if self.warehouse or self.asset or self.reference_name or self.status not in (None, "", "Inactive"):
+			frappe.throw(_("Only unstocked serial numbers without a prior transaction can be registered as replacements."))
+		if kind == "Employee" and frappe.db.get_value("Employee", custodian, "company") != self.company:
+			frappe.throw(_("The verified employee must belong to the Serial No company."))
+		has_batch = frappe.get_cached_value("Item", self.item_code, "has_batch_no")
+		if (has_batch and not batch) or (
+			batch and (not has_batch or frappe.db.get_value("Batch", batch, "item") != self.item_code)
+		):
+			frappe.throw(_("The verified batch must match the Serial No item."))
 
 	def validate_warehouse(self):
 		if not self.get("__islocal"):

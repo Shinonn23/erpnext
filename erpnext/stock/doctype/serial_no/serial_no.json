@@ -44,7 +44,12 @@
   "reference_doctype",
   "posting_date",
   "column_break_ctcx",
-  "reference_name"
+  "reference_name",
+  "borrowing_replacement_custody_section",
+  "borrowing_replacement_custody_type",
+  "borrowing_replacement_custodian",
+  "borrowing_replacement_batch",
+  "borrowing_replacement_custody_evidence"
  ],
  "fields": [
   {
@@ -310,6 +315,40 @@
    "label": "Posting Date",
    "no_copy": 1,
    "read_only": 1
+  },
+  {
+   "fieldname": "borrowing_replacement_custody_section",
+   "fieldtype": "Section Break",
+   "label": "Borrowing Replacement Custody",
+   "collapsible": 1
+  },
+  {
+   "fieldname": "borrowing_replacement_custody_type",
+   "fieldtype": "Select",
+   "label": "Verified Custodian Type",
+   "options": "\nCustomer\nEmployee",
+   "no_copy": 1
+  },
+  {
+   "fieldname": "borrowing_replacement_custodian",
+   "fieldtype": "Dynamic Link",
+   "label": "Verified Custodian",
+   "options": "borrowing_replacement_custody_type",
+   "no_copy": 1
+  },
+  {
+   "fieldname": "borrowing_replacement_batch",
+   "fieldtype": "Link",
+   "label": "Verified Batch",
+   "options": "Batch",
+   "no_copy": 1
+  },
+  {
+   "fieldname": "borrowing_replacement_custody_evidence",
+   "fieldtype": "Small Text",
+   "label": "Custody and Ownership Evidence Reference",
+   "description": "Reference the record that establishes company ownership and the current custodian before use as borrowing replacement stock.",
+   "no_copy": 1
   }
  ],
  "icon": "hash",

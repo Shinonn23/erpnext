@@ -80,6 +80,7 @@ function get_request_status_indicator(fieldname, status) {
 		"In Transit": "yellow",
 		"Pending Pick": "orange",
 		"Pending Delivery": "orange",
+		"Ready for Pickup": "blue",
 		"Partially Fulfilled": "yellow",
 		Fulfilled: "green",
 		"Partially Returned": "yellow",

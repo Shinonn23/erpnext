@@ -1114,6 +1114,8 @@ def damage_destination(company, warehouse, item_code):
 
 def build_release_entry(doc, sources, rows):
 	"""Build an unsaved transfer for already selected inspection results."""
+	from erpnext.stock.doctype.putaway_rule.putaway_rule import staging_putaway_rule
+
 	items = []
 	incomplete = False
 	for row in rows:
@@ -1130,6 +1132,7 @@ def build_release_entry(doc, sources, rows):
 			from_location = row["storage_location"]
 		# accepted goods go to the location the receipt row was meant for, else the Item's preferred one
 		target_location = None
+		putaway_rule = None
 		if rejected:
 			if row.get("inspection_zone"):
 				from erpnext.stock.doctype.storage_location.storage_location import DAMAGE, typed_location
@@ -1146,8 +1149,13 @@ def build_release_entry(doc, sources, rows):
 					doc.company, target or row.get("quarantine"), row["item_code"]
 				)
 		elif target:
-			target_location = _putaway_location(row.get("putaway_location"), target) or _preferred_location(
-				row["item_code"], target
+			if row.get("putaway"):
+				putaway_rule = staging_putaway_rule(row["item_code"], doc.company, target)
+			target_location = (
+				putaway_rule.storage_location
+				if putaway_rule
+				else _putaway_location(row.get("putaway_location"), target)
+				or _preferred_location(row["item_code"], target)
 			)
 		if target and not target_location:
 			target_location = _preferred_location(row["item_code"], target, allow_staging=rejected)
@@ -1173,6 +1181,7 @@ def build_release_entry(doc, sources, rows):
 					"t_warehouse": target,
 					"storage_location": from_location,
 					"to_storage_location": target_location,
+					"putaway_rule": putaway_rule.name if putaway_rule else None,
 					"use_serial_batch_fields": 1 if (part["batch_no"] or part["serial_nos"]) else 0,
 					"batch_no": part["batch_no"],
 					"serial_no": "\n".join(part["serial_nos"] or []),

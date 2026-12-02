@@ -47,23 +47,29 @@ has linked their receiving documents to the Borrowing and deleted them).
   submitted issue Delivery Note / Asset Movement, returned = the submitted return Delivery Notes / return movements
   (`return_documents`, `return_rows`), pending return = their drafts (they reserve the units, as a draft write-off does),
   adjusted = the Borrowing Adjustments, converted = the Stock to Asset Conversions.
-- A return takes only units still with the borrower: more than is out, per Item, batch and serial number, is refused
-  (`validate_borrowing_return_delivery_note`, `validate_borrowing_return_movement`). A serial number comes back as the
-  very unit that was lent.
-- **Another batch of the same Item** may be typed on a return row (Siwat, 5 Nov 2026). It is valued at the issued row's
-  rate (`serial_and_batch_bundle.is_borrowing_return`) and tracked as a swap in the Serial / Batch Tracking table
-  (`returned_as`). Submitting the return posts, for each such row, a value-preserving Repack inside the Borrowed
-  warehouse (lent batch out, returned batch in; `post_return_batch_swaps`, linked by `delivery_note_no`) so the return
-  takes the returned batch out of the Borrowed warehouse; cancelling the return cancels it
-  (`cancel_return_batch_swaps`). Nobody makes or cancels that Repack by hand (`validate_batch_swap`).
+- A return takes only quantities still outstanding on its issue. Exact returns apply to the issued Batch or Serial
+  No. An Asset Movement always returns the same Asset.
+- For a substitution, enable the corresponding Batch or Serial policy on the Item. Enter the original identifier
+  and the identifier received on the return row, select Substitute, and give the reason. For a replacement Serial No,
+  a Stock Manager first records its verified custodian and ownership reference on the unstocked Serial No master.
+  The return approval covers the exact pair and quantity. Its linked Repack swaps the identifiers at the issued
+  valuation, and cancelling the return reverses that Repack. Borrowing tracking settles the original identifier
+  and keeps the replacement identifier in `returned_as`.
+- To record a Serial dispute without receiving it, select Pending Investigation and enter the reported Serial No
+  and reason. The draft does not post stock or reserve any outstanding quantity.
 
 ### Links and cancellation
 
+For a new stock request using an assigned Borrowed warehouse, create a Borrowing for each amount to be issued.
+Submit its Pick List and use **Prepare Stock Entry**. The saved transfer is **Ready for Pickup** on the Material
+Request. The assigned employee reviews the draft there and uses **Confirm Receive** to post the transfer. A later
+Borrowing can cover the remaining approved quantity of the same request. The return Delivery Note takes its issued
+rows from that Stock Entry. Existing requests using the original Delivery Note flow retain their issue links.
+
 Source and movement documents link in both directions; the Borrowing's Connections show its request, Pick List, issue
 and return documents, write-offs, sales and inspections. Server validation locks the borrowing and permits only one
-active Pick List, issue Delivery Note or issue Asset Movement for each borrowing; row quantities, items, warehouses and
-company must match the saved source. The issue Delivery Note delivers each Pick List row's warehouse, Storage Location,
-batch and serial nos as picked (`erpnext/stock/doctype/pick_list/pick_identity.pick_mismatch`).
+active Pick List and one issue document for each borrowing. The issue must match the picked quantities, warehouses,
+locations and Batch or Serial numbers.
 
 Use native Cancel on movement documents: cancel the return documents and write-offs before the issue document, the
 issue document before the Borrowing. Delete a draft movement through the native Delete action: its own source and

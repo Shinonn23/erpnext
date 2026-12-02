@@ -193,12 +193,21 @@ def get_release(material_request, omit_if_unavailable=False):
 				"decided": bool(row.get("asset") or row.get("demo_acquisition_method") == WAIT),
 			}
 		)
-	from erpnext.borrowing.doctype.borrowing.borrowing_core import request_loan_types
+	from erpnext.borrowing.doctype.borrowing.borrowing_core import (
+		remaining_stock_request_quantities,
+		request_loan_types,
+	)
 
 	prepared = frappe.get_all(
 		"Borrowing", filters={"material_request": request.name, "docstatus": ["<", 2]}, pluck="loan_type"
 	)
-	available_types = [kind for kind in request_loan_types(request) if kind not in prepared]
+	loan_types = request_loan_types(request)
+	available_types = [kind for kind in loan_types if kind not in prepared]
+	if "Stock" in loan_types and getattr(request, "uses_responsible_borrowing_warehouse", 0):
+		if "Stock" not in available_types and not frappe.db.exists(
+			"Borrowing", {"material_request": request.name, "loan_type": "Stock", "docstatus": 0}
+		) and remaining_stock_request_quantities(request):
+			available_types.insert(0, "Stock")
 	return {
 		"rows": rows,
 		"stock_rows": stock_rows,

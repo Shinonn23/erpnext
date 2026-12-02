@@ -27,9 +27,9 @@ frappe.ui.form.on("Borrowing Adjustment", {
 		frm.set_intro("");
 		show_draft_guidance(
 			frm,
-			__(
-				"The items still out are listed. Remove what is coming back, write one Reason for the whole write-off (a row may give its own), then Save and Submit."
-			)
+			frm.doc.non_return_case
+				? __("Save the exception as a draft for Stock Manager approval. Outstanding quantities change when the approved write-off Stock Entry is submitted.")
+				: __("Remove items that are coming back and write the reason for the write-off. For missing, lost, or rejected items, select a Return Exception before saving.")
 		);
 		if (frm.doc.docstatus === 0 && frm.doc.borrowing) {
 			frm.add_custom_button(__("Select Serial / Batch"), () => select_open_serial_batches(frm, "qty"), __("Actions"));

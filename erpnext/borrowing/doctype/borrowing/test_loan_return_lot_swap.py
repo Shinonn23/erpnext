@@ -16,12 +16,6 @@ from erpnext.borrowing.doctype.borrowing import borrowing_core as core
 from erpnext.stock.stock_ledger import update_entries_after
 
 
-def entry(loan_item, batch, issued, open_qty):
-	return frappe._dict(
-		borrowing_item=loan_item, batch_no=batch, serial_no=None, issued_qty=issued, open_qty=open_qty
-	)
-
-
 def note_row(batch, qty, loan_item="li"):
 	return frappe._dict(
 		idx=1,
@@ -57,29 +51,52 @@ def return_note(rows):
 	)
 
 
-class TestReturnBatchSwaps(unittest.TestCase):
-	def swaps(self, rows, balances):
-		loan = SimpleNamespace(name="L-1", items=[frappe._dict(name="li", item_code="ITEM")])
+class TestReturnSubstitutions(unittest.TestCase):
+	def pairs(self, row, issued, policy=True):
+		note = return_note([row])
+		note.return_against = "DN-OUT"
+		row.name = "RETURN-ROW"
+		row.dn_detail = "ISSUE-ROW"
+		row.item_code = "ITEM"
+		issued.name = "ISSUE-ROW"
 		with (
-			patch.object(core, "get_balances", return_value=balances) as balances_of,
-			patch.object(core, "conversion_factors", return_value={}),
-			patch.object(core, "allows_alternate_return_batches", return_value=True),
+			patch.object(core.frappe, "get_doc", return_value=SimpleNamespace(items=[issued])),
+			patch.object(core.frappe, "get_cached_value", side_effect=lambda dt, *args: policy if dt == "Item" else "ITEM"),
+			patch.object(core.frappe, "_", side_effect=lambda text: text),
 		):
-			result = core.return_batch_swaps(return_note(rows), loan)
-		balances_of.assert_called_once_with(loan, exclude=("Delivery Note", "DN-RET-1"))
-		return result
+			return core.borrowing_return_approval_pairs(note, frappe._dict())
 
-	def test_an_unknown_batch_takes_the_lent_batches_earliest_first(self):
-		balances = {
-			("li", "B-2", None): entry("li", "B-2", 5, 5),
-			("li", "B-1", None): entry("li", "B-1", 3, 3),
-		}
-		got = [(lent, back, qty) for _, _, lent, back, qty in self.swaps([note_row("NEWLOT", 4)], balances)]
-		self.assertEqual(got, [("B-1", "NEWLOT", 3), ("B-2", "NEWLOT", 1)])
+	def test_different_batch_uses_the_explicit_batch_originally_lent(self):
+		row = note_row("NEW", 2)
+		row.expected_return_batch = "LENT"
+		pair = self.pairs(row, note_row("LENT", 3))
+		self.assertEqual(pair, [("RETURN-ROW", "ISSUE-ROW", "li", "ITEM", "LENT", None, "NEW", None, 2)])
 
-	def test_a_lent_batch_coming_back_needs_no_swap(self):
-		balances = {("li", "B-1", None): entry("li", "B-1", 3, 3)}
-		self.assertEqual(self.swaps([note_row("B-1", 2)], balances), [])
+	def test_different_serial_binds_the_expected_and_actual_serial(self):
+		row, issued = note_row(None, 1), note_row(None, 2)
+		row.serial_no = "SN009"
+		row.expected_return_serial = "SN002"
+		issued.serial_no = "SN001\nSN002"
+		self.assertEqual(self.pairs(row, issued)[0][4:], (None, "SN002", None, "SN009", 1))
+
+	def test_an_exact_return_needs_no_approval(self):
+		self.assertEqual(self.pairs(note_row("LENT", 2), note_row("LENT", 3), policy=False), [])
+
+	def test_same_item_serial_with_custody_of_another_borrower_is_refused(self):
+		loan = frappe._dict(borrower_type="Employee", borrower="EMP-1", company="CD")
+		details = frappe._dict(
+			item_code="ITEM", company="CD", status="Inactive",
+			borrowing_replacement_custody_type="Employee", borrowing_replacement_custodian="EMP-2",
+			borrowing_replacement_custody_evidence="CUSTODY-1",
+		)
+		with (
+			patch.object(frappe, "db", MagicMock(get_value=MagicMock(return_value=details))),
+			patch.object(frappe, "throw", side_effect=frappe.ValidationError),
+		):
+			with self.assertRaises(frappe.ValidationError):
+				core.validate_replacement_serial("SN009", "ITEM", loan, None)
+			details.borrowing_replacement_custodian = "EMP-1"
+			core.validate_replacement_serial("SN009", "ITEM", loan, None)
 
 
 class TestSwapPostedWithTheReturn(unittest.TestCase):
@@ -89,7 +106,8 @@ class TestSwapPostedWithTheReturn(unittest.TestCase):
 		with (
 			patch.object(core.frappe, "get_doc", return_value=loan),
 			patch.object(core, "lock_borrowing"),
-			patch.object(core, "return_batch_swaps", return_value=[("li", "ITEM", "B-1", "NEW", 2.0)]),
+			patch.object(core, "borrowing_return_approval_pairs", return_value=[("RET", "ISSUE", "li", "ITEM", "B-1", None, "NEW", None, 2.0)]),
+			patch.object(core, "require_borrowing_return_approval"),
 			patch.object(core, "new_stock_entry", return_value=entry_doc) as create,
 			patch.object(core, "set_loan_transaction_source") as source,
 			patch.object(core, "get_default_storage_location", return_value="LOC"),

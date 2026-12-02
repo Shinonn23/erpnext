@@ -112,6 +112,7 @@ class Warehouse(NestedSet):
 
 	def validate(self):
 		self.validate_warehouse_type()
+		self.validate_borrowing_responsibility()
 		if self.default_storage_location:
 			from erpnext.stock.doctype.storage_location.storage_location import (
 				HOLD_ZONE_TYPES,
@@ -129,6 +130,26 @@ class Warehouse(NestedSet):
 		self.validate_inventory_account()
 		self.warn_about_multiple_warehouse_account()
 		validate_warehouse_count_variance(self)
+
+	def validate_borrowing_responsibility(self):
+		employee = self.get("borrowing_responsible_employee")
+		if employee and (self.is_group or self.warehouse_type != "Borrowed"):
+			frappe.throw(_("A Responsible Employee can only be assigned to a Borrowed ledger warehouse."))
+		if (self.get_value_before_save("borrowing_responsible_employee") or None) == (employee or None):
+			return
+		if employee and not frappe.db.exists(
+			"Employee", {"name": employee, "company": self.company, "status": "Active"}
+		):
+			frappe.throw(_("The Responsible Employee must be an Active Employee of {0}.").format(self.company))
+		if not self.is_new() and frappe.db.exists(
+			"Borrowing",
+			{
+				"customer_loan_warehouse": self.name,
+				"docstatus": 1,
+				"status": ["not in", ["Returned", "Closed", "Cancelled"]],
+			},
+		):
+			frappe.throw(_("Close the open Borrowings before changing this Warehouse's Responsible Employee."))
 
 	def validate_warehouse_type(self):
 		if (

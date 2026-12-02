@@ -60,6 +60,8 @@ def set_status(statuses):
 	statuses = [status for status in statuses if status != "Cancelled"]
 	if not statuses:
 		return None
+	if "Ready for Pickup" in statuses:
+		return "Ready for Pickup"
 	if any(status in DELIVERING for status in statuses):
 		return "Being delivered"
 	if all(status in DONE for status in statuses):
@@ -90,7 +92,15 @@ def request_loan_summary(material_request: str):
 			}
 			for row in doc.items
 		]
-		loans.append({"name": name, "loan_type": doc.loan_type, "status": doc.status, "items": rows})
+		loans.append(
+			{
+				"name": name,
+				"loan_type": doc.loan_type,
+				"status": doc.status,
+				"stock_entry": doc.get("stock_entry"),
+				"items": rows,
+			}
+		)
 	return {"loans": loans, "status": set_status([loan["status"] for loan in loans])}
 
 

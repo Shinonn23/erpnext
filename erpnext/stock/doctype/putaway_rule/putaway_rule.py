@@ -312,6 +312,71 @@ def get_ordered_putaway_rules(item_code, company, source_warehouse=None):
 	return False, vacant_rules
 
 
+def staging_putaway_rule(item_code, company, warehouse):
+	"""Find the configured shelf for a move within the warehouse that already holds the goods."""
+	if not is_putaway_rule_enabled():
+		return None
+	rule = frappe.db.get_value(
+		"Putaway Rule",
+		{
+			"item_code": item_code,
+			"company": company,
+			"warehouse": warehouse,
+			"disable": 0,
+			"storage_location": ("is", "set"),
+		},
+		["name", "storage_location"],
+		as_dict=True,
+	)
+	if not rule:
+		return None
+	from erpnext.stock.doctype.storage_location.storage_location import (
+		PUTAWAY_LOCATION_TYPES,
+		get_location_type,
+	)
+
+	if get_location_type(rule.storage_location, warehouse) not in PUTAWAY_LOCATION_TYPES:
+		frappe.throw(
+			_("Configure a storage shelf in Warehouse {0} for Putaway Rule {1}.").format(
+				warehouse, rule.name
+			)
+		)
+	return rule
+
+
+def validate_staging_putaway(doc):
+	"""Enforce the configured shelf even when staff edit the draft or create the transfer directly."""
+	if doc.get("purpose") != "Material Transfer":
+		return
+	from erpnext.stock.doctype.storage_location.storage_location import (
+		HOLD_ZONE_TYPES,
+		get_location_type,
+		receiving_source_locations,
+	)
+
+	for row in doc.get("items") or []:
+		if not row.s_warehouse or row.s_warehouse != row.t_warehouse:
+			continue
+		location = row.get("to_storage_location")
+		if not location and doc.docstatus == 0:
+			continue
+		if location and get_location_type(location, row.t_warehouse) in HOLD_ZONE_TYPES:
+			continue
+		if not receiving_source_locations(row, row.s_warehouse):
+			continue
+		rule = staging_putaway_rule(row.item_code, doc.company, row.s_warehouse)
+		if not rule:
+			continue
+		if location != rule.storage_location:
+			frappe.throw(
+				_("Row {0}: Putaway Rule {1} requires Storage Location {2} for Item {3}.").format(
+					row.idx, rule.name, rule.storage_location, row.item_code
+				),
+				title=_("Putaway Destination"),
+			)
+		row.putaway_rule = rule.name
+
+
 def add_row(item, to_allocate, warehouse, updated_table, rule=None, serial_nos=None):
 	new_updated_table_row = copy.deepcopy(item)
 	new_updated_table_row.idx = 1 if not updated_table else cint(updated_table[-1].idx) + 1

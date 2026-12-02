@@ -20,11 +20,12 @@ frappe.query_reports["Borrowing Register"] = {
 			fieldname: "status",
 			label: __("Status"),
 			fieldtype: "Select",
-			options: "\nDraft\nPending Pick\nPending Delivery\nActive\nPartially Returned\nReturned\nClosed\nCancelled",
+			options: "\nDraft\nPending Pick\nPending Delivery\nReady for Pickup\nActive\nPartially Returned\nReturned\nClosed\nCancelled",
 		},
 		{ fieldname: "from_date", label: __("Expected Return From"), fieldtype: "Date" },
 		{ fieldname: "to_date", label: __("Expected Return To"), fieldtype: "Date" },
 		{ fieldname: "requested_by", label: __("Requested By"), fieldtype: "Link", options: "Employee" },
+		{ fieldname: "item_code", label: __("Item"), fieldtype: "Link", options: "Item" },
 		{ fieldname: "summary_by_requester", label: __("Summary by Employee and Customer"), fieldtype: "Check" },
 	],
 };

@@ -1,4 +1,4 @@
-"""Pick List: pick from stock that exists, say where it is, take the earliest expiry first (README.md)."""
+"""Pick List: allocate available stock by the configured receipt or expiry order (README.md)."""
 
 from __future__ import annotations
 
@@ -7,8 +7,10 @@ from math import floor, isfinite
 
 import frappe
 from frappe import _
-from frappe.utils import flt, now_datetime
+from frappe.utils import flt, getdate, now_datetime
 from frappe.utils.nestedset import get_descendants_of
+
+from erpnext.stock import minimum_shelf_life
 
 NO_EXPIRY = datetime.date.max
 # Where a ledger line's stock lies: its bundle entry's Storage Location, else the ledger row's. The select, the filter
@@ -80,6 +82,7 @@ def get_stock_lines(
 	exclude_pick_list=None,
 	include_expired=False,
 	current=False,
+	minimum_days=0,
 ):
 	"""What can still be picked: one line per (warehouse, storage location, batch) with a positive balance,
 	net of what the other submitted Pick Lists have picked and not yet delivered. FEFO order. Only warehouses whose
@@ -130,12 +133,12 @@ def get_stock_lines(
 		for row in rows
 	]
 
-	lines = _with_batch_expiry(lines, include_expired)
+	lines = _with_batch_expiry(lines, include_expired, minimum_days)
 	lines = subtract_picks(lines, _open_picks(item_code, exclude_pick_list, current=current))
 	return sorted(lines, key=fefo_sort_key)
 
 
-def _with_batch_expiry(lines, include_expired):
+def _with_batch_expiry(lines, include_expired, minimum_days=0):
 	batches = {line["batch_no"] for line in lines if line["batch_no"]}
 	if not batches:
 		return lines
@@ -157,6 +160,8 @@ def _with_batch_expiry(lines, include_expired):
 				continue
 			line["expiry_date"] = batch.expiry_date
 			if batch.expiry_date and batch.expiry_date < today and not include_expired:
+				continue
+			if minimum_shelf_life.below_minimum(batch.expiry_date, today, minimum_days):
 				continue
 		kept.append(line)
 	return kept
@@ -265,11 +270,65 @@ def subtract_picks(lines, picks):
 	return [line for line in lines if flt(line["qty"]) > 1e-9]
 
 
-def allocate_fefo(lines, required_qty):
-	"""Take required_qty from the lines, earliest expiry first: (lines taken, qty left over)."""
+def _receipt_ranks(item_code, company, numbers, mode, *, serial=False):
+	"""Rank each lot by its first inward posting in the company, including receipts before a shelf move."""
+	numbers = set(filter(None, numbers))
+	if not numbers or not company or mode not in ("FIFO", "LIFO"):
+		return {}
+
+	identity = (
+		"coalesce(nullif(sbe.serial_no, ''), sle.serial_no)"
+		if serial
+		else "coalesce(nullif(sbe.batch_no, ''), sle.batch_no)"
+	)
+	as_on = now_datetime()
+	rows = frappe.db.sql(
+		f"""
+		select {identity} as tracking_no, min(sle.posting_datetime) as received_on
+		from `tabStock Ledger Entry` sle
+		left join `tabSerial and Batch Entry` sbe on sbe.parent = sle.serial_and_batch_bundle
+		where sle.company = %(company)s and sle.item_code = %(item_code)s and sle.is_cancelled = 0
+		and sle.posting_datetime <= %(as_on)s and coalesce(sbe.qty, sle.actual_qty) > 0
+		and {identity} in %(numbers)s
+		group by {identity}
+		""",
+		{"company": company, "item_code": item_code, "numbers": tuple(sorted(numbers)), "as_on": as_on},
+		as_dict=True,
+	)
+	received = {row.tracking_no: row.received_on for row in rows if row.received_on}
+
+	if serial:
+		# Older ledger rows can store several serial numbers in one field.
+		from erpnext.stock.doctype.serial_no.serial_no import get_serial_nos
+
+		rows = frappe.db.sql(
+			"""
+			select serial_no, min(posting_datetime) as received_on
+			from `tabStock Ledger Entry`
+			where company = %(company)s and item_code = %(item_code)s and is_cancelled = 0
+			and posting_datetime <= %(as_on)s and actual_qty > 0
+			and ifnull(serial_and_batch_bundle, '') = '' and ifnull(serial_no, '') != ''
+			group by serial_no
+			""",
+			{"company": company, "item_code": item_code, "as_on": as_on},
+			as_dict=True,
+		)
+		for row in rows:
+			for number in numbers.intersection(get_serial_nos(row.serial_no)):
+				received[number] = min(row.received_on, received.get(number, row.received_on))
+
+	ordered = sorted(sorted(received), key=received.get, reverse=mode == "LIFO")
+	return {number: rank for rank, number in enumerate(ordered)}
+
+
+def allocate_fefo(lines, required_qty, *, receipt_ranks=None):
+	"""Take required_qty from the lines in receipt or expiry order: (lines taken, qty left over)."""
+	receipt_ranks = receipt_ranks or {}
 	taken = []
 	remaining = flt(required_qty)
-	for line in sorted(lines, key=fefo_sort_key):
+	for line in sorted(
+		lines, key=lambda line: (receipt_ranks.get(line.get("batch_no"), len(receipt_ranks)), fefo_sort_key(line))
+	):
 		if remaining <= 0:
 			break
 		qty = min(flt(line["qty"]), remaining)
@@ -982,8 +1041,7 @@ def _usable_warehouse(warehouse):
 
 
 def _serial_picks(doc, item_code, warehouses, rows, claimed, replacing=None, respect_location=True):
-	"""(lines, True): the serial numbers to pick, grouped per (warehouse, storage location, batch), earliest batch
-	expiry first. A serial already on another row of this list or on an undelivered submitted Pick List is left."""
+	"""(lines, True): eligible serial numbers ordered by receipt or expiry and grouped by location and batch."""
 	need = int(sum(flt(row.stock_qty) for row in rows))
 	if need <= 0 or not warehouses:
 		return [], True
@@ -1002,14 +1060,26 @@ def _serial_picks(doc, item_code, warehouses, rows, claimed, replacing=None, res
 		(item_code, tuple(warehouses)),
 		as_dict=True,
 	)
+	ranks = _receipt_ranks(
+		item_code,
+		doc.get("company"),
+		(serial.name for serial in candidates),
+		frappe.get_single_value("Stock Settings", "pick_serial_and_batch_based_on"),
+		serial=True,
+	)
+	if ranks:
+		candidates.sort(key=lambda serial: ranks.get(serial.name, len(ranks)))
+
 	groups = {}
+	minimum = minimum_shelf_life.minimum_days(item_code) if minimum_shelf_life.is_delivery_pick(doc) else 0
+	today = getdate() if minimum > 0 else None
 	allowed_locations = (
 		{row.get("storage_location") for row in rows if row.get("storage_location")}
 		if respect_location
 		else set()
 	)
 	for serial in candidates:
-		if serial.name in busy:
+		if serial.name in busy or minimum_shelf_life.below_minimum(serial.expiry_date, today, minimum):
 			continue
 		key = (serial.warehouse, _serial_location(serial.name, serial.warehouse), serial.batch_no or None)
 		if _is_staging(key[1], serial.warehouse):
@@ -1034,7 +1104,7 @@ def _serial_picks(doc, item_code, warehouses, rows, claimed, replacing=None, res
 
 def apply_fefo_locations(doc, include_located=False):
 	"""Re-spread the rows the auto pick just made (not picked yet, no storage location) over the stock that
-	exists, earliest expiry first, one row per storage location and batch. The parts of a Product Bundle are
+	exists in the configured stock order, one row per storage location and batch. The parts of a Product Bundle are
 	picked like any Item (each Packed Item keeps its own rows, which the Delivery Note takes onto its Packing
 	List). Rows the user fixed stay as they are."""
 	groups = {}
@@ -1093,6 +1163,10 @@ def apply_fefo_locations(doc, include_located=False):
 		else:
 			warehouses = pick_warehouses(doc, rows)
 			need = sum(flt(row.stock_qty) for row in rows)
+			mode = frappe.get_single_value("Stock Settings", "pick_serial_and_batch_based_on")
+			minimum = (
+				minimum_shelf_life.minimum_days(first.item_code) if minimum_shelf_life.is_delivery_pick(doc) else 0
+			)
 			others_claimed = _claimed_by_other_rows(doc, replaced, first.item_code) + [
 				claim for item_code, claim in claimed_items if item_code == first.item_code
 			]
@@ -1101,18 +1175,22 @@ def apply_fefo_locations(doc, include_located=False):
 				warehouses,
 				storage_location=first.get("storage_location") or None,
 				exclude_pick_list=doc.name,
+				minimum_days=minimum,
 			)
 			lines = subtract_picks(lines, others_claimed)
-			taken, left = allocate_fefo(lines, need)
+			ranks = _receipt_ranks(first.item_code, doc.get("company"), (line["batch_no"] for line in lines), mode)
+			taken, left = allocate_fefo(lines, need, receipt_ranks=ranks)
 			if doc.get("borrowing") and left > 0:
 				# a loan's default warehouse is short (Siwat, 5 Nov 2026): the rest comes from any other usable
 				# warehouse; the Borrowing row follows the warehouse most of it was picked from
 				more = [name for name in loan_fallback_warehouses(doc, warehouses) if name not in warehouses]
 				if more:
 					extra = subtract_picks(
-						get_stock_lines(first.item_code, more, exclude_pick_list=doc.name), others_claimed
+						get_stock_lines(first.item_code, more, exclude_pick_list=doc.name, minimum_days=minimum),
+						others_claimed,
 					)
-					added, _left = allocate_fefo(extra, left)
+					ranks = _receipt_ranks(first.item_code, doc.get("company"), (line["batch_no"] for line in extra), mode)
+					added, _left = allocate_fefo(extra, left, receipt_ranks=ranks)
 					taken = [*taken, *added]
 		if not taken:
 			for row in rows:

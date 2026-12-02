@@ -3,6 +3,9 @@
 
 frappe.ui.form.on("Warehouse", {
 	setup: function (frm) {
+		frm.set_query("borrowing_responsible_employee", () => ({
+			filters: { company: frm.doc.company, status: "Active" },
+		}));
 		frm.set_query("default_storage_location", () => ({
 			filters: {
 				warehouse: frm.doc.name,

@@ -30,8 +30,19 @@ function choose_loan_return(loans) {
 }
 
 // The loans of one request as one block: what is out, what came back and the combined status.
-function loan_set_html(summary) {
+function loan_set_html(summary, request) {
 	const esc = (text) => frappe.utils.escape_html(String(text ?? ""));
+	const remaining = request.uses_responsible_borrowing_warehouse
+		? (request.items || [])
+			.filter((row) => row.item_type === "Stock Item" && flt(row.qty) > flt(row.fulfilled_qty))
+			.map((row) =>
+				esc(__("{0}: {1} remaining to issue", [
+					row.item_code,
+					flt(flt(row.qty) - flt(row.fulfilled_qty), 9),
+				]))
+			)
+			.join("<br>")
+		: "";
 	const rows = summary.loans
 		.map((loan) => {
 			const link = frappe.utils.get_form_link("Borrowing", loan.name, true);
@@ -39,6 +50,7 @@ function loan_set_html(summary) {
 				.map((row) => {
 					const what = esc(row.asset || row.item_code);
 					const state = [
+						__("issued {0}", [row.issued]),
 						__("out {0}", [row.outstanding]),
 						__("back {0}", [row.returned]),
 						row.used_up ? __("used up {0}", [row.used_up]) : "",
@@ -48,14 +60,17 @@ function loan_set_html(summary) {
 					return `<div>${what}: ${state}</div>`;
 				})
 				.join("");
+			const stock_entry = loan.stock_entry && frappe.model.can_read("Stock Entry")
+				? frappe.utils.get_form_link("Stock Entry", loan.stock_entry, true)
+				: "";
 			return `<tr><td>${link}</td><td>${esc(__(loan.loan_type))}</td><td>${esc(
 				__(loan.status)
-			)}</td><td>${lines}</td></tr>`;
+			)}${stock_entry ? `<br>${stock_entry}` : ""}</td><td>${lines}</td></tr>`;
 		})
 		.join("");
 	return `<div class="loan-set"><p><b>${esc(
 		__(summary.status)
-	)}</b></p><table class="table table-bordered"><thead><tr><th>${__("Borrowing")}</th><th>${__(
+	)}</b></p>${remaining ? `<p>${remaining}</p>` : ""}<table class="table table-bordered"><thead><tr><th>${__("Borrowing")}</th><th>${__(
 		"Type"
 	)}</th><th>${__("Status")}</th><th>${__(
 		"What is out"
@@ -74,7 +89,7 @@ frappe.ui.form.on("Material Request", {
 			.xcall(SET_API + "request_loan_summary", { material_request: name })
 			.then((summary) => {
 				if (frm.doc.name !== name || !summary?.loans.length) return;
-				frm.dashboard.add_section(loan_set_html(summary), __("Borrowing"));
+				frm.dashboard.add_section(loan_set_html(summary, frm.doc), __("Borrowing"));
 			});
 		const can_return_stock = frappe.model.can_create("Delivery Note");
 		const can_return_assets = frappe.model.can_create("Asset Movement");

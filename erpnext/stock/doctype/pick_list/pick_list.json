@@ -32,6 +32,11 @@
   "prompt_qty",
   "section_break_15",
   "locations",
+  "shelf_life_override_section",
+  "shelf_life_override_reason",
+  "shelf_life_approved_by",
+  "shelf_life_approved_at",
+  "shelf_life_approved_batches",
   "other_info_tab",
   "print_settings_section",
   "group_same_items",
@@ -94,6 +99,45 @@
    "fieldtype": "Table",
    "label": "Item Locations",
    "options": "Pick List Item"
+  },
+  {
+   "collapsible": 1,
+   "depends_on": "eval:doc.borrowing",
+   "fieldname": "shelf_life_override_section",
+   "fieldtype": "Section Break",
+   "label": "Shelf-Life Exception"
+  },
+  {
+   "description": "Required to request an exception for an unexpired batch below the minimum remaining shelf life.",
+   "fieldname": "shelf_life_override_reason",
+   "fieldtype": "Small Text",
+   "label": "Shelf-Life Exception Reason",
+   "no_copy": 1
+  },
+  {
+   "depends_on": "shelf_life_approved_by",
+   "fieldname": "shelf_life_approved_by",
+   "fieldtype": "Link",
+   "label": "Shelf-Life Exception Approved By",
+   "no_copy": 1,
+   "options": "User",
+   "read_only": 1
+  },
+  {
+   "depends_on": "shelf_life_approved_by",
+   "fieldname": "shelf_life_approved_at",
+   "fieldtype": "Datetime",
+   "label": "Shelf-Life Exception Approved At",
+   "no_copy": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "shelf_life_approved_batches",
+   "fieldtype": "Long Text",
+   "hidden": 1,
+   "label": "Shelf-Life Approved Batches",
+   "no_copy": 1,
+   "read_only": 1
   },
   {
    "depends_on": "eval:doc.purpose==='Material Transfer for Manufacture'",

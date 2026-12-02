@@ -286,6 +286,9 @@ class StockLedgerEntry(Document):
 			)
 
 		self.validate_serial_batch_no_bundle()
+		from erpnext.stock.minimum_shelf_life import validate_stock_issue
+
+		validate_stock_issue(self)
 
 	def validate_mandatory(self):
 		mandatory = ["warehouse", "posting_date", "voucher_type", "voucher_no", "company"]

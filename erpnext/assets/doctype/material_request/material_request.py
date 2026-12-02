@@ -5,7 +5,7 @@ from frappe.contacts.doctype.contact.contact import get_contact_details
 from frappe.utils import cint, flt, getdate
 
 from erpnext.accounts.party import get_party_shipping_address
-from erpnext.borrowing.policy import request_policy
+from erpnext.borrowing.policy import request_policy, responsible_borrowing_warehouse
 from erpnext.stock.doctype.material_request.material_request import MaterialRequest
 
 BORROW_TYPES = ("Borrow", "Customer Borrow")
@@ -165,8 +165,8 @@ def get_customer_delivery_snapshot(
 	)
 
 
-# Borrowing stages a request shows while they last, the earliest first
-BORROWING_WAITING_STATES = ("Pending Pick", "Pending Delivery")
+# Show pickup ahead of other unfulfilled stages when something is ready to receive.
+BORROWING_WAITING_STATES = ("Ready for Pickup", "Pending Pick", "Pending Delivery")
 
 
 class CustomerMaterialRequest(MaterialRequest):
@@ -208,11 +208,12 @@ class CustomerMaterialRequest(MaterialRequest):
 
 	def before_validate(self):
 		purpose = self.material_request_type
+		self.uses_responsible_borrowing_warehouse = 0
+		self.customer_loan_warehouse = None
 		if self.is_auto_created_by_reorder():
 			self.clear_loan_recipient_details()
 			self.customer_location = None
 			self.expected_return_date = None
-			self.customer_loan_warehouse = None
 			self.asset_transfer_status = None
 			self.request_progress_status = None
 			self.request_remarks = None
@@ -249,12 +250,16 @@ class CustomerMaterialRequest(MaterialRequest):
 
 		if purpose in CUSTOMER_REQUEST_TYPES:
 			self.set_responsible_employee()
+			policy = request_policy(self)
+			self.uses_responsible_borrowing_warehouse = cint(
+				policy.get("uses_responsible_borrowing_warehouse")
+			)
+			stock_rows = [row for row in self.items if row.item_type == "Stock Item"]
 			# the requester gives the Required By date once, or none: the rows then fall due on the request date
 			for row in self.items:
 				row.schedule_date = row.schedule_date or self.schedule_date or self.transaction_date
 
 		if purpose in BORROW_TYPES:
-			policy = request_policy(self)
 			self.loan_recipient_type = self.loan_recipient_type or policy.get("borrower_type")
 			if recipient_field := policy.get("recipient_field"):
 				self.loan_recipient = self.get(recipient_field)
@@ -263,7 +268,6 @@ class CustomerMaterialRequest(MaterialRequest):
 				self.customer = self.loan_recipient
 			else:
 				self.clear_customer_details()
-			stock_rows = [row for row in self.items if row.item_type == "Stock Item"]
 			if purpose == "Borrow":
 				self.borrow_item_type = self.borrow_item_type or ("Stock Item" if stock_rows else "Asset")
 				if self.borrow_item_type not in ("Stock Item", "Asset"):
@@ -275,16 +279,6 @@ class CustomerMaterialRequest(MaterialRequest):
 					)
 			else:
 				self.borrow_item_type = "Stock Item" if stock_rows else "Asset"
-			if not stock_rows:
-				self.customer_loan_warehouse = None
-			else:
-				self.customer_loan_warehouse = frappe.db.get_value(
-					"Company", self.company, "customer_loan_warehouse"
-				)
-				if not self.customer_loan_warehouse:
-					frappe.throw(_("Set Borrowing Warehouse on Company {0}").format(self.company))
-				for row in stock_rows:
-					row.warehouse = self.customer_loan_warehouse
 		else:
 			self.clear_loan_recipient_details()
 			if purpose != "Customer Demo":
@@ -293,7 +287,19 @@ class CustomerMaterialRequest(MaterialRequest):
 				self.recipient_address_display = None
 				self.customer_location = None
 				self.expected_return_date = None
-			self.customer_loan_warehouse = None
+
+		if purpose in CUSTOMER_REQUEST_TYPES and stock_rows:
+			if self.uses_responsible_borrowing_warehouse:
+				self.customer_loan_warehouse = responsible_borrowing_warehouse(self, required=self.docstatus == 1)
+			elif purpose in BORROW_TYPES:
+				self.customer_loan_warehouse = frappe.db.get_value(
+					"Company", self.company, "customer_loan_warehouse"
+				)
+				if not self.customer_loan_warehouse:
+					frappe.throw(_("Set Borrowing Warehouse on Company {0}").format(self.company))
+			if self.uses_responsible_borrowing_warehouse or purpose in BORROW_TYPES:
+				for row in stock_rows:
+					row.warehouse = self.customer_loan_warehouse
 
 		if purpose != "Asset Transfer":
 			self.asset_transfer_status = None
@@ -813,14 +819,17 @@ class CustomerMaterialRequest(MaterialRequest):
 				self.asset_transfer_status = "Pending"
 
 	def update_borrowing_progress(self):
+		from erpnext.borrowing.doctype.borrowing.borrowing_core import transaction_is_received
+
 		# an Asset loan of units converted from the stock loan (source_conversion) records custody, not fulfilment
 		loan_items = frappe.db.sql(
-			"""select cli.name, cli.material_request_item, cli.qty, cli.returned_qty,
-				cli.outstanding_qty, l.status, l.delivery_note, l.asset_movement, l.name as borrowing
+			"""select cli.name, cli.material_request_item, cli.qty, cli.issued_qty, cli.returned_qty,
+				cli.outstanding_qty, l.status, l.delivery_note, l.asset_movement, l.stock_entry, l.name as borrowing
 				from `tabBorrowing Item` cli
 			join `tabBorrowing` l on l.name = cli.parent
 			where l.material_request = %s and l.docstatus = 1
-			and coalesce(l.source_conversion, '') = ''""",
+			and coalesce(l.source_conversion, '') = ''
+			order by l.creation desc, l.name desc""",
 			self.name,
 			as_dict=True,
 		)
@@ -834,20 +843,32 @@ class CustomerMaterialRequest(MaterialRequest):
 		fulfilled_total = returned_total = requested_total = 0
 		for row in rows:
 			loan_rows = by_request_row.get(row.name, [])
-			from erpnext.borrowing.doctype.borrowing.borrowing_core import transaction_is_received
-
 			issued_rows = [
-				item for item in loan_rows if transaction_is_received(item.delivery_note, item.asset_movement)
+				item
+				for item in loan_rows
+				if transaction_is_received(item.delivery_note, item.asset_movement)
+				or (
+					item.stock_entry
+					and frappe.db.get_value("Stock Entry", item.stock_entry, "docstatus") == 1
+				)
 			]
-			row.fulfilled_qty = sum(flt(item.qty) for item in issued_rows)
+			row.fulfilled_qty = sum(
+				flt(item.issued_qty if item.stock_entry and not item.delivery_note else item.qty)
+				for item in issued_rows
+			)
 			row.returned_qty = sum(flt(item.returned_qty) for item in loan_rows)
 			row.outstanding_qty = sum(flt(item.outstanding_qty) for item in issued_rows)
 			row.delivery_note = next((item.delivery_note for item in loan_rows if item.delivery_note), None)
+			row.stock_entry = next((item.stock_entry for item in loan_rows if item.stock_entry), None)
 			row.asset_movement = next(
 				(item.asset_movement for item in loan_rows if item.asset_movement), None
 			)
 			row.borrowing = next((item.borrowing for item in loan_rows), None)
 			row.status = self.get_row_status(row)
+			if row.status == "Returned" and round(flt(row.fulfilled_qty), 9) < round(flt(row.qty), 9):
+				row.status = "Partially Fulfilled"
+			elif row.status == "Pending" and any(item.status == "Ready for Pickup" for item in loan_rows):
+				row.status = "Ready for Pickup"
 			requested_total += flt(row.qty)
 			fulfilled_total += flt(row.fulfilled_qty)
 			returned_total += flt(row.returned_qty)
@@ -861,6 +882,7 @@ class CustomerMaterialRequest(MaterialRequest):
 						"outstanding_qty": row.outstanding_qty,
 						"status": row.status,
 						"delivery_note": row.delivery_note,
+						"stock_entry": row.stock_entry,
 						"asset_movement": row.asset_movement,
 						"borrowing": row.borrowing,
 					},
@@ -872,9 +894,7 @@ class CustomerMaterialRequest(MaterialRequest):
 		# the request shows the Borrowing's own stage while it is picked or delivered (Siwat, 18 Nov 2026)
 		waiting = next((state for state in BORROWING_WAITING_STATES if state in loan_states), None)
 		if not fulfilled_total:
-			self.request_progress_status = (
-				waiting if waiting in ("Pending Pick", "Pending Delivery") else "Pending"
-			)
+			self.request_progress_status = waiting or "Pending"
 		elif fulfilled_total < requested_total:
 			self.request_progress_status = "Partially Fulfilled"
 		else:
@@ -1214,6 +1234,11 @@ def validate_stock_entry_request(doc, method=None):
 		return
 	request = frappe.get_doc("Material Request", request_name)
 	if not is_customer_request(request):
+		return
+	from erpnext.borrowing.stock_issue import is_issue, validate_issue
+
+	if is_issue(doc):
+		validate_issue(doc, frappe.get_doc("Borrowing", doc.borrowing))
 		return
 	frappe.throw(
 		_("Customer Demo and Borrow stock must use the Borrowing Delivery Note workflow, not a Stock Entry")

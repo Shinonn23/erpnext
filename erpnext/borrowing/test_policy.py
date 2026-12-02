@@ -84,15 +84,15 @@ class TestBorrowingPolicy(TestCase):
 			Borrowing.set_requester(doc, frappe._dict(owner="maker@example.test"))
 		doc.set.assert_called_once_with("requested_by_user", "maker@example.test")
 
-	def test_no_policy_does_not_create_batch_swap_entries(self):
+	def test_no_approval_provider_refuses_replacement(self):
 		from erpnext.borrowing.doctype.borrowing import borrowing_core as core
 
 		with (
 			patch.object(frappe, "get_hooks", return_value=[]),
-			patch.object(core, "get_balances") as balances,
+			patch.object(frappe, "throw", side_effect=frappe.PermissionError),
+			self.assertRaises(frappe.PermissionError),
 		):
-			self.assertEqual(core.return_batch_swaps(frappe._dict(), frappe._dict()), [])
-		balances.assert_not_called()
+			core.require_borrowing_return_approval(frappe._dict(), frappe._dict(), [("pair",)])
 
 	def test_no_policy_does_not_infer_a_material_request_employee(self):
 		from erpnext.assets.doctype.material_request.material_request import CustomerMaterialRequest

@@ -243,6 +243,29 @@ frappe.ui.form.on("Pick List", {
 		frm.trigger("update_warehouse_property");
 		erpnext.toggle_serial_batch_fields(frm);
 
+		if (
+			frm.doc.docstatus === 0 &&
+			!frm.is_new() &&
+			frm.doc.borrowing &&
+			frm.doc.shelf_life_override_reason?.trim() &&
+			frappe.user.has_role("Stock Manager") &&
+			frm.perm[0]?.submit
+		) {
+			frm.add_custom_button(__("Approve Shelf Life and Submit"), () => {
+				if (frm.is_dirty()) {
+					frappe.msgprint(__("Save the Pick List before approving the shelf-life exception."));
+					return;
+				}
+				frappe.confirm(__("Approve the short shelf-life batches on this Pick List and submit it?"), () =>
+					frappe.call({
+						method: "erpnext.stock.minimum_shelf_life.approve_borrowing_pick",
+						args: { name: frm.doc.name, modified: frm.doc.modified },
+						freeze: true,
+					}).then(() => frm.reload_doc())
+				);
+			});
+		}
+
 		if (frm.doc.docstatus === 1) {
 			const status_completed = frm.doc.status === "Completed";
 			const status_closed = frm.doc.status === "Closed";
@@ -262,13 +285,20 @@ frappe.ui.form.on("Pick List", {
 
 				if (frm.doc.purpose === "Delivery") {
 					if (frm.doc.borrowing) {
-						if (frappe.model.can_create("Delivery Note")) {
-							frm.add_custom_button(
-								__("Delivery Note"),
-								() => frm.events.create_delivery(frm, "Delivery Note"),
-								__("Create")
-							);
-						}
+						frappe.db.get_value("Material Request", frm.doc.material_request, "uses_responsible_borrowing_warehouse")
+							.then(({ message }) => {
+								if (message?.uses_responsible_borrowing_warehouse && frappe.model.can_create("Stock Entry")) {
+									frm.add_custom_button(__("Prepare Stock Entry"), async () => {
+										const { message: name } = await frappe.call(
+											"erpnext.borrowing.stock_issue.prepare", { borrowing: frm.doc.borrowing }
+										);
+										if (name) frappe.set_route("Form", "Stock Entry", name);
+									}, __("Create"));
+								} else if (!message?.uses_responsible_borrowing_warehouse && frappe.model.can_create("Delivery Note")) {
+									frm.add_custom_button(__("Delivery Note"),
+										() => frm.events.create_delivery(frm, "Delivery Note"), __("Create"));
+								}
+							});
 						frm.add_custom_button(__("Borrowing"), () =>
 							frappe.set_route("Form", "Borrowing", frm.doc.borrowing)
 						);

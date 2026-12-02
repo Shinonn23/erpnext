@@ -22,6 +22,7 @@
   "customer",
   "stock_control_section",
   "warehouse_type",
+  "borrowing_responsible_employee",
   "operating_department",
   "incoming_qi_team",
   "default_storage_location",
@@ -164,6 +165,16 @@
    "label": "Warehouse Type",
    "description": "Select a Warehouse Type to define the permitted stock operations.",
    "options": "\nStock\nTransit\nBorrowed\nFrozen\nLost\nFound\nQuarantine\nWrite-Off"
+  },
+  {
+   "depends_on": "eval:doc.warehouse_type == 'Borrowed' && !doc.is_group",
+   "description": "Stock loans for this employee use this warehouse.",
+   "fieldname": "borrowing_responsible_employee",
+   "fieldtype": "Link",
+   "label": "Responsible Employee for Borrowing",
+   "no_copy": 1,
+   "options": "Employee",
+   "unique": 1
   },
   {
    "depends_on": "eval:!!doc.operating_department || !doc.is_group",

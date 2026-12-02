@@ -497,7 +497,10 @@ doc_events = {
 			"erpnext.assets.doctype.asset_repair.parts.validate_parts_return",
 			"erpnext.stock.quarantine.quarantine_release.refuse_manual_move_out",
 		],
-		"before_submit": "erpnext.assets.doctype.asset_repair.parts.validate_parts_return",
+		"before_submit": [
+			"erpnext.assets.doctype.asset_repair.parts.validate_parts_return",
+			"erpnext.borrowing.stock_issue.require_receipt",
+		],
 		"before_cancel": [
 			"erpnext.borrowing.doctype.borrowing.borrowing_core.validate_generated_transaction_cancellation",
 			"erpnext.stock.doctype.stock_entry.shipment_stock_entry.validate_stock_entry_shipment_cancel",

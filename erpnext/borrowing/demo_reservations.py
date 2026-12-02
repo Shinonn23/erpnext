@@ -7,7 +7,12 @@ from frappe import _
 from frappe.utils import cint, date_diff, flt, get_datetime, getdate, now_datetime, today
 
 from .loan_release import ASSET_ROW_CLEARS, STOCK_ROW_CLEARS
-from .policy import actor_allowed, extension_approver_roles, may_edit_demo_acquisition
+from .policy import (
+	actor_allowed,
+	extension_approver_roles,
+	may_edit_demo_acquisition,
+	responsible_borrowing_warehouse,
+)
 from .policy import is_demo_superuser as is_superuser
 
 METHODS = ("Ready Asset", "Wait Return", "Convert Stock")
@@ -373,13 +378,23 @@ def change_demo_acquisition(material_request, item, acquisition_method, reason, 
 		item = frappe.get_cached_doc("Item", requested) if requested else None
 		if not item or not item.get("is_stock_item"):
 			frappe.throw(_("Lend Stock needs a Stock Item: {0} is not one.").format(requested))
+		warehouse = request.get("customer_loan_warehouse")
+		if request.get("uses_responsible_borrowing_warehouse"):
+			assigned = responsible_borrowing_warehouse(request, required=request.docstatus == 1)
+			if request.docstatus == 1 and warehouse and warehouse != assigned:
+				frappe.throw(
+					_("The Responsible Employee's Borrowing Warehouse has changed. Amend the Material Request.")
+				)
+			warehouse = assigned
+			request.db_set("customer_loan_warehouse", warehouse, update_modified=False)
+		elif not warehouse:
+			warehouse = frappe.db.get_value("Company", request.company, "customer_loan_warehouse")
 		row.update(
 			{
 				**STOCK_ROW_CLEARS,
 				# the row names the Customer Demo warehouse for reference only: the Borrowing takes its
 				# source from from_warehouse, the default warehouse or stocked_warehouse
-				"warehouse": request.get("customer_loan_warehouse")
-				or frappe.db.get_value("Company", request.company, "customer_loan_warehouse"),
+				"warehouse": warehouse,
 				"item_code": requested,
 				"item_name": item.get("item_name"),
 				"item_type": "Stock Item",

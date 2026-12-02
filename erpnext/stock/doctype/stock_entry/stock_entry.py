@@ -420,6 +420,9 @@ class StockEntry(StockController, SubcontractingInwardController):
 		self.validate_serialized_batch()
 		self.calculate_rate_and_amount()
 		self.validate_putaway_capacity()
+		from erpnext.stock.doctype.putaway_rule.putaway_rule import validate_staging_putaway
+
+		validate_staging_putaway(self)
 		self.validate_component_and_quantities()
 		self.validate_finished_good_serial_batch_for_work_order()
 		# Stock Entry overrides validate() without calling super(), so the shared mandatory

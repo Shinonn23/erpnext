@@ -83,6 +83,7 @@
   "against_sales_invoice",
   "si_detail",
   "dn_detail",
+  "borrowing_issue_detail",
   "against_pick_list",
   "pick_list_item",
   "section_break_40",
@@ -94,6 +95,8 @@
   "serial_no",
   "column_break_rxvc",
   "batch_no",
+  "expected_return_batch",
+  "expected_return_serial",
   "available_qty_section",
   "actual_qty",
   "actual_batch_qty",
@@ -755,6 +758,14 @@
    "options": "Project"
   },
   {
+   "fieldname": "borrowing_issue_detail",
+   "fieldtype": "Data",
+   "hidden": 1,
+   "label": "Borrowing Issue Stock Entry Detail",
+   "no_copy": 1,
+   "read_only": 1
+  },
+  {
    "fieldname": "dn_detail",
    "fieldtype": "Data",
    "hidden": 1,
@@ -860,6 +871,22 @@
    "fieldname": "material_request_item",
    "fieldtype": "Data",
    "label": "Material Request Item"
+  },
+  {
+   "depends_on": "eval:parent.is_return && parent.is_borrowing_transaction && doc.batch_no && !doc.serial_no",
+   "fieldname": "expected_return_batch",
+   "fieldtype": "Link",
+   "label": "Batch Originally Lent",
+   "no_copy": 1,
+   "options": "Batch"
+  },
+  {
+   "depends_on": "eval:parent.is_return && parent.is_borrowing_transaction",
+   "fieldname": "expected_return_serial",
+   "fieldtype": "Link",
+   "label": "Serial No Originally Lent",
+   "no_copy": 1,
+   "options": "Serial No"
   },
   {
    "fieldname": "borrowing_item",

@@ -394,6 +394,10 @@ def is_loan_movement(doc):
 	from erpnext.borrowing.doctype.borrowing.borrowing_core import validate_generated_transaction
 
 	validate_generated_transaction(doc)
+	from erpnext.borrowing.stock_issue import is_issue
+
+	if is_issue(doc):
+		return True
 	if doc.doctype == "Stock Entry" and is_return_lot_swap(doc):
 		return True
 	if doc.doctype == "Stock Entry":

@@ -105,7 +105,7 @@
    "fieldname": "status",
    "fieldtype": "Select",
    "label": "Status",
-   "options": "Draft\nPending Pick\nPending Delivery\nActive\nPartially Returned\nReturned\nClosed\nCancelled",
+   "options": "Draft\nPending Pick\nPending Delivery\nReady for Pickup\nActive\nPartially Returned\nReturned\nClosed\nCancelled",
    "default": "Draft",
    "read_only": 1,
    "in_list_view": 1,
@@ -215,7 +215,7 @@
    "fieldname": "placement_section",
    "fieldtype": "Section Break",
    "label": "Placement Confirmation",
-   "depends_on": "eval:doc.docstatus == 1 && doc.borrower_type == 'Customer' && !['Pending Pick', 'Pending Delivery'].includes(doc.status)",
+   "depends_on": "eval:doc.docstatus == 1 && doc.borrower_type == 'Customer' && !['Pending Pick', 'Pending Delivery', 'Ready for Pickup'].includes(doc.status)",
    "description": "The Service Engineer confirms where the items were placed at the customer, after delivery."
   },
   {

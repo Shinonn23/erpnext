@@ -77,11 +77,25 @@ frappe.ui.form.on("Borrowing", {
 		if (frm.doc.loan_type === "Stock" && !frm.doc.pick_list && frappe.model.can_create("Pick List")) {
 			frm.add_custom_button(__("Pick List"), () => open_generated_doc(frm, "prepare_pick_list"), __("Create"));
 		}
-		if (frm.doc.status === "Pending Delivery" && frm.doc.loan_type === "Stock" &&
-			!frm.doc.delivery_note && frappe.model.can_create("Delivery Note")) {
-			frm.add_custom_button(__("Delivery Note"), () =>
-				open_generated_doc(frm, "make_delivery_note"), __("Create")
-			);
+		if (frm.doc.status === "Pending Delivery" && frm.doc.loan_type === "Stock" && !frm.doc.delivery_note) {
+			frappe.db.get_value("Material Request", frm.doc.material_request, "uses_responsible_borrowing_warehouse")
+				.then(({ message }) => {
+					if (message?.uses_responsible_borrowing_warehouse && frappe.model.can_create("Stock Entry")) {
+						frm.add_custom_button(__("Prepare Stock Entry"), async () => {
+							const { message: name } = await frappe.call(
+								"erpnext.borrowing.stock_issue.prepare", { borrowing: frm.doc.name }
+							);
+							if (name) frappe.set_route("Form", "Stock Entry", name);
+						}, __("Create"));
+					} else if (!message?.uses_responsible_borrowing_warehouse && frappe.model.can_create("Delivery Note")) {
+						frm.add_custom_button(__("Delivery Note"), () =>
+							open_generated_doc(frm, "make_delivery_note"), __("Create"));
+					}
+				});
+		}
+		if (frm.doc.stock_entry && frappe.model.can_read("Stock Entry")) {
+			frm.add_custom_button(__("Stock Entry"), () =>
+				frappe.set_route("Form", "Stock Entry", frm.doc.stock_entry), __("View"));
 		}
 		if (frm.doc.loan_type === "Asset" && !frm.doc.asset_movement && frappe.model.can_create("Asset Movement")) {
 			frm.add_custom_button(__("Asset Movement"), () => open_generated_doc(frm, "prepare_asset_movement"), __("Create"));
@@ -227,6 +241,9 @@ function show_loan_summary(frm) {
 // Create > Return (UX WP4, Siwat 18 Nov 2026: borrowing documents chain like selling): the return document of the
 // issue document; with several issue documents the user picks one.
 function make_borrowing_return(frm) {
+	if (frm.doc.loan_type === "Stock" && frm.doc.stock_entry) {
+		return open_generated_doc(frm, "make_return", { source_name: frm.doc.stock_entry });
+	}
 	const asset = frm.doc.loan_type === "Asset";
 	const doctype = asset ? "Asset Movement" : "Delivery Note";
 	const filters = asset

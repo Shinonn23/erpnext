@@ -7,7 +7,7 @@ import frappe
 from frappe import _
 from frappe.model.document import Document
 from frappe.model.workflow import set_workflow_state_on_action
-from frappe.utils import cint, flt, getdate
+from frappe.utils import cint, flt, getdate, now_datetime
 
 from erpnext.borrowing.demo_consumption import expense_account
 from erpnext.borrowing.doctype.borrowing.borrowing_tracking import (
@@ -19,7 +19,13 @@ from erpnext.borrowing.doctype.borrowing.borrowing_tracking import (
 	transaction_row_entries,
 	validate_tracked_rows,
 )
-from erpnext.borrowing.policy import allows_alternate_return_batches, request_policy, requester_details
+from erpnext.borrowing.policy import (
+	allows_alternate_return_batches,
+	request_policy,
+	requester_details,
+	responsible_borrowing_warehouse,
+)
+from erpnext.borrowing.stock_issue import is_issue, uses_stock_issue, validate_issue
 from erpnext.stock.doctype.pick_list.pick_identity import refuse_mismatch
 from erpnext.stock.doctype.serial_no.serial_no import get_serial_nos
 from erpnext.stock.doctype.storage_location.storage_location import (
@@ -201,15 +207,31 @@ class Borrowing(Document):
 			)
 		self.recipient_location = request.loan_recipient_location or request.customer_location
 		if self.loan_type == "Stock":
-			self.customer_loan_warehouse = frappe.db.get_value(
-				"Company", self.company, "customer_loan_warehouse"
-			)
+			if request.get("uses_responsible_borrowing_warehouse"):
+				self.customer_loan_warehouse = self.validate_responsible_borrowing_warehouse(request)
+			else:
+				self.customer_loan_warehouse = request.get("customer_loan_warehouse") or frappe.db.get_value(
+					"Company", self.company, "customer_loan_warehouse"
+				)
 			if not self.customer_loan_warehouse:
 				frappe.throw(_("Set Borrowing Warehouse on Company {0}").format(self.company))
 			if frappe.db.get_value("Warehouse", self.customer_loan_warehouse, "company") != self.company:
 				frappe.throw(_("Borrowing Warehouse must belong to Company {0}").format(self.company))
 		else:
 			self.customer_loan_warehouse = None
+		return request
+
+	def validate_responsible_borrowing_warehouse(self, request):
+		warehouse = responsible_borrowing_warehouse(request, required=True)
+		if warehouse != request.customer_loan_warehouse:
+			frappe.throw(
+				_("The Responsible Employee's Borrowing Warehouse has changed. Amend the Material Request.")
+			)
+		if (self.get("customer_loan_warehouse") or self.docstatus == 1) and (
+			self.customer_loan_warehouse != warehouse
+		):
+			frappe.throw(_("The Borrowing must use the Responsible Employee's assigned warehouse."))
+		return warehouse
 
 	def set_requester(self, request=None):
 		"""Copy the requester's snapshot using the installed site policy."""
@@ -359,7 +381,12 @@ class Borrowing(Document):
 						_("Row {0}: Asset has moved since the Material Request was submitted").format(row.idx)
 					)
 				row.source_location = asset.location
-				row.target_location = row.target_location or self.recipient_location
+				approved_location = approved_asset_borrowing_location(request, request_item)
+				if approved_location and row.target_location and row.target_location != approved_location:
+					frappe.throw(
+						_("Row {0}: Target Location must match the approved Material Request").format(row.idx)
+					)
+				row.target_location = approved_location or row.target_location or self.recipient_location
 				if self.borrower_type != "Employee":
 					if not row.target_location:
 						frappe.throw(
@@ -384,14 +411,16 @@ class Borrowing(Document):
 
 	def before_submit(self):
 		lock_material_request(self.material_request)
-		self.validate_material_request()
+		request = self.validate_material_request()
 		for asset_name in sorted({row.asset for row in self.items if row.asset}):
 			lock_asset(asset_name)
 		self.validate_items(require_allocation=False, require_source_warehouse=True)
 		if self.get("source_conversion"):
 			self.status = "Active"
 			return
-		if frappe.db.exists(
+		if self.loan_type == "Stock" and request.get("uses_responsible_borrowing_warehouse"):
+			validate_stock_request_quantity(self, request)
+		elif frappe.db.exists(
 			"Borrowing",
 			{"material_request": self.material_request, "loan_type": self.loan_type, "docstatus": 1},
 		):
@@ -486,6 +515,13 @@ class Borrowing(Document):
 		request moves at once."""
 		if self.loan_type != "Asset" or self.asset_movement or self.get("source_conversion"):
 			return False
+		request = frappe.get_doc("Material Request", self.material_request)
+		if request.get("uses_responsible_borrowing_warehouse"):
+			required = request_rows_for_loan(request, "Stock")
+			if not required:
+				return False
+			issued = stock_request_quantities(request.name, issued=True)
+			return any(flt(issued[row.name], 9) < flt(row.qty, 9) for row in required)
 		stock = frappe.db.get_value(
 			"Borrowing",
 			{"material_request": self.material_request, "loan_type": "Stock", "docstatus": 1},
@@ -581,6 +617,8 @@ class Borrowing(Document):
 
 		lock_borrowing(self.name)
 		self.reload()
+		if uses_stock_issue(self):
+			frappe.throw(_("Prepare a Stock Entry and let the assigned receiver confirm it."))
 		if source_pick_list and source_pick_list != self.pick_list:
 			frappe.throw(_("This Pick List is no longer linked to the Borrowing"))
 		if source_pick_list and frappe.db.get_value("Pick List", source_pick_list, "docstatus") != 1:
@@ -685,13 +723,20 @@ class Borrowing(Document):
 				]
 			if serials:
 				loan_item.serial_no = "\n".join(serials)
-			loan_item.valuation_rate = rows[0].incoming_rate or rows[0].rate
+			loan_item.valuation_rate = rows[0].get("incoming_rate") or rows[0].get("rate") or rows[0].get("basic_rate")
 			loan_item.db_update()
 
 	def update_issued_quantities(self, *, persist=True):
 		is_received = transaction_is_received(self.delivery_note, self.asset_movement)
 		issued_by_item = {}
-		if is_received and self.loan_type == "Stock" and self.delivery_note:
+		stock_entry = self.get("stock_entry") if self.loan_type == "Stock" and not self.delivery_note else None
+		if stock_entry and frappe.db.get_value("Stock Entry", stock_entry, "docstatus") == 1:
+			factors = conversion_factors(self)
+			for row in frappe.get_doc("Stock Entry", stock_entry).items:
+				issued_by_item[row.borrowing_item] = issued_by_item.get(row.borrowing_item, 0) + (
+					flt(row.transfer_qty) / factors.get(row.borrowing_item, 1)
+				)
+		elif is_received and self.loan_type == "Stock" and self.delivery_note:
 			delivery_note = frappe.get_doc("Delivery Note", self.delivery_note)
 			for row in delivery_note.items:
 				if row.borrowing_item:
@@ -713,6 +758,8 @@ class Borrowing(Document):
 				frappe.db.set_value("Borrowing Item", row.name, "issued_qty", issued_qty)
 
 	def make_asset_issue(self):
+		request = frappe.get_cached_doc("Material Request", self.material_request)
+		custodian = self.borrower if self.borrower_type == "Employee" else request.get("responsible_employee")
 		movement = frappe.new_doc("Asset Movement")
 		movement.company = self.company
 		movement.purpose = "Transfer" if self.borrower_type != "Employee" else "Issue"
@@ -735,7 +782,7 @@ class Borrowing(Document):
 					"request_item": row.material_request_item,
 					"source_location": row.source_location,
 					"target_location": row.target_location,
-					"to_employee": self.borrower if self.borrower_type == "Employee" else None,
+					"to_employee": custodian,
 					"borrowing_item": row.name,
 				},
 			)
@@ -749,6 +796,8 @@ class Borrowing(Document):
 		if self.sales_invoice and frappe.db.get_value("Sales Invoice", self.sales_invoice, "docstatus") == 1:
 			frappe.throw(_("Cancel the linked Asset Sale Invoice before cancelling the Borrowing"))
 		self.cancel_generated_transaction("delivery_note")
+		if self.get("stock_entry") and uses_stock_issue(self):
+			self.cancel_generated_transaction("stock_entry")
 		self.cancel_generated_transaction("asset_movement")
 		self.cancel_generated_transaction("pick_list")
 
@@ -817,7 +866,10 @@ class Borrowing(Document):
 			not self.delivery_note
 			or frappe.db.get_value("Delivery Note", self.delivery_note, "docstatus") != 1
 		):
-			return "Pending Delivery"
+			stock_entry = self.get("stock_entry")
+			issue_status = frappe.db.get_value("Stock Entry", stock_entry, "docstatus") if stock_entry else None
+			if issue_status != 1:
+				return "Ready for Pickup" if issue_status == 0 else "Pending Delivery"
 		issued = sum(flt(row.issued_qty) for row in self.items)
 		returned = sum(flt(row.returned_qty) for row in self.items)
 		adjusted = sum(flt(row.adjusted_qty) for row in self.items)
@@ -845,6 +897,8 @@ class Borrowing(Document):
 		"""The submitted issue documents of the borrowing, newest first: its Delivery Notes (Stock) or Asset
 		Movements (Asset) that sent the goods out."""
 		if self.loan_type == "Stock":
+			if self.get("stock_entry") and not self.delivery_note:
+				return [self.stock_entry] if frappe.db.get_value("Stock Entry", self.stock_entry, "docstatus") == 1 else []
 			return frappe.get_all(
 				"Delivery Note",
 				filters={"borrowing": self.name, "is_return": 0, "docstatus": 1},
@@ -879,6 +933,8 @@ class Borrowing(Document):
 		elif source_name not in sources:
 			frappe.throw(_("{0} is not a submitted issue document of this Borrowing").format(source_name))
 		if self.loan_type == "Stock":
+			if self.get("stock_entry") == source_name:
+				return make_borrowing_return_delivery_note(source_name, issue_doctype="Stock Entry")
 			return make_borrowing_return_delivery_note(source_name)
 		return make_borrowing_return_movement(source_name)
 
@@ -1057,6 +1113,10 @@ def validate_manual_adjustment_issue(doc, loan):
 	lock_borrowing(loan.name)
 	if source.docstatus != 1 or doc.purpose != "Material Issue" or len(doc.items) != len(source.items):
 		frappe.throw(_("Write-off Stock Entry must match a submitted Borrowing Adjustment."))
+	if source.get("non_return_case") and (
+		not source.get("non_return_approved_by") or not source.get("non_return_approved_on")
+	):
+		frappe.throw(_("The return exception must be approved before posting a Stock Entry."))
 	if doc.get("additional_costs"):
 		frappe.throw(_("Write-off Stock Entries cannot add costs."))
 	factors = conversion_factors(loan)
@@ -1095,19 +1155,23 @@ def validate_manual_adjustment_issue(doc, loan):
 
 
 @frappe.whitelist()
-def make_borrowing_return_delivery_note(source_name, target_doc=None, args=None):
+def make_borrowing_return_delivery_note(source_name, target_doc=None, args=None, issue_doctype="Delivery Note"):
 	"""Create > Return on the issue Delivery Note of a borrowing (UX WP4, Siwat 18 Nov 2026: "SO -> DN ... documents
 	should be made one from another", as a sales return is made from its Delivery Note): the unsaved return Delivery
 	Note of what is still with the borrower, one row per issued row and batch. Rows of an Item inspected on receipt
 	come back into the quarantine of the warehouse they were lent from. The user reviews, saves and submits it."""
 	from erpnext.controllers.sales_and_purchase_return import make_return_doc
 
-	issue = frappe.get_doc("Delivery Note", source_name)
+	if issue_doctype not in ("Delivery Note", "Stock Entry"):
+		frappe.throw(_("Choose a borrowing issue document."))
+	is_transfer = issue_doctype == "Stock Entry"
+	issue = frappe.get_doc(issue_doctype, source_name)
 	issue.check_permission("read")
 	frappe.has_permission("Delivery Note", "create", throw=True)
 	if (
 		issue.docstatus != 1
-		or issue.is_return
+		or issue.get("is_return")
+		or (is_transfer and not is_issue(issue))
 		or not issue.get("is_borrowing_transaction")
 		or not issue.borrowing
 	):
@@ -1121,20 +1185,44 @@ def make_borrowing_return_delivery_note(source_name, target_doc=None, args=None)
 	):
 		frappe.throw(_("Only an active submitted Stock Borrowing can be returned"))
 
-	delivery_note = make_return_doc("Delivery Note", source_name)
+	if is_transfer:
+		if loan.get("stock_entry") != issue.name:
+			frappe.throw(_("Return against the Borrowing's own Stock Entry."))
+		delivery_note = frappe.new_doc("Delivery Note")
+		delivery_note.update({
+			"company": loan.company, "customer": get_internal_loan_customer(loan.company),
+			"is_return": 1, "borrowing_return_issue": issue.name,
+			"currency": frappe.get_cached_value("Company", loan.company, "default_currency"),
+			"conversion_rate": 1, "plc_conversion_rate": 1,
+		})
+	else:
+		delivery_note = make_return_doc("Delivery Note", source_name)
 	templates = {row.dn_detail: row.as_dict() for row in delivery_note.items if row.get("dn_detail")}
 	delivery_note.set("items", [])
+	loan_rows = {row.name: row for row in loan.items}
+	factors = conversion_factors(loan) if is_transfer else {}
 
 	def append(original, qty, batch_no=None, serials=None):
 		values = frappe._dict(templates.get(original.name) or original.as_dict())
+		if is_transfer:
+			values = frappe._dict(
+				item_code=original.item_code,
+				uom=loan_rows[original.borrowing_item].uom,
+				stock_uom=original.stock_uom,
+				conversion_factor=factors.get(original.borrowing_item, 1),
+				incoming_rate=original.basic_rate,
+				rate=0,
+				storage_location=original.storage_location,
+			)
 		for field in ("name", "idx", "parent", "parentfield", "parenttype", "doctype", "docstatus"):
 			values.pop(field, None)
-		factor = flt(original.conversion_factor) or 1
+		factor = flt(values.get("conversion_factor") or original.conversion_factor) or 1
 		values.update(
 			qty=-round(flt(qty), 9),
 			stock_qty=-round(flt(qty), 9) * factor,
-			dn_detail=original.name,
-			warehouse=original.warehouse,
+			dn_detail=None if is_transfer else original.name,
+			borrowing_issue_detail=original.name if is_transfer else None,
+			warehouse=original.s_warehouse if is_transfer else original.warehouse,
 			target_warehouse=loan.customer_loan_warehouse,
 			batch_no=batch_no,
 			serial_no="\n".join(serials or []) or None,
@@ -1148,9 +1236,40 @@ def make_borrowing_return_delivery_note(source_name, target_doc=None, args=None)
 		row = delivery_note.append("items", values)
 		if borrowing_return_row_requires_inspection(row):
 			# received first, inspected after: into the quarantine of the warehouse it was lent from
-			receive_row_into_quarantine(row, loan.company, original.warehouse)
+			receive_row_into_quarantine(row, loan.company, row.warehouse)
 
-	for loan_item in loan.items:
+	if is_transfer:
+		consumed = stock_return_qty_by_detail(issue.name)
+		balances = get_balances(loan)
+		room = {key: balance.open_qty for key, balance in balances.items()}
+		item_room = {row.name: loan_item_available_to_receive(loan.name, row) for row in loan.items}
+		for original in issue.items:
+			factor = factors.get(original.borrowing_item, 1)
+			available = max(flt(original.transfer_qty) - flt(consumed.get(original.name)), 0)
+			available = min(available, item_room[original.borrowing_item] * factor)
+			if available <= 0:
+				continue
+			if not is_tracked(original.item_code):
+				qty = available / factor
+				append(original, qty)
+				item_room[original.borrowing_item] -= qty
+				continue
+			grouped = {}
+			for batch, serial, qty in transaction_row_entries(original):
+				key = (original.borrowing_item, None if serial else batch, serial)
+				take = min(qty, room.get(key, 0), available)
+				if take <= 0:
+					continue
+				room[key] -= take
+				available -= take
+				group = grouped.setdefault(batch, [[], 0.0])
+				if serial:
+					group[0].append(serial)
+				group[1] += take
+			for batch, (serials, qty) in grouped.items():
+				append(original, qty / factor, batch, serials)
+				item_room[original.borrowing_item] -= qty / factor
+	for loan_item in (() if is_transfer else loan.items):
 		originals = [row for row in issue.items if row.borrowing_item == loan_item.name]
 		if not originals:
 			continue
@@ -1199,6 +1318,17 @@ def _issue_row_for(originals, batch_no, serials):
 			):
 				return original
 	return originals[0]
+
+
+def stock_return_qty_by_detail(stock_entry, exclude=None):
+	return dict(frappe.db.sql(
+		"""select detail.borrowing_issue_detail, sum(abs(detail.stock_qty))
+		from `tabDelivery Note Item` detail join `tabDelivery Note` note on note.name = detail.parent
+		where note.borrowing_return_issue = %s and note.docstatus < 2 and note.is_return = 1
+		and coalesce(note.borrowing_return_resolution, '') != 'Pending Investigation' and note.name != %s
+		group by detail.borrowing_issue_detail""",
+		(stock_entry, exclude or ""),
+	))
 
 
 @frappe.whitelist()
@@ -1259,62 +1389,157 @@ def make_borrowing_return_movement(source_name, target_doc=None, args=None):
 	return movement
 
 
-def return_batch_swaps(delivery_note, loan):
-	"""[(borrowing item, item code, lent batch, returned batch, stock qty)]: the rows of a return Delivery Note that
-	bring back a batch the borrowing did not lend (Siwat, 5 Nov 2026: allowed for the same Item), each taken from the
-	lent batches of the same borrowing row still out, earliest batch first."""
-	if not allows_alternate_return_batches(loan, delivery_note):
+def borrowing_return_approval_pairs(doc, loan):
+	"""The expected and actual identifiers approved on the return, in stock units."""
+	if doc.get("borrowing_return_resolution") == "Pending Investigation":
 		return []
-	balances = get_balances(loan, exclude=("Delivery Note", delivery_note.name))
-	factors = conversion_factors(loan)
-	room = {
-		key: flt(entry.open_qty)
-		for key, entry in balances.items()
-		if entry.issued_qty > 0 and not entry.serial_no and key[1]
-	}
-	items = {row.name: row.item_code for row in loan.items}
-	swaps = []
-	for row in _return_rows_view(delivery_note).items:
-		if not row.batch_no or row.serial_no:
+	original = None
+	pairs = []
+	for row in doc.items:
+		actual = transaction_row_entries(row)
+		pair_count = len(pairs)
+		expected_batch = row.get("expected_return_batch")
+		expected_serial = row.get("expected_return_serial")
+		if not (expected_batch or expected_serial or any(batch or serial for batch, serial, _ in actual)):
 			continue
-		entry = balances.get((row.borrowing_item, row.batch_no, None))
-		if entry and entry.issued_qty > 0:
-			continue
-		left = flt(row.returned_qty) * factors.get(row.borrowing_item, 1)
-		for key in sorted(room, key=lambda k: k[1]):
-			if left <= 1e-9:
-				break
-			if key[0] != row.borrowing_item:
+		if original is None:
+			original = {
+				issue_row.name: transaction_row_entries(issue_row)
+				for issue_row in frappe.get_doc(
+					"Stock Entry" if doc.get("borrowing_return_issue") else "Delivery Note",
+					doc.get("borrowing_return_issue") or doc.return_against,
+				).items
+			}
+		issue_detail = row.get("borrowing_issue_detail") or row.dn_detail
+		lent = original.get(issue_detail, [])
+		for batch, serial, qty in actual:
+			if serial and any(entry[1] == serial for entry in lent):
 				continue
-			take = min(room[key], left)
-			if take <= 0:
+			if not serial and (not batch or any(entry[:2] == (batch, None) for entry in lent)):
 				continue
-			room[key] -= take
-			left -= take
-			swaps.append(
-				(row.borrowing_item, items[row.borrowing_item], key[1], row.batch_no, round(take, 9))
+			expected = expected_serial if serial else expected_batch
+			expected_entries = [entry for entry in lent if (entry[1] if serial else entry[0]) == expected]
+			policy = (
+				"allow_different_borrowing_return_serial" if serial else "allow_different_borrowing_return_batch"
 			)
-	return swaps
+			if not frappe.get_cached_value("Item", row.item_code, policy):
+				frappe.throw(
+					_("Row {0}: this Item does not allow substitution of the lent identifier.").format(row.idx)
+				)
+			if not expected or not expected_entries or len(actual) != 1 or (expected_serial and expected_batch):
+				frappe.throw(
+					_("Row {0}: select the identifier originally lent. Use one row per replacement.").format(row.idx)
+				)
+			if not serial and frappe.get_cached_value("Batch", batch, "item") != row.item_code:
+				frappe.throw(_("Row {0}: Batch {1} does not belong to this item.").format(row.idx, batch))
+			pairs.append(
+				(row.name, issue_detail, row.borrowing_item, row.item_code, expected_entries[0][0],
+				 expected if serial else None, batch, serial, round(qty, 9))
+			)
+		if len(pairs) == pair_count and (expected_batch or expected_serial):
+			frappe.throw(_("Row {0}: clear the expected identifier when the original unit is being returned.").format(row.idx))
+	return pairs
+
+
+def validate_replacement_serial(serial, item_code, loan, batch):
+	# A proposed unit must be registered to this borrower, with no existing company stock or Asset balance.
+	details = frappe.db.get_value(
+		"Serial No",
+		serial,
+		[
+			"item_code",
+			"company",
+			"warehouse",
+			"asset",
+			"status",
+			"reference_name",
+			"borrowing_replacement_custody_type",
+			"borrowing_replacement_custodian",
+			"borrowing_replacement_batch",
+			"borrowing_replacement_custody_evidence",
+		],
+		as_dict=True,
+		for_update=True,
+	)
+	if (
+		not details
+		or details.item_code != item_code
+		or details.company != loan.company
+		or details.borrowing_replacement_custody_type != loan.borrower_type
+		or details.borrowing_replacement_custodian != loan.borrower
+		or not (details.borrowing_replacement_custody_evidence or "").strip()
+		or details.warehouse
+		or details.asset
+		or details.reference_name
+		or details.status not in (None, "", "Inactive")
+		or (details.borrowing_replacement_batch or None) != batch
+	):
+		frappe.throw(
+			_("Serial No {0} cannot be verified as unstocked company property in this borrower's custody.").format(serial)
+		)
+
+
+def require_borrowing_return_approval(doc, loan, pairs):
+	if not pairs:
+		return
+	for path in frappe.get_hooks("borrowing_return_approval_guards"):
+		if frappe.get_attr(path)(doc, loan, pairs):
+			return
+	frappe.throw(
+		_("Approve the exact replacement pair before submitting the borrowing return."), frappe.PermissionError
+	)
+
+
+def matches_serial_swap(entry, pair):
+	_, _, loan_item, item_code, lent_batch, lent_serial, back_batch, back_serial, qty = pair
+	outgoing, incoming = entry.items
+	return (
+		all(row.borrowing_item == loan_item and row.item_code == item_code for row in entry.items)
+		and transaction_row_entries(outgoing) == [(lent_batch, lent_serial, qty)]
+		and transaction_row_entries(incoming) == [(back_batch, back_serial, qty)]
+	)
+
+
+def has_posted_serial_swap(doc, loan, pair):
+	if doc.docstatus != 1 or not doc.name:
+		return False
+	names = frappe.get_all(
+		"Stock Entry",
+		filters={
+			"delivery_note_no": doc.name,
+			"borrowing": loan.name,
+			"purpose": "Repack",
+			"is_system_generated": 1,
+			"docstatus": 1,
+		},
+		pluck="name",
+	)
+	for name in names:
+		entry = frappe.get_doc("Stock Entry", name)
+		if len(entry.items) == 2 and matches_serial_swap(entry, pair):
+			return True
+	return False
 
 
 def post_return_batch_swaps(doc, method=None):
-	"""Delivery Note before_submit: a return that brings back another batch of the same Item first swaps the lent
-	batch for it inside the Borrowed warehouse (a value-preserving Repack the system posts and links to the return
-	through ``delivery_note_no``), so the return takes out of the Borrowed warehouse the batch that comes back, valued
-	at the issued row's rate. The user never makes it; cancelling the return cancels it."""
+	"""Post each approved Batch or Serial replacement as a value-preserving Repack before the receipt."""
 	if not is_borrowing_return_delivery_note(doc):
 		return
 	loan = frappe.get_doc("Borrowing", doc.borrowing)
 	lock_borrowing(loan.name)
-	for loan_item, item_code, lent_batch, returned_batch, qty in return_batch_swaps(doc, loan):
+	pairs = borrowing_return_approval_pairs(doc, loan)
+	require_borrowing_return_approval(doc, loan, pairs)
+	for _row, _issue_row, loan_item, item_code, lent_batch, lent_serial, returned_batch, returned_serial, qty in pairs:
+		if returned_serial:
+			validate_replacement_serial(returned_serial, item_code, loan, returned_batch)
 		entry = new_stock_entry(doc.company, "Repack")
 		set_loan_transaction_source(entry, loan, loan)
 		entry.delivery_note_no = doc.name
 		entry.set_posting_time = 1
 		entry.posting_date = doc.posting_date
 		entry.posting_time = doc.posting_time
-		entry.remarks = _("Batch {0} came back for batch {1} on the borrowing return {2}").format(
-			returned_batch, lent_batch, doc.name
+		entry.remarks = _("{0} came back for {1} on the borrowing return {2}").format(
+			returned_serial or returned_batch, lent_serial or lent_batch, doc.name
 		)
 		location = get_default_storage_location(loan.customer_loan_warehouse, item_code)
 		stock_uom = frappe.get_cached_value("Item", item_code, "stock_uom")
@@ -1335,6 +1560,7 @@ def post_return_batch_swaps(doc, method=None):
 				"s_warehouse": loan.customer_loan_warehouse,
 				"storage_location": location,
 				"batch_no": lent_batch,
+				"serial_no": lent_serial,
 			},
 		)
 		entry.append(
@@ -1344,6 +1570,7 @@ def post_return_batch_swaps(doc, method=None):
 				"t_warehouse": loan.customer_loan_warehouse,
 				"to_storage_location": location,
 				"batch_no": returned_batch,
+				"serial_no": returned_serial,
 				"is_finished_item": 1,
 			},
 		)
@@ -1409,6 +1636,13 @@ def validate_batch_swap(doc, loan):
 	for row in doc.items:
 		validate_loan_stock_entry_unit(row)
 	outgoing, incoming = doc.items
+	has_serial = any(serial for row in doc.items for _batch, serial, _qty in transaction_row_entries(row))
+	if has_serial and not is_trusted_custody_operation(doc):
+		return_note = frappe.get_doc("Delivery Note", doc.delivery_note_no)
+		if not doc.get("is_system_generated") or not any(
+			pair[7] and matches_serial_swap(doc, pair) for pair in borrowing_return_approval_pairs(return_note, loan)
+		):
+			frappe.throw(_("Only the system stock swap for the selected Serial Nos may post."))
 	if (
 		outgoing.s_warehouse != loan.customer_loan_warehouse
 		or outgoing.t_warehouse
@@ -1416,8 +1650,6 @@ def validate_batch_swap(doc, loan):
 		or incoming.s_warehouse
 		or outgoing.item_code != incoming.item_code
 		or flt(outgoing.qty) != flt(incoming.qty)
-		or outgoing.get("serial_no")
-		or incoming.get("serial_no")
 		or outgoing.is_finished_item
 		or not incoming.is_finished_item
 	):
@@ -1605,6 +1837,14 @@ def quarantine_warehouse_for(company, near=None):
 class BorrowingAdjustment(Document):
 	def validate(self):
 		loan = self.validate_loan()
+		previous = self.get_doc_before_save()
+		if previous and previous.get("non_return_case") and not self.get("non_return_case"):
+			frappe.throw(_("Keep a case on the return exception."))
+		if self.get("non_return_case") and (
+			self.get("demo_consumption") or self.reason == "Consumed by the borrower"
+		):
+			frappe.throw(_("A return exception cannot be combined with consumption."))
+		self.non_return_approved_by = self.non_return_approved_on = None
 		self.validate_items(loan)
 
 	def validate_loan(self):
@@ -1681,7 +1921,14 @@ class BorrowingAdjustment(Document):
 
 	def before_submit(self):
 		lock_borrowing(self.borrowing)
-		self.validate_items(frappe.get_doc("Borrowing", self.borrowing))
+		loan = frappe.get_doc("Borrowing", self.borrowing)
+		if self.get("non_return_case"):
+			loan.check_permission("read")
+			if not {"Stock Manager", "System Manager"}.intersection(frappe.get_roles()):
+				frappe.throw(_("A Stock Manager must approve the return exception."), frappe.PermissionError)
+			self.non_return_approved_by = frappe.session.user
+			self.non_return_approved_on = now_datetime()
+		self.validate_items(loan)
 		self.status = "Pending Issue"
 
 	def on_submit(self):
@@ -1838,6 +2085,10 @@ def link_manual_loan_transaction(source, field, transaction):
 
 
 def validate_generated_transaction(doc, method=None):
+	if doc.doctype == "Stock Entry" and not is_issue(doc) and not doc.is_new():
+		previous = doc.get_doc_before_save()
+		if previous and is_issue(previous):
+			frappe.throw(_("A prepared borrowing transfer must keep its source links and purpose."))
 	manual_new = (
 		doc.doctype in ("Delivery Note", "Asset Movement", "Stock Entry", "Sales Invoice")
 		and doc.is_new()
@@ -1927,7 +2178,10 @@ def validate_generated_transaction(doc, method=None):
 	elif doc.doctype == "Asset Movement":
 		validate_asset_movement_borrowing(doc)
 	elif doc.doctype == "Stock Entry" and source_doctype == "Borrowing":
-		validate_batch_swap(doc, loan)
+		if is_issue(doc):
+			validate_issue(doc, loan)
+		else:
+			validate_batch_swap(doc, loan)
 	elif doc.doctype == "Stock Entry" and source_doctype == "Borrowing Adjustment":
 		validate_manual_adjustment_issue(doc, loan)
 	elif doc.doctype == "Sales Invoice":
@@ -1937,7 +2191,7 @@ def validate_generated_transaction(doc, method=None):
 			validate_borrowing_sales_invoice(doc, loan, source_doctype, source_name)
 
 	if doc.doctype in ("Delivery Note", "Asset Movement", "Sales Invoice") or (
-		doc.doctype == "Stock Entry" and source_doctype == "Borrowing Adjustment"
+		doc.doctype == "Stock Entry" and (source_doctype == "Borrowing Adjustment" or is_issue(doc))
 	):
 		source = frappe.get_doc(source_doctype, source_name)
 		source.check_permission("read")
@@ -1962,6 +2216,12 @@ def validate_generated_transaction(doc, method=None):
 def validate_generated_transaction_cancellation(doc, method=None):
 	if not doc.get("is_borrowing_transaction"):
 		return
+	if is_issue(doc):
+		lock_borrowing(doc.borrowing)
+		if return_documents(doc.borrowing) or frappe.db.exists(
+			"Borrowing Adjustment", {"borrowing": doc.borrowing, "docstatus": 1}
+		):
+			frappe.throw(_("Resolve return documents and Borrowing Adjustments before cancelling this issue."))
 	consumption_invoice = (
 		doc.doctype == "Sales Invoice" and doc.get("borrowing_source_doctype") == "Borrowing Adjustment"
 	)
@@ -1972,7 +2232,7 @@ def validate_generated_transaction_cancellation(doc, method=None):
 		if doc.doctype not in ("Delivery Note", "Asset Movement", "Stock Entry", "Sales Invoice"):
 			frappe.throw(_("Cancel this generated transaction from its Borrowing source."))
 		if (
-			doc.doctype in ("Delivery Note", "Asset Movement")
+			(doc.doctype in ("Delivery Note", "Asset Movement") or is_issue(doc))
 			and doc.get("borrowing_source_doctype") == "Borrowing"
 			and not is_borrowing_return_delivery_note(doc)
 			and not is_borrowing_return_movement(doc)
@@ -2007,6 +2267,7 @@ def validate_generated_transaction_cancellation(doc, method=None):
 	if (
 		doc.doctype == "Stock Entry"
 		and source_doctype == "Borrowing"
+		and not is_issue(doc)
 		and not doc.flags.get("borrowing_cancellation")
 	):
 		frappe.throw(_("A batch swap is cancelled with the return Delivery Note that made it."))
@@ -2214,8 +2475,13 @@ def validate_borrowing_delivery_note(doc, loan, source_doctype, source_name):
 	):
 		frappe.throw(_("Borrowing Delivery Note must use the Internal Customer representing its Company"))
 	if not doc.is_return:
+		if uses_stock_issue(loan):
+			frappe.throw(_("This Borrowing issues stock through its Stock Entry."))
 		if doc.docstatus == 1:
 			lock_material_request(loan.material_request)
+			request = frappe.get_doc("Material Request", loan.material_request)
+			if request.get("uses_responsible_borrowing_warehouse"):
+				loan.validate_responsible_borrowing_warehouse(request)
 			for entry in delivery_loans(loan):
 				lock_borrowing(entry.name)
 				entry.reload()
@@ -2268,50 +2534,69 @@ def validate_borrowing_return_delivery_note(doc, loan, source_doctype, source_na
 	"""A return Delivery Note of a borrowing (UX WP4, Siwat 18 Nov 2026): made from the issue Delivery Note, it takes
 	back only units still with the borrower, each row reversing a row of that issue note. Goods whose Item is inspected
 	on receipt are received into the quarantine of the warehouse they were lent from. A batch the borrowing did not
-	lend may come back for the same Item (a swap, valued at the issued row's rate); a serial number never may."""
+	lend may only come back as an approved substitution valued at the issued row's rate."""
 	if source_doctype != "Borrowing" or source_name != loan.name or not doc.is_return:
 		frappe.throw(
 			_("A borrowing return Delivery Note must be made from the issue Delivery Note of the Borrowing")
 		)
-	issue = (
-		frappe.db.get_value(
-			"Delivery Note",
-			doc.return_against,
-			["docstatus", "is_return", "borrowing", "is_borrowing_transaction"],
-			as_dict=True,
-		)
-		if doc.return_against
-		else None
-	)
-	if (
-		not issue
-		or issue.docstatus != 1
-		or issue.is_return
-		or issue.borrowing != loan.name
-		or not issue.is_borrowing_transaction
-	):
-		frappe.throw(
-			_(
-				"Borrowing return Delivery Note must return against a submitted issue Delivery Note of the Borrowing"
+	stock_source = doc.get("borrowing_return_issue")
+	if stock_source:
+		lock_borrowing(loan.name)
+		issue = frappe.get_doc("Stock Entry", stock_source)
+		if (
+			doc.get("return_against") or loan.get("stock_entry") != issue.name
+			or issue.docstatus != 1 or not is_issue(issue) or issue.borrowing != loan.name
+		):
+			frappe.throw(_("Return against the submitted Stock Entry of this Borrowing."))
+		issue_rows = {
+			row.name: frappe._dict(
+				borrowing_item=row.borrowing_item, warehouse=row.s_warehouse,
+				item_code=row.item_code, stock_qty=row.transfer_qty,
+			) for row in issue.items
+		}
+	else:
+		issue = (
+			frappe.db.get_value(
+				"Delivery Note",
+				doc.return_against,
+				["docstatus", "is_return", "borrowing", "is_borrowing_transaction"],
+				as_dict=True,
 			)
+			if doc.return_against
+			else None
 		)
+		if (
+			not issue
+			or issue.docstatus != 1
+			or issue.is_return
+			or issue.borrowing != loan.name
+			or not issue.is_borrowing_transaction
+		):
+			frappe.throw(
+				_(
+					"Borrowing return Delivery Note must return against a submitted issue Delivery Note of the Borrowing"
+				)
+			)
+		issue_rows = {
+			row.name: row
+			for row in frappe.get_all(
+				"Delivery Note Item",
+				filters={"parent": doc.return_against, "parenttype": "Delivery Note"},
+				fields=["name", "borrowing_item", "warehouse", "item_code"],
+			)
+		}
 	loan_items = {row.name: row for row in loan.items}
-	issue_rows = {
-		row.name: row
-		for row in frappe.get_all(
-			"Delivery Note Item",
-			filters={"parent": doc.return_against, "parenttype": "Delivery Note"},
-			fields=["name", "borrowing_item", "warehouse", "item_code"],
-		)
-	}
+	factors = conversion_factors(loan) if stock_source else {}
 	qty_by_item = {}
+	qty_by_detail = Counter()
 	for row in doc.items:
 		loan_item = loan_items.get(row.borrowing_item)
-		issue_row = issue_rows.get(row.dn_detail)
+		detail = row.get("borrowing_issue_detail") if stock_source else row.dn_detail
+		issue_row = issue_rows.get(detail)
 		if not loan_item or not issue_row or issue_row.borrowing_item != loan_item.name:
 			frappe.throw(
-				_("Row {0}: a returned row must reverse a row of the issue Delivery Note {1}").format(
-					row.idx, doc.return_against
+				_("Row {0}: a returned row must reverse a row of issue document {1}").format(
+					row.idx, stock_source or doc.return_against
 				)
 			)
 		if row.item_code != loan_item.item_code:
@@ -2339,7 +2624,31 @@ def validate_borrowing_return_delivery_note(doc, loan, source_doctype, source_na
 				)
 			)
 		qty_by_item[loan_item.name] = qty_by_item.get(loan_item.name, 0) + abs(flt(row.qty))
+		if stock_source:
+			factor = factors.get(loan_item.name, 1)
+			if (
+				row.get("uom") != loan_item.get("uom")
+				or (flt(row.get("conversion_factor")) or 1) != factor
+				or round(flt(row.stock_qty), 9) != round(flt(row.qty) * factor, 9)
+			):
+				frappe.throw(_("The return must use the Borrowing Item's unit and conversion factor."))
+			qty_by_detail[detail] += abs(flt(row.stock_qty))
+	if doc.get("borrowing_return_resolution") == "Pending Investigation":
+		if doc.docstatus != 0:
+			frappe.throw(_("A borrowing return under investigation cannot be submitted."))
+		if not (doc.get("borrowing_reported_return_serial") or "").strip() or not (
+			doc.get("return_reason") or ""
+		).strip():
+			frappe.throw(_("Record the reported Serial No and reason for the borrowing return investigation."))
+		return
+	if doc.docstatus == 1:
+		lock_borrowing(loan.name)
 	exclude = ("Delivery Note", doc.name) if doc.name and not doc.is_new() else None
+	if stock_source:
+		consumed = stock_return_qty_by_detail(stock_source, exclude=doc.name)
+		for detail, qty in qty_by_detail.items():
+			if round(qty + flt(consumed.get(detail)), 9) > round(flt(issue_rows[detail].stock_qty), 9):
+				frappe.throw(_("The return exceeds the quantity on its original Stock Entry row."))
 	for loan_item_name, qty in qty_by_item.items():
 		available = loan_item_available_to_receive(
 			loan.name, loan_items[loan_item_name], exclude_return=exclude
@@ -2351,18 +2660,33 @@ def validate_borrowing_return_delivery_note(doc, loan, source_doctype, source_na
 				),
 				title=_("More than was lent"),
 			)
-	validate_tracked_rows(
-		_return_rows_view(doc),
-		loan,
-		"returned_qty",
-		allow_other_lots=allows_alternate_return_batches(loan, doc),
-	)
+	pairs = borrowing_return_approval_pairs(doc, loan)
+	if pairs and doc.get("borrowing_return_resolution") != "Substitute":
+		frappe.throw(_("Select Substitute or Pending Investigation for a different Batch or Serial No."))
+	actual_serials = set()
+	for pair in pairs:
+		_row, _issue_row, _loan_item, item_code, _lent_batch, _lent_serial, batch, serial, _qty = pair
+		if serial:
+			if serial in actual_serials:
+				frappe.throw(_("Serial No {0} is used more than once on this return.").format(serial))
+			actual_serials.add(serial)
+			if not has_posted_serial_swap(doc, loan, pair):
+				validate_replacement_serial(serial, item_code, loan, batch)
+		elif not allows_alternate_return_batches(loan, doc):
+			frappe.throw(_("Different Batch returns are not enabled for this Borrowing."))
+	validate_tracked_rows(_return_rows_view(doc, pairs), loan, "returned_qty")
+	if not pairs:
+		doc.borrowing_return_resolution = "Exact"
 	require_quarantine_warehouse(doc)
 
 
-def _return_rows_view(doc):
+def _return_rows_view(doc, pairs=()):
 	"""The rows of a return Delivery Note as the tracking check reads them: one per row and batch, in the borrowing
 	unit (the Serial and Batch Bundle when the row has one, else its Batch No / Serial No fields)."""
+	expected = {
+		(row, batch, serial): (lent_batch, lent_serial)
+		for row, _, _, _, lent_batch, lent_serial, batch, serial, _ in pairs
+	}
 	rows = []
 	for row in doc.items:
 		if not row.get("borrowing_item"):
@@ -2370,6 +2694,7 @@ def _return_rows_view(doc):
 		factor = flt(row.conversion_factor) or 1
 		by_batch = {}
 		for batch, serial, qty in transaction_row_entries(row):
+			batch, serial = expected.get((row.get("name"), batch, serial), (batch, serial))
 			group = by_batch.setdefault(batch, {"serials": [], "qty": 0})
 			if serial:
 				group["serials"].append(serial)
@@ -2383,6 +2708,7 @@ def _return_rows_view(doc):
 					borrowing_item=row.borrowing_item,
 					batch_no=batch,
 					serial_no="\n".join(group["serials"]) or None,
+					borrowing_issue_detail=row.get("borrowing_issue_detail"),
 					returned_qty=round(group["qty"], 9),
 				)
 			)
@@ -2514,13 +2840,21 @@ def validate_borrowing_sales_invoice(doc, loan, source_doctype, source_name):
 			frappe.throw(_("Asset {0} has already been returned, adjusted or sold").format(row.asset))
 
 
+def approved_asset_borrowing_location(request, request_item):
+	return (
+		request_item.get("target_location")
+		or request.get("loan_recipient_location")
+		or request.get("customer_location")
+	)
+
+
 def validate_asset_movement_borrowing(doc):
 	loan = frappe.get_doc("Borrowing", doc.borrowing)
 	if loan.loan_type != "Asset" or loan.docstatus != 1 or loan.company != doc.company:
 		frappe.throw(_("Asset Movement must reference a submitted Asset Borrowing for the same Company"))
 	if doc.reference_doctype != "Material Request" or doc.reference_name != loan.material_request:
 		frappe.throw(_("Asset Movement must link to the Material Request that created the Borrowing"))
-	request = frappe.get_cached_doc("Material Request", loan.material_request)
+	request = frappe.get_doc("Material Request", loan.material_request)
 	recipient_address = loan.recipient_address or request.recipient_address
 	recipient_address_display = loan.recipient_address_display or request.recipient_address_display
 	recipient_contact = loan.recipient_contact or request.loan_recipient_contact or request.contact_person
@@ -2555,15 +2889,28 @@ def validate_asset_movement_borrowing(doc):
 		return
 	if doc.get("return_against"):
 		frappe.throw(_("An issue Asset Movement does not return against another movement"))
+	recipient = request.get("loan_recipient") or request.get("customer")
+	if recipient and recipient != loan.borrower:
+		frappe.throw(_("Asset issue recipient must match the approved Material Request"))
+	custodian = loan.borrower if loan.borrower_type == "Employee" else request.get("responsible_employee")
+	if custodian and loan.borrower_type != "Employee" and not frappe.db.exists(
+		"Employee", {"name": custodian, "company": loan.company, "status": "Active"}
+	):
+		frappe.throw(_("The requested Asset Custodian must be an Active Employee of {0}.").format(loan.company))
 	expected_items = set(items)
+	request_items = {row.name: row for row in request.items}
 	if doc.docstatus == 1:
 		lock_material_request(loan.material_request)
+		if request.get("uses_responsible_borrowing_warehouse"):
+			issued = stock_request_quantities(request.name, issued=True, for_update=True)
+			if any(flt(issued[row.name], 9) < flt(row.qty, 9) for row in request_rows_for_loan(request, "Stock")):
+				frappe.throw(_("Receive all requested stock before issuing the Assets."))
 		for entry in delivery_loans(loan):
 			lock_borrowing(entry.name)
 			entry.reload()
 			if entry.loan_type == "Stock" and (
-				not entry.delivery_note
-				or frappe.db.get_value("Delivery Note", entry.delivery_note, "docstatus") != 1
+				not request.get("uses_responsible_borrowing_warehouse")
+				and (not entry.delivery_note or frappe.db.get_value("Delivery Note", entry.delivery_note, "docstatus") != 1)
 			):
 				frappe.throw(_("Submit the Stock Borrowing Delivery Note before issuing the Assets."))
 		loan.run_method("before_delivery")
@@ -2571,17 +2918,26 @@ def validate_asset_movement_borrowing(doc):
 		frappe.throw(_("Asset Movement must contain every source Asset exactly once."))
 	for row in doc.assets:
 		loan_item = items.get(row.borrowing_item)
+		request_item = request_items.get(row.request_item)
 		if (
 			not loan_item
+			or not request_item
 			or row.asset != loan_item.asset
 			or row.request_item != loan_item.material_request_item
 		):
 			frappe.throw(_("Asset Movement row does not match an Asset on the linked Borrowing"))
+		target = approved_asset_borrowing_location(request, request_item) or loan_item.target_location
+		if (row.get("target_location") or None) != (target or None):
+			frappe.throw(_("Asset Movement Target Location must match the approved Material Request"))
 		if loan.borrower_type == "Employee":
 			if row.to_employee != loan.borrower:
 				frappe.throw(_("Asset Movement must issue the Asset to the Borrowing Employee"))
-		elif row.target_location != loan_item.target_location:
-			frappe.throw(_("Asset Movement must send the Asset to the recipient Location on the Borrowing"))
+		else:
+			if row.get("to_employee") and row.to_employee != custodian:
+				frappe.throw(
+					_("Asset Movement Custodian must match the Responsible Employee on the approved Material Request")
+				)
+			row.to_employee = custodian
 
 
 def validate_borrowing_return_movement(doc, loan, items):
@@ -2651,6 +3007,8 @@ def update_borrowing_status(doc, method=None):
 		loan = frappe.get_doc("Borrowing", source_name)
 		if doc.doctype == "Delivery Note" and method == "on_submit" and not doc.get("is_return"):
 			loan.capture_delivery_note_details(doc)
+		if is_issue(doc) and method == "on_submit":
+			loan.capture_delivery_note_details(doc)
 		loan.update_status()
 	elif source_doctype == "Borrowing Adjustment":
 		adjustment = frappe.get_doc(source_doctype, source_name)
@@ -2670,7 +3028,9 @@ def delivery_loans(loan):
 		order_by="name",
 	)
 	loans = [frappe.get_doc("Borrowing", name) for name in names]
-	if {entry.loan_type for entry in loans} != expected or len(loans) != len(expected):
+	if {entry.loan_type for entry in loans} != expected or (
+		not request.get("uses_responsible_borrowing_warehouse") and len(loans) != len(expected)
+	):
 		frappe.throw(_("Prepare and submit every Stock and Asset Borrowing of this request before delivery."))
 	for entry in loans:
 		entry.check_permission("read")
@@ -2703,6 +3063,8 @@ def validate_borrowing_pick_list(pick_list, require_picked_qty=False, cancelling
 	):
 		frappe.throw(_("Borrowing Pick List must use the linked Material Request and Internal Customer"))
 	if cancelling or getattr(pick_list, "_action", None) == "cancel":
+		if loan.get("stock_entry") and frappe.db.get_value("Stock Entry", loan.stock_entry, "docstatus") in (0, 1):
+			frappe.throw(_("Cancel the Borrowing Stock Entry before cancelling its Pick List."))
 		if loan.delivery_note and frappe.db.get_value("Delivery Note", loan.delivery_note, "docstatus") in (
 			0,
 			1,
@@ -2796,6 +3158,7 @@ def make_borrowing_from_request(request, loan_type, ignore_permissions=False, sa
 	if not ignore_permissions:
 		request.check_permission("read")
 		frappe.has_permission("Borrowing", "create", throw=True)
+	lock_material_request(request.name)
 	request.reload()
 	if request.docstatus != 1 or request.material_request_type not in (
 		"Customer Demo",
@@ -2810,11 +3173,12 @@ def make_borrowing_from_request(request, loan_type, ignore_permissions=False, sa
 		frappe.throw(
 			_("Create a {0} Borrowing to match the Material Request").format(" / ".join(allowed_types) or "-")
 		)
-	lock_material_request(request.name)
+	split_stock = loan_type == "Stock" and getattr(request, "uses_responsible_borrowing_warehouse", 0)
 	existing = frappe.db.get_value(
 		"Borrowing",
-		{"material_request": request.name, "loan_type": loan_type, "docstatus": ["<", 2]},
+		{"material_request": request.name, "loan_type": loan_type, "docstatus": 0 if split_stock else ["<", 2]},
 		"name",
+		for_update=True,
 	)
 	if existing:
 		loan = frappe.get_doc("Borrowing", existing)
@@ -2824,6 +3188,9 @@ def make_borrowing_from_request(request, loan_type, ignore_permissions=False, sa
 	request_rows = request_rows_for_loan(request, loan_type)
 	if not request_rows:
 		frappe.throw(_("The Material Request has no {0} items").format(loan_type))
+	remaining = remaining_stock_request_quantities(request, for_update=True) if split_stock else None
+	if remaining is not None and not remaining:
+		frappe.throw(_("The approved stock quantities are already assigned to Borrowings."))
 	loan = frappe.new_doc("Borrowing")
 	loan.company = request.company
 	loan.material_request = request.name
@@ -2831,13 +3198,16 @@ def make_borrowing_from_request(request, loan_type, ignore_permissions=False, sa
 	loan.expected_return_date = request.expected_return_date
 	for request_item in request_rows:
 		if loan_type == "Stock":
+			qty = remaining.get(request_item.name, 0) if remaining is not None else request_item.qty
+			if flt(qty) <= 0:
+				continue
 			loan.append(
 				"items",
 				{
 					"material_request_item": request_item.name,
 					"item_code": request_item.item_code,
 					"item_name": request_item.item_name,
-					"qty": request_item.qty,
+					"qty": qty,
 					"source_warehouse": request_item.from_warehouse
 					or request.get_default_warehouse(request_item.item_code)
 					or stocked_warehouse(request, request_item.item_code),
@@ -2888,8 +3258,7 @@ def stocked_warehouse(request, item_code):
 
 
 def request_loan_types(request):
-	"""The Loan types a request can make. A Demo or Borrow request lends each row as Stock or as an Asset, so it can
-	make one of each."""
+	"""The Borrowing types required by the approved request rows."""
 	return [loan_type for loan_type in ("Stock", "Asset") if request_rows_for_loan(request, loan_type)]
 
 
@@ -2904,17 +3273,60 @@ def get_borrowing_actions(request):
 	loan_types = request_loan_types(request)
 
 	def open_for(loan_type):
-		# the button is for a loan that does not exist yet (the system makes it by itself once approved)
+		if not can_create or loan_type not in loan_types:
+			return False
+		split_stock = loan_type == "Stock" and getattr(request, "uses_responsible_borrowing_warehouse", 0)
 		return (
-			can_create
-			and loan_type in loan_types
-			and not frappe.db.exists(
+			not frappe.db.exists(
 				"Borrowing",
-				{"material_request": request.name, "loan_type": loan_type, "docstatus": ["<", 2]},
+				{"material_request": request.name, "loan_type": loan_type, "docstatus": 0 if split_stock else ["<", 2]},
 			)
+			and (not split_stock or bool(remaining_stock_request_quantities(request)))
 		)
 
 	return frappe._dict(stock_loan=open_for("Stock"), asset_loan=open_for("Asset"))
+
+
+def stock_request_quantities(request_name, *, exclude=None, issued=False, for_update=False):
+	"""Stock quantities assigned to submitted Borrowings, in the approved request row's UOM."""
+	qty_field = "issued_qty" if issued else "qty"
+	rows = frappe.db.sql(
+		f"""select item.material_request_item, item.{qty_field} as qty
+		from `tabBorrowing` borrowing join `tabBorrowing Item` item on item.parent = borrowing.name
+		where borrowing.material_request = %(request)s and borrowing.docstatus = 1
+		and borrowing.loan_type = 'Stock' and borrowing.name != %(exclude)s
+		and item.parenttype = 'Borrowing'
+		{"for update" if for_update else ""}""",
+		{"request": request_name, "exclude": exclude or ""},
+		as_dict=True,
+	)
+	quantities = Counter()
+	for row in rows:
+		quantities[row.material_request_item] += flt(row.qty)
+	return quantities
+
+
+def remaining_stock_request_quantities(request, *, exclude=None, for_update=False):
+	allocated = stock_request_quantities(request.name, exclude=exclude, for_update=for_update)
+	remaining = {}
+	for row in request_rows_for_loan(request, "Stock"):
+		qty = round(flt(row.qty) - allocated[row.name], 9)
+		if qty > 0:
+			remaining[row.name] = qty
+	return remaining
+
+
+def validate_stock_request_quantity(loan, request):
+	remaining = remaining_stock_request_quantities(request, exclude=loan.name, for_update=True)
+	proposed = Counter()
+	for row in loan.items:
+		proposed[row.material_request_item] += flt(row.qty)
+	for row_name, qty in proposed.items():
+		available = remaining.get(row_name, 0)
+		if round(qty, 9) > available:
+			frappe.throw(
+				_("Only {0} remains available for Material Request row {1}.").format(available, row_name)
+			)
 
 
 def lock_material_request(request_name):
@@ -2940,17 +3352,14 @@ def loan_item_available_to_receive(loan_name, loan_item, *, exclude_return=None)
 
 
 def loan_issue_factor(loan_item_name):
-	"""The UOM conversion factor of the submitted issue Delivery Note row of a loan row (1 when none)."""
-	return (
-		flt(
-			frappe.db.get_value(
-				"Delivery Note Item",
-				{"borrowing_item": loan_item_name, "docstatus": 1},
-				"conversion_factor",
-			)
-		)
-		or 1
+	"""Stock UOM per borrowing UOM from the original request or legacy issue note."""
+	factor = frappe.db.get_value(
+		"Delivery Note Item", {"borrowing_item": loan_item_name, "docstatus": 1}, "conversion_factor"
 	)
+	if factor:
+		return flt(factor)
+	request_row = frappe.db.get_value("Borrowing Item", loan_item_name, "material_request_item")
+	return flt(frappe.db.get_value("Material Request Item", request_row, "conversion_factor")) or 1 if request_row else 1
 
 
 def loan_item_available_to_adjust(loan_name, loan_item, *, exclude_adjustment=None, exclude_conversion=None):
@@ -3061,10 +3470,13 @@ def return_documents(loan_name, *, docstatus=(0, 1), exclude=None):
 		),
 	):
 		filters["docstatus"] = ["in", list(docstatus)]
-		for row in frappe.get_all(
-			doctype, filters=filters, fields=["name", "docstatus"], order_by="creation"
-		):
+		fields = ["name", "docstatus"]
+		if doctype == "Delivery Note":
+			fields.append("borrowing_return_resolution")
+		for row in frappe.get_all(doctype, filters=filters, fields=fields, order_by="creation"):
 			if exclude and tuple(exclude) == (doctype, row.name):
+				continue
+			if row.get("borrowing_return_resolution") == "Pending Investigation":
 				continue
 			documents.append(frappe._dict(doctype=doctype, name=row.name, docstatus=row.docstatus))
 	return documents
@@ -3088,6 +3500,8 @@ def return_rows(loan_name, loan_item_name=None, *, docstatus=(0, 1), exclude=Non
 				"qty",
 				"stock_qty",
 				"conversion_factor",
+				"expected_return_batch",
+				"expected_return_serial",
 			],
 		),
 		("Asset Movement", "Asset Movement Item", ["parent", "borrowing_item", "asset"]),
@@ -3115,6 +3529,8 @@ def return_rows(loan_name, loan_item_name=None, *, docstatus=(0, 1), exclude=Non
 						borrowing_item=item.borrowing_item,
 						batch_no=batch,
 						serial_no=serial,
+						expected_return_batch=item.get("expected_return_batch"),
+						expected_return_serial=item.get("expected_return_serial"),
 						qty=1 if serial else qty / factor,
 					)
 				)
@@ -3274,14 +3690,18 @@ def get_received_serials(loan_name, loan_item_name):
 def get_reserved_serials(loan_name, loan_item_name, *, exclude_conversion=None):
 	reserved = loan_conversion_serials(loan_name, loan_item_name, submitted=False, exclude=exclude_conversion)
 	pending = [
-		row.serial_no for row in return_rows(loan_name, loan_item_name, docstatus=(0,)) if row.serial_no
+		row.get("expected_return_serial") or row.serial_no
+		for row in return_rows(loan_name, loan_item_name, docstatus=(0,)) if row.serial_no
 	]
 	return [*pending, *reserved]
 
 
 def get_open_issued_serials(loan_name, loan_item):
 	issued = normalize_serials(loan_item.serial_no)
-	returned = {row.serial_no for row in return_rows(loan_name, loan_item.name) if row.serial_no}
+	returned = {
+		row.get("expected_return_serial") or row.serial_no
+		for row in return_rows(loan_name, loan_item.name) if row.serial_no
+	}
 	returned.update(get_adjusted_serials(loan_name, loan_item.name))
 	return [serial for serial in issued if serial not in returned]
 
@@ -3420,7 +3840,9 @@ def unlink_deleted_loan_transaction(doc, method=None):
 			"Stock Entry": "stock_entry",
 			"Sales Invoice": "sales_invoice",
 		}.get(doc.doctype)
-		if not field or (doc.doctype == "Stock Entry" and source_doctype != "Borrowing Adjustment"):
+		if not field or (
+			doc.doctype == "Stock Entry" and source_doctype != "Borrowing Adjustment" and not is_issue(doc)
+		):
 			return
 	if not source_name or source_doctype not in LOAN_SOURCE_DOCTYPES:
 		return

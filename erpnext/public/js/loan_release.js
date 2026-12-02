@@ -475,7 +475,9 @@
 			}
 			if (!frm.doc.loan_issue_problem) {
 				frm.set_intro(
-					__("Ready to prepare. No items move until Confirm Delivery."),
+					frm.doc.uses_responsible_borrowing_warehouse
+						? __("Prepare the approved quantities for this pickup. The recipient confirms receipt before stock moves.")
+						: __("Ready to prepare. No items move until delivery is recorded."),
 					"blue"
 				);
 			}

@@ -1,5 +1,7 @@
 """Offline checks for explicit, linked custody movement documents."""
 
+import json
+from pathlib import Path
 from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import Mock, patch
@@ -61,6 +63,59 @@ class TestManualLoanDocuments(TestCase):
 			reload=Mock(),
 			check_permission=Mock(),
 		)
+
+	def test_asset_issue_uses_the_approved_site_and_responsible_employee(self):
+		request_item = Doc(name="MR-ITEM", target_location="ICU")
+		request = Doc(customer="Hospital", responsible_employee="Sales A", items=[request_item])
+		loan = self.source()
+		loan.loan_type = "Asset"
+		loan.material_request = "MR"
+		loan.borrower_type = "Customer"
+		loan.borrower = "Hospital"
+		loan.recipient_address = "Address"
+		loan.recipient_address_display = "Address"
+		loan.recipient_contact = "Contact"
+		loan.recipient_contact_display = "Contact"
+		loan.recipient_contact_email = "hospital@example.com"
+		loan.expected_return_date = "2026-12-15"
+		loan.run_method = Mock()
+		loan.items = [
+			Doc(name="ROW", material_request_item="MR-ITEM", asset="UNIT", target_location="Legacy Location")
+		]
+		row = Doc(asset="UNIT", borrowing_item="ROW", request_item="MR-ITEM", target_location="ICU")
+		movement = Doc(
+			company="CD",
+			docstatus=1,
+			borrowing=loan.name,
+			borrowing_source_doctype="Borrowing",
+			borrowing_source_name=loan.name,
+			purpose="Transfer",
+			reference_doctype="Material Request",
+			reference_name=loan.material_request,
+			assets=[row],
+		)
+		frappe.db.exists.return_value = True
+		with (
+			patch.object(frappe, "get_doc", side_effect=lambda doctype, name: loan if doctype == "Borrowing" else request),
+			patch.object(core, "lock_material_request"),
+			patch.object(core, "delivery_loans", return_value=[]),
+		):
+			core.validate_asset_movement_borrowing(movement)
+			self.assertEqual(row.to_employee, "Sales A")
+			self.assertEqual(movement.customer, "Hospital")
+
+			row.target_location = "Legacy Location"
+			with self.assertRaises(frappe.ValidationError):
+				core.validate_asset_movement_borrowing(movement)
+			row.target_location = "ICU"
+			row.to_employee = "Sales B"
+			with self.assertRaises(frappe.ValidationError):
+				core.validate_asset_movement_borrowing(movement)
+
+			request_item.target_location = None
+			row.target_location = "Legacy Location"
+			row.to_employee = "Sales A"
+			core.validate_asset_movement_borrowing(movement)
 
 	def reused_target_cases(self):
 		asset_loan = self.source()
@@ -300,6 +355,76 @@ class TestManualLoanDocuments(TestCase):
 		create.assert_not_called()
 		adjustment.update_status.assert_called_once()
 
+	def test_return_exceptions_need_manager_approval_and_post_only_as_writeoff(self):
+		loan = self.source()
+		adjustment = Doc(
+			borrowing=loan.name,
+			docstatus=1,
+			stock_entry=None,
+			validate_items=Mock(),
+			db_set=Mock(),
+		)
+		with (
+			patch.object(frappe, "get_doc", return_value=loan),
+			patch.object(frappe, "get_roles", return_value=["Stock User"]) as roles,
+			patch.object(frappe, "session", Doc(user="manager@example.com")),
+			patch.object(core, "lock_borrowing"),
+			patch.object(core, "new_stock_entry") as create,
+			patch.object(core, "now_datetime", return_value="2026-12-02 09:00:00"),
+		):
+			for case in ("Missing", "Lost", "Rejected"):
+				with self.subTest(case=case):
+					adjustment.non_return_case = case
+					roles.return_value = ["Stock User"]
+					with self.assertRaises(frappe.ValidationError):
+						core.BorrowingAdjustment.before_submit(adjustment)
+					roles.return_value = ["Stock Manager"]
+					core.BorrowingAdjustment.before_submit(adjustment)
+					self.assertEqual(adjustment.non_return_approved_by, "manager@example.com")
+					self.assertEqual(adjustment.non_return_approved_on, "2026-12-02 09:00:00")
+					self.assertEqual(adjustment.status, "Pending Issue")
+			create.assert_not_called()
+
+		source = Doc(docstatus=1, non_return_case="Lost", items=[], check_permission=Mock())
+		entry = Doc(borrowing_source_name="ADJ-1", purpose="Material Issue", items=[])
+		with (
+			patch.object(frappe, "get_doc", return_value=source),
+			patch.object(core, "lock_borrowing"),
+			self.assertRaises(frappe.ValidationError),
+		):
+			core.validate_manual_adjustment_issue(entry, loan)
+
+	def test_approved_return_exception_fields_cannot_be_updated(self):
+		from frappe.model.base_document import BaseDocument
+
+		doctypes_path = Path(__file__).resolve().parents[1]
+		for doctype, fieldname, original, changed in (
+			("Borrowing Adjustment", "non_return_case", "Lost", "Rejected"),
+			("Borrowing Adjustment", "reason", "Confirmed lost", "Changed reason"),
+			("Borrowing Adjustment", "non_return_approved_by", "manager", "stock user"),
+			("Borrowing Adjustment Item", "qty", 1, 2),
+			("Borrowing Adjustment Item", "reason", "Confirmed lost", "Changed reason"),
+		):
+			with self.subTest(doctype=doctype, fieldname=fieldname):
+				folder = doctype.lower().replace(" ", "_")
+				meta = json.loads((doctypes_path / folder / f"{folder}.json").read_text())
+				field = frappe._dict(next(f for f in meta["fields"] if f["fieldname"] == fieldname))
+				document = Doc(
+					doctype=doctype,
+					name="SUBMITTED",
+					as_dict=lambda: {fieldname: changed},
+					get_value=lambda _field: changed,
+					meta=Doc(get_field=lambda _field: field),
+					**{fieldname: changed},
+				)
+				saved = Doc(as_dict=lambda: {fieldname: original})
+				with (
+					patch.object(frappe, "get_doc", return_value=saved),
+					patch.object(frappe, "throw", side_effect=frappe.UpdateAfterSubmitError),
+					self.assertRaises(frappe.UpdateAfterSubmitError),
+				):
+					BaseDocument._validate_update_after_submit(document)
+
 	def test_writeoff_builder_opens_an_unsaved_stock_uom_issue(self):
 		adjustment = Doc(
 			name="ADJ-1",
@@ -415,6 +540,10 @@ class TestManualLoanDocuments(TestCase):
 		):
 			core.validate_manual_adjustment_issue(document, loan)
 			source.validate_items.assert_called_once_with(loan)
+			source.non_return_case = "Lost"
+			source.non_return_approved_by = "manager@example.com"
+			source.non_return_approved_on = "2026-12-02 09:00:00"
+			core.validate_manual_adjustment_issue(document, loan)
 			for field, value in (("qty", 2), ("expense_account", "OTHER"), ("s_warehouse", "OTHER")):
 				original = getattr(row, field)
 				setattr(row, field, value)

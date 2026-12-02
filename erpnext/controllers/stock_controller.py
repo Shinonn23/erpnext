@@ -2108,6 +2108,8 @@ class StockController(AccountsController):
 			rule_map = defaultdict(dict)
 			for item in self.get("items"):
 				warehouse_field = "t_warehouse" if self.doctype == "Stock Entry" else "warehouse"
+				if self.doctype == "Stock Entry" and item.get("s_warehouse") == item.get("t_warehouse"):
+					continue  # moving stock between shelves does not increase warehouse quantity
 				rule = frappe.db.get_value(
 					"Putaway Rule",
 					{"item_code": item.get("item_code"), "warehouse": item.get(warehouse_field)},
@@ -2115,7 +2117,7 @@ class StockController(AccountsController):
 					as_dict=True,
 				)
 				if rule:
-					if rule.get("disabled"):
+					if rule.get("disable"):
 						continue  # dont validate for disabled rule
 
 					if self.doctype == "Stock Reconciliation":

@@ -465,11 +465,24 @@ class SerialandBatchBundle(Document):
 					valuation_rate = valuation_details["batches"].get(row.batch_no)
 
 				if valuation_rate is None and self.is_borrowing_return():
-					# another lot than the one lent comes back at the lent valuation
-					rates = list(valuation_details["serial_nos"].values()) or list(
-						valuation_details["batches"].values()
-					)
-					valuation_rate = sum(rates) / len(rates) if rates else 0
+					expected = None
+					if self.voucher_detail_no:
+						expected = frappe.db.get_value(
+							"Delivery Note Item",
+							self.voucher_detail_no,
+							"expected_return_serial" if row.serial_no else "expected_return_batch",
+						)
+					rates_by_identifier = valuation_details["serial_nos" if row.serial_no else "batches"]
+					if expected:
+						if expected not in rates_by_identifier:
+							frappe.throw(_("No issued valuation was found for the original identifier {0}.").format(expected))
+						valuation_rate = rates_by_identifier.get(expected)
+					else:
+						# Historical returns predate the explicit replacement pair.
+						rates = list(valuation_details["serial_nos"].values()) or list(
+							valuation_details["batches"].values()
+						)
+						valuation_rate = sum(rates) / len(rates) if rates else 0
 
 				if frappe.flags.through_repost_item_valuation and not valuation_rate:
 					# if different serial nos / batches are returned

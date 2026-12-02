@@ -30,6 +30,9 @@ def execute(filters=None):
 	if filters.get("purpose"):
 		conditions.append("request.material_request_type = %(purpose)s")
 		values["purpose"] = filters.purpose
+	if filters.get("item_code"):
+		conditions.append("item.item_code = %(item_code)s")
+		values["item_code"] = filters.item_code
 	match_conditions = get_match_cond("Borrowing").replace("`tabBorrowing`", "loan")
 	# Shares must not widen the requester's report scope beyond the document's query guards.
 	for method in (
@@ -74,6 +77,24 @@ def execute(filters=None):
 		{"label": "Outstanding", "fieldname": "outstanding_qty", "fieldtype": "Float", "width": 95},
 		{"label": "Status", "fieldname": "status", "fieldtype": "Data", "width": 130},
 		{
+			"label": "Issue Document",
+			"fieldname": "issue_document",
+			"fieldtype": "Dynamic Link",
+			"options": "issue_doctype",
+			"width": 165,
+		},
+		{"label": "Pick List", "fieldname": "pick_list", "fieldtype": "Link", "options": "Pick List", "width": 155},
+		{"label": "Shelf-Life Exception Approved By", "fieldname": "shelf_life_approved_by", "fieldtype": "Data", "width": 145},
+		{"label": "Shelf-Life Exception Approved At", "fieldname": "shelf_life_approved_at", "fieldtype": "Datetime", "width": 145},
+		{"label": "Shelf-Life Exception Reason", "fieldname": "shelf_life_override_reason", "fieldtype": "Data", "width": 180},
+		{
+			"label": "Borrowing Warehouse",
+			"fieldname": "customer_loan_warehouse",
+			"fieldtype": "Link",
+			"options": "Warehouse",
+			"width": 155,
+		},
+		{
 			"label": "Shipment",
 			"fieldname": "shipment",
 			"fieldtype": "Link",
@@ -107,6 +128,12 @@ def execute(filters=None):
 			SUM(item.outstanding_qty) AS outstanding_qty,
 			SUM(item.issued_qty * {UNIT_VALUE}) AS loan_value,
 			SUM(item.outstanding_qty * {UNIT_VALUE}) AS outstanding_value, loan.status,
+			CASE WHEN loan.loan_type = 'Asset' THEN 'Asset Movement'
+				WHEN issue.name IS NOT NULL THEN 'Stock Entry' ELSE 'Delivery Note' END AS issue_doctype,
+			CASE WHEN loan.loan_type = 'Asset' THEN loan.asset_movement
+				ELSE COALESCE(issue.name, loan.delivery_note) END AS issue_document,
+			loan.customer_loan_warehouse, pick.name AS pick_list, pick.shelf_life_approved_by,
+			pick.shelf_life_approved_at, pick.shelf_life_override_reason,
 			COALESCE(
 				(SELECT shipment.name FROM `tabShipment` shipment
 				 WHERE shipment.borrowing = loan.name AND shipment.docstatus < 2
@@ -117,6 +144,10 @@ def execute(filters=None):
 		JOIN `tabCompany` company ON company.name = loan.company
 		LEFT JOIN `tabBorrowing Item` item ON item.parent = loan.name
 		LEFT JOIN `tabDelivery Note` delivery_note ON delivery_note.name = loan.delivery_note
+		LEFT JOIN `tabStock Entry` issue ON issue.name = loan.stock_entry AND issue.docstatus < 2
+			AND issue.borrowing = loan.name AND issue.company = loan.company AND loan.loan_type = 'Stock'
+		LEFT JOIN `tabPick List` pick ON pick.name = COALESCE(NULLIF(issue.pick_list, ''), loan.pick_list)
+			AND pick.borrowing = loan.name AND pick.company = loan.company AND pick.docstatus = 1
 		{REQUEST_JOIN}
 		WHERE {" AND ".join(conditions)} {match_conditions}
 		GROUP BY loan.name

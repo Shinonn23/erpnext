@@ -206,11 +206,24 @@ class TestReturnDeliveryNote(Patched):
 		room, tracked = self.validate(self.note())
 		room.assert_called_once()
 		self.assertEqual(room.call_args.kwargs["exclude_return"], ("Delivery Note", "DN-R1"))
-		self.assertEqual(tracked.call_args.kwargs, {"allow_other_lots": False})
+		self.assertEqual(tracked.call_args.kwargs, {})
 
 	def test_more_than_is_still_with_the_borrower_is_refused(self):
 		with self.assertRaisesRegex(frappe.ValidationError, "still with the borrower"):
 			self.validate(self.note(), available=1)
+
+	def test_wrong_custody_can_be_recorded_for_investigation_without_reserving_stock(self):
+		note = self.note(
+			borrowing_return_resolution="Pending Investigation",
+			borrowing_reported_return_serial="OTHER-BORROWER-SN",
+			return_reason="Verify who holds this unit",
+		)
+		room, tracked = self.validate(note)
+		room.assert_not_called()
+		tracked.assert_not_called()
+		note.docstatus = 1
+		with self.assertRaisesRegex(frappe.ValidationError, "cannot be submitted"):
+			self.validate(note)
 
 	def test_the_return_must_be_made_from_a_submitted_issue_note_of_the_borrowing(self):
 		for issue in (

@@ -138,6 +138,9 @@
   "borrowing",
   "borrowing_source_doctype",
   "borrowing_source_name",
+  "borrowing_prepared_by",
+  "borrowing_received_by",
+  "borrowing_received_at",
   "printing_settings",
   "select_print_heading",
   "print_settings_col_break",
@@ -145,6 +148,32 @@
   "tab_connections"
  ],
  "fields": [
+  {
+   "depends_on": "borrowing_prepared_by",
+   "fieldname": "borrowing_prepared_by",
+   "fieldtype": "Link",
+   "label": "Borrowing Prepared By",
+   "no_copy": 1,
+   "options": "User",
+   "read_only": 1
+  },
+  {
+   "depends_on": "borrowing_received_by",
+   "fieldname": "borrowing_received_by",
+   "fieldtype": "Link",
+   "label": "Borrowing Received By",
+   "no_copy": 1,
+   "options": "User",
+   "read_only": 1
+  },
+  {
+   "depends_on": "borrowing_received_at",
+   "fieldname": "borrowing_received_at",
+   "fieldtype": "Datetime",
+   "label": "Borrowing Received At",
+   "no_copy": 1,
+   "read_only": 1
+  },
   {
    "fieldname": "stock_count",
    "fieldtype": "Link",

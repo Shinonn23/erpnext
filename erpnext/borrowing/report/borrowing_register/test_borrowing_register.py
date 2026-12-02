@@ -16,12 +16,14 @@ class TestBorrowingRegister(TestCase):
 		self.db.row_factory = sqlite3.Row
 		self.addCleanup(self.db.close)
 		for name, fields in {
-			"Borrowing": "name,material_request,loan_type,borrower_type,borrower,requested_by,requested_by_name,requested_by_user,expected_return_date,company,status,delivery_note,docstatus",
-			"Borrowing Item": "name,parent,qty,issued_qty,returned_qty,adjusted_qty,sold_qty,outstanding_qty,asset,valuation_rate,material_request_item",
+			"Borrowing": "name,material_request,loan_type,borrower_type,borrower,requested_by,requested_by_name,requested_by_user,expected_return_date,company,status,delivery_note,docstatus,asset_movement,customer_loan_warehouse,stock_entry,pick_list",
+			"Borrowing Item": "name,parent,qty,issued_qty,returned_qty,adjusted_qty,sold_qty,outstanding_qty,asset,valuation_rate,material_request_item,item_code",
 			"Material Request": "name,material_request_type,owner",
 			"Material Request Item": "name,rate,conversion_factor",
 			"Company": "name,default_currency",
 			"Delivery Note": "name,borrowing_shipment",
+			"Stock Entry": "name,company,borrowing,docstatus,pick_list",
+			"Pick List": "name,company,borrowing,docstatus,shelf_life_approved_by,shelf_life_approved_at,shelf_life_override_reason",
 			"Shipment": "name,borrowing,docstatus,modified",
 			"Employee": "name,user_id,company,status,employee_name",
 		}.items():
@@ -88,6 +90,7 @@ class TestBorrowingRegister(TestCase):
 			"Borrowing Item",
 			name=name,
 			parent=name,
+			item_code="ITEM-1",
 			qty=qty,
 			issued_qty=issued,
 			returned_qty=returned,
@@ -113,6 +116,23 @@ class TestBorrowingRegister(TestCase):
 			(rows[0].issued_qty, rows[0].returned_qty, rows[0].adjusted_qty, rows[0].sold_qty), (5, 1, 1, 1)
 		)
 		self.assertEqual((rows[0].loan_value, rows[0].outstanding_value), (500, 200))
+
+	def test_stock_entry_and_approval_are_linked_only_within_the_same_loan(self):
+		self.loan()
+		self.db.execute("UPDATE `tabBorrowing` SET delivery_note = 'DN-1', stock_entry = 'SE-1'")
+		self.insert("Stock Entry", name="SE-1", company="CD", borrowing="LOAN-1", docstatus=1, pick_list="PICK-1")
+		self.insert(
+			"Pick List", name="PICK-1", company="CD", borrowing="LOAN-1", docstatus=1,
+			shelf_life_approved_by="warehouse.manager", shelf_life_approved_at="2026-12-02",
+			shelf_life_override_reason="Due before expiry",
+		)
+		_, (row,) = report.execute()
+		self.assertEqual((row.issue_doctype, row.issue_document, row.pick_list), ("Stock Entry", "SE-1", "PICK-1"))
+		self.assertEqual(row.shelf_life_approved_by, "warehouse.manager")
+		self.db.execute("UPDATE `tabStock Entry` SET borrowing = 'ANOTHER-LOAN'")
+		_, (row,) = report.execute()
+		self.assertEqual((row.issue_doctype, row.issue_document, row.pick_list), ("Delivery Note", "DN-1", None))
+		self.assertIsNone(row.shelf_life_override_reason)
 
 	def test_asset_zero_recorded_value_stays_zero(self):
 		self.loan(qty=1, issued=1, returned=0, adjusted=0, asset="FULLY-DEPRECIATED", value=0)
@@ -142,6 +162,8 @@ class TestBorrowingRegister(TestCase):
 		self.assertEqual(report.execute({"purpose": "Customer Borrow"})[1], [])
 		self.assertEqual(report.execute({"borrower": "HOSPITAL' OR 1=1 --"})[1], [])
 		self.assertEqual(len(report.execute({"requested_by": "EMP-1", "purpose": "Customer Demo"})[1]), 1)
+		self.assertEqual(len(report.execute({"item_code": "ITEM-1"})[1]), 1)
+		self.assertEqual(report.execute({"item_code": "OTHER ITEM"})[1], [])
 
 	def test_document_permission_condition_applies_before_summary(self):
 		self.loan()
@@ -153,7 +175,13 @@ class TestBorrowingRegister(TestCase):
 	def test_query_guard_cannot_be_widened_by_a_shared_loan(self):
 		self.loan()
 		with (
-			patch.object(report.frappe, "get_hooks", return_value={"Borrowing": ["loan.guard"]}),
+			patch.object(
+				report.frappe,
+				"get_hooks",
+				side_effect=lambda name, default=None: (
+					{"Borrowing": ["loan.guard"]} if name == "permission_query_conditions" else default or []
+				),
+			),
 			patch.object(report.frappe, "get_attr", return_value=lambda user: "`tabBorrowing`.company = 'OTHER'"),
 			patch.object(report.frappe, "session", frappe._dict(user="requester@example.com")),
 		):
