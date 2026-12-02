@@ -493,17 +493,15 @@ def make_loan_inspections(doctype: str, name: str, row_name: str | None = None):
 		frappe.throw(
 			_("This row already has an inspection or is not assigned to your Quality Inspection team.")
 		)
-	return (
-		frappe.new_doc("Quality Inspection")
-		.update(
-			{
-				**_context(doc, row, reference_inspection_direction(doc)),
-				"sample_size": 1,
-				"inspected_by": frappe.session.user,
-			}
-		)
-		.as_dict()
+	inspection = frappe.new_doc("Quality Inspection").update(
+		{
+			**_context(doc, row, reference_inspection_direction(doc)),
+			"sample_size": 1,
+			"inspected_by": frappe.session.user,
+		}
 	)
+	inspection.get_item_specification_details()
+	return inspection.as_dict()
 
 
 def _loan_note_source(name):
