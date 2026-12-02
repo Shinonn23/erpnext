@@ -14,7 +14,7 @@ frappe.query_reports["Borrowing Register"] = {
 			fieldname: "borrower",
 			label: __("Borrower"),
 			fieldtype: "Dynamic Link",
-			options: "borrower_type",
+			get_options: () => frappe.query_report.get_filter_value("borrower_type"),
 		},
 		{
 			fieldname: "status",
