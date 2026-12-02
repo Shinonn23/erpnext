@@ -82,29 +82,34 @@ class TestBorrowingStockIssue(TestCase):
 			name="ISSUE", doctype="Stock Entry", purpose="Material Transfer", docstatus=1,
 			borrowing="BOR", borrowing_source_doctype="Borrowing", is_borrowing_transaction=1,
 			items=[frappe._dict(name="ISSUE-ROW", borrowing_item="BI", s_warehouse="MAIN",
-				item_code="KIT", transfer_qty=6)],
+				item_code="KIT", transfer_qty=6, material_request_item="MRI", stock_uom="Unit")],
 		)
 		return_note = ItemsDoc(
 			doctype="Delivery Note", name="RETURN", docstatus=0, is_return=1,
 			borrowing_return_issue="ISSUE",
 			items=[frappe._dict(
 				borrowing_item="BI", borrowing_issue_detail="ISSUE-ROW", item_code="KIT",
-				qty=-3, stock_qty=-3, warehouse="MAIN", target_warehouse="EMP-LOAN",
+				qty=-1, stock_qty=-3, uom="Box", conversion_factor=3,
+				warehouse="MAIN", target_warehouse="EMP-LOAN",
 			)],
 		)
 		query = Mock(return_value=[("ISSUE-ROW", 3)])
 		with (
 			patch.object(frappe, "get_doc", return_value=issue),
-			patch.object(frappe, "db", frappe._dict(sql=query)),
+			patch.object(frappe, "db", frappe._dict(sql=query, get_value=Mock(return_value="Box"))),
 			patch.object(frappe, "throw", side_effect=lambda message, *args, **kw: raise_validation(message)),
 			patch.object(core, "lock_borrowing"),
 			patch.object(core, "loan_item_available_to_receive", return_value=6),
-			patch.object(core, "conversion_factors", return_value={"BI": 1}),
+			patch.object(core, "conversion_factors", return_value={"BI": 3}),
 			patch.object(core, "borrowing_return_row_requires_inspection", return_value=False),
 			patch.object(core, "require_quarantine_warehouse"),
 			patch.object(core, "validate_tracked_rows"),
 		):
 			core.validate_borrowing_return_delivery_note(return_note, self.loan, "Borrowing", self.loan.name)
+			return_note.items[0].uom = "Unit"
+			with self.assertRaisesRegex(frappe.ValidationError, "unit and conversion factor"):
+				core.validate_borrowing_return_delivery_note(return_note, self.loan, "Borrowing", self.loan.name)
+			return_note.items[0].uom = "Box"
 			query.return_value = [("ISSUE-ROW", 4)]
 			with self.assertRaisesRegex(frappe.ValidationError, "original Stock Entry row"):
 				core.validate_borrowing_return_delivery_note(return_note, self.loan, "Borrowing", self.loan.name)

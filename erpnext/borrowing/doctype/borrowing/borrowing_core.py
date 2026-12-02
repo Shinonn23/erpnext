@@ -1199,7 +1199,6 @@ def make_borrowing_return_delivery_note(source_name, target_doc=None, args=None,
 		delivery_note = make_return_doc("Delivery Note", source_name)
 	templates = {row.dn_detail: row.as_dict() for row in delivery_note.items if row.get("dn_detail")}
 	delivery_note.set("items", [])
-	loan_rows = {row.name: row for row in loan.items}
 	factors = conversion_factors(loan) if is_transfer else {}
 
 	def append(original, qty, batch_no=None, serials=None):
@@ -1207,7 +1206,7 @@ def make_borrowing_return_delivery_note(source_name, target_doc=None, args=None,
 		if is_transfer:
 			values = frappe._dict(
 				item_code=original.item_code,
-				uom=loan_rows[original.borrowing_item].uom,
+				uom=_stock_issue_request_uom(original),
 				stock_uom=original.stock_uom,
 				conversion_factor=factors.get(original.borrowing_item, 1),
 				incoming_rate=original.basic_rate,
@@ -1299,6 +1298,14 @@ def make_borrowing_return_delivery_note(source_name, target_doc=None, args=None,
 	set_loan_transaction_source(delivery_note, loan, loan)
 	delivery_note.run_method("calculate_taxes_and_totals")
 	return delivery_note
+
+
+def _stock_issue_request_uom(row):
+	return (
+		frappe.db.get_value("Material Request Item", row.material_request_item, "uom")
+		if row.material_request_item
+		else None
+	) or row.stock_uom
 
 
 def _issue_row_for(originals, batch_no, serials):
@@ -2551,7 +2558,7 @@ def validate_borrowing_return_delivery_note(doc, loan, source_doctype, source_na
 		issue_rows = {
 			row.name: frappe._dict(
 				borrowing_item=row.borrowing_item, warehouse=row.s_warehouse,
-				item_code=row.item_code, stock_qty=row.transfer_qty,
+				item_code=row.item_code, stock_qty=row.transfer_qty, uom=_stock_issue_request_uom(row),
 			) for row in issue.items
 		}
 	else:
@@ -2627,7 +2634,7 @@ def validate_borrowing_return_delivery_note(doc, loan, source_doctype, source_na
 		if stock_source:
 			factor = factors.get(loan_item.name, 1)
 			if (
-				row.get("uom") != loan_item.get("uom")
+				row.get("uom") != issue_row.uom
 				or (flt(row.get("conversion_factor")) or 1) != factor
 				or round(flt(row.stock_qty), 9) != round(flt(row.qty) * factor, 9)
 			):

@@ -167,7 +167,7 @@
    "options": "\nStock\nTransit\nBorrowed\nFrozen\nLost\nFound\nQuarantine\nWrite-Off"
   },
   {
-   "depends_on": "eval:doc.warehouse_type == 'Borrowed' && !doc.is_group",
+   "depends_on": "eval:!!doc.borrowing_responsible_employee || (doc.warehouse_type == 'Borrowed' && !doc.is_group)",
    "description": "Stock loans for this employee use this warehouse.",
    "fieldname": "borrowing_responsible_employee",
    "fieldtype": "Link",
