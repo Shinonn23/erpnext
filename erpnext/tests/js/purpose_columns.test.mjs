@@ -14,14 +14,14 @@ function stock_entry_columns(purpose) {
   const events = vm.runInNewContext(`({${body}})`, {});
   const shown = {};
   const grid = {
-    update_docfield_property(field, property, value) {
-      if (property === "in_list_view") shown[field] = value;
+    set_column_disp_in_list_view(fields, show) {
+      for (const field of [].concat(fields)) shown[field] = Number(show);
     },
-    reset_grid() {},
   };
   events.toggle_warehouse_fields({
     doc: { purpose },
     fields_dict: { items: { grid } },
+    toggle_display() {},
   });
   return shown;
 }
@@ -48,6 +48,26 @@ test("a Stock Entry location column follows its warehouse column", () => {
       `${purpose}: to_storage_location`
     );
   }
+});
+
+test("a Stock Entry row opened after a type change follows the current warehouse columns", () => {
+  const source = read("../../stock/doctype/stock_entry/stock_entry.js");
+  const start = source.indexOf("\titems_on_form_rendered() {");
+  const end = source.indexOf("\n\ttoggle_related_fields(", start);
+  const handler = vm.runInNewContext(`({${source.slice(start, end)}})`, {
+    erpnext: { setup_serial_or_batch_no() {} },
+  });
+  const fields = ["s_warehouse", "storage_location", "t_warehouse", "to_storage_location"];
+  const visibility = { t_warehouse: false, to_storage_location: false };
+  handler.frm = {
+    cur_grid: {
+      grid: { fields_map: Object.fromEntries(fields.map((field) => [field, { hidden: 0 }])) },
+      toggle_display(field, show) { visibility[field] = show; },
+    },
+  };
+  handler.items_on_form_rendered();
+  assert.equal(visibility.t_warehouse, true);
+  assert.equal(visibility.to_storage_location, true);
 });
 
 function movement_helpers() {

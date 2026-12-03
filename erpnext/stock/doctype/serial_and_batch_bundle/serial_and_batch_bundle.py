@@ -2963,6 +2963,7 @@ def get_non_expired_batches(batches):
 
 def get_serial_nos_based_on_posting_date(kwargs, ignore_serial_nos):
 	serial_nos = set()
+	batch_no = kwargs.get("batch_no")
 	data = get_stock_ledgers_for_serial_nos(kwargs)
 
 	bundle_wise_serial_nos = get_bundle_wise_serial_nos(data, kwargs)
@@ -2974,7 +2975,7 @@ def get_serial_nos_based_on_posting_date(kwargs, ignore_serial_nos):
 				else:
 					serial_nos.difference_update(sns)
 
-		elif d.serial_no:
+		elif d.serial_no and (not batch_no or d.batch_no == batch_no):
 			sns = parse_serial_nos(d.serial_no)
 			if d.actual_qty > 0:
 				serial_nos.update(sns)
@@ -3008,6 +3009,9 @@ def get_bundle_wise_serial_nos(data, kwargs):
 
 	if kwargs.get("check_serial_nos") and kwargs.get("serial_nos"):
 		query = query.where(sabe.serial_no.isin(kwargs.get("serial_nos")))
+
+	if batch_no := kwargs.get("batch_no"):
+		query = query.where(sabe.batch_no == batch_no)
 
 	for d in query.run(as_dict=True):
 		if d.parent:
@@ -3854,6 +3858,7 @@ def get_stock_ledgers_for_serial_nos(kwargs):
 			stock_ledger_entry.posting_datetime,
 			stock_ledger_entry.actual_qty,
 			stock_ledger_entry.serial_no,
+			stock_ledger_entry.batch_no,
 			stock_ledger_entry.serial_and_batch_bundle,
 		)
 		.where(stock_ledger_entry.is_cancelled == 0)

@@ -193,6 +193,7 @@ erpnext.stock.DeliveryNoteController = class DeliveryNoteController extends (
 			}
 		}
 		if (doc.is_borrowing_transaction) {
+			this.show_stock_ledger();
 			erpnext.stock.delivery_note.set_print_hide(doc, dt, dn);
 			return;
 		}

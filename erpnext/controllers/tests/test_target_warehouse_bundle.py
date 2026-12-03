@@ -72,6 +72,19 @@ class TestTargetWarehouseBundle(unittest.TestCase):
 		self.assertEqual(sle.serial_and_batch_bundle, "SABB-OUT")
 		get_value.assert_not_called()
 
+	def test_internal_return_inbound_bundle_uses_the_ledger_location(self):
+		note = _note(docstatus=1, is_return=1)
+		note.is_internal_transfer = lambda: True
+		location = "CD STOCK - CD / A001-02-16"
+		row = frappe._dict(ROW, qty=-1, item_row=frappe._dict(storage_location=location))
+		with patch.object(selling_controller, "get_ledger_qty", side_effect=lambda qty: qty):
+			sle = SellingController.get_sle_for_source_warehouse(note, row)
+		self.assertEqual((sle.storage_location, sle.serial_and_batch_bundle), (location, "SABB-IN"))
+		note.make_package_for_transfer.assert_called_once_with(
+			"SABB-OUT", "CD STOCK - CD", type_of_transaction="Inward",
+			storage_location=location, set_storage_location=True,
+		)
+
 
 if __name__ == "__main__":
 	unittest.main()

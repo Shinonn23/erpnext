@@ -1904,8 +1904,14 @@ erpnext.stock.StockEntry = class StockEntry extends erpnext.stock.StockControlle
 		transaction_controller.autofill_warehouse(child_table, warehouse_field, warehouse);
 	}
 
-	items_on_form_rendered(doc, grid_row) {
+	items_on_form_rendered() {
 		erpnext.setup_serial_or_batch_no();
+		const row = this.frm.cur_grid;
+		if (!row) return;
+		// The existing row may have been created before the Stock Entry Type was selected.
+		for (const fieldname of ["s_warehouse", "storage_location", "t_warehouse", "to_storage_location"]) {
+			row.toggle_display(fieldname, !row.grid.fields_map[fieldname].hidden);
+		}
 	}
 
 	toggle_related_fields(doc) {
