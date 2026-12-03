@@ -11,10 +11,19 @@ from frappe.permissions import get_allowed_docs_for_doctype
 from frappe.query_builder import Criterion
 from frappe.query_builder.functions import Date, Substring, Sum
 from frappe.utils import cint, cstr, flt, getdate, nowdate
+from pypika import Case
 
 from erpnext.accounts.doctype.accounting_dimension.accounting_dimension import (
+	company_uses_profit_and_loss_dimensions,
 	get_accounting_dimensions,
 	get_dimension_with_children,
+)
+from erpnext.accounts.report.dimension_filters import (
+	NATIVE_DIMENSIONS,
+	POSTING_DIMENSION_ALIASES,
+	apply_dimension_filters,
+	get_dimension_filters,
+	without_accounting_dimensions,
 )
 from erpnext.accounts.report.financial_statements import get_cost_centers_with_children
 from erpnext.accounts.utils import (
@@ -132,6 +141,9 @@ class ReceivablePayableReport:
 		self.currency_precision = get_currency_precision() or 2
 		self.dr_or_cr = "debit" if self.filters.account_type == "Receivable" else "credit"
 		self.account_type = self.filters.account_type
+		self.show_posting_dimensions = not company_uses_profit_and_loss_dimensions(self.filters.company)
+		if not self.show_posting_dimensions:
+			self.filters = without_accounting_dimensions(self.filters, preserve=("territory", "sales_person"))
 		self.party_type = get_party_types_from_account_type(self.account_type)
 		self.party_details = {}
 		self.party_names = {}
@@ -215,14 +227,13 @@ class ReceivablePayableReport:
 		delattr(self, "ple_entries")
 
 	def build_voucher_dict(self, ple):
-		return frappe._dict(
+		voucher = frappe._dict(
 			voucher_type=ple.voucher_type,
 			voucher_no=ple.voucher_no,
 			party=ple.party,
 			party_account=ple.account,
 			posting_date=ple.posting_date,
 			account_currency=ple.account_currency,
-			cost_center=ple.cost_center,
 			remarks=ple.remarks,
 			invoiced=0.0,
 			paid=0.0,
@@ -233,6 +244,9 @@ class ReceivablePayableReport:
 			credit_note_in_account_currency=0.0,
 			outstanding_in_account_currency=0.0,
 		)
+		if self.show_posting_dimensions:
+			voucher.cost_center = ple.cost_center
+		return voucher
 
 	def init_voucher_balance(self, ple):
 		if self.filters.get("ignore_accounts"):
@@ -243,12 +257,16 @@ class ReceivablePayableReport:
 		if key not in self.voucher_balance:
 			self.voucher_balance[key] = self.build_voucher_dict(ple)
 
-		if (ple.voucher_type == ple.against_voucher_type and ple.voucher_no == ple.against_voucher_no) or (
-			ple.voucher_type in ("Payment Entry", "Journal Entry")
-			and ple.against_voucher_type in self.advance_payment_doctypes
-		):
-			self.voucher_balance[key].cost_center = ple.cost_center
-			self.voucher_balance[key].project = ple.project
+		if self.show_posting_dimensions:
+			if (
+				ple.voucher_type == ple.against_voucher_type and ple.voucher_no == ple.against_voucher_no
+			) or (
+				ple.voucher_type in ("Payment Entry", "Journal Entry")
+				and ple.against_voucher_type in self.advance_payment_doctypes
+			):
+				balance = self.voucher_balance[key]
+				balance.cost_center = ple.cost_center
+				balance.project = ple.project
 
 		self.get_invoices(ple)
 
@@ -754,7 +772,7 @@ class ReceivablePayableReport:
 		pe_ref = frappe.qb.DocType("Payment Entry Reference")
 		ifelse = query_builder.CustomFunction("IF", ["condition", "then", "else"])
 
-		return (
+		query = (
 			frappe.qb.from_(pe)
 			.inner_join(pe_ref)
 			.on(pe_ref.parent == pe.name)
@@ -776,7 +794,26 @@ class ReceivablePayableReport:
 				& (pe.posting_date > self.filters.report_date)
 				& (pe.party_type.isin(self.party_type))
 			)
-		).run(as_dict=True)
+		)
+
+		# Payment postings use the reference stamp and fall back to the header for unallocated dimensions.
+		dimensions = get_dimension_filters(self.filters, aliases=POSTING_DIMENSION_ALIASES)
+		if cost_centers := dimensions.get("cost_center"):
+			invoice = frappe.qb.DocType("Sales Invoice")
+			query = query.left_join(invoice).on(
+				(pe_ref.reference_doctype == "Sales Invoice") & (pe_ref.reference_name == invoice.name)
+			)
+			cost_center = Case().when(pe.cost_center.isnotnull() & (pe.cost_center != ""), pe.cost_center)
+			query = query.where(cost_center.else_(invoice.cost_center).isin(cost_centers))
+		if departments := dimensions.get("department"):
+			query = query.where(pe.department.isin(departments))
+
+		reference_has_stamp = pe_ref.territory.isnotnull() & (pe_ref.territory != "")
+		for fieldname in POSTING_DIMENSION_ALIASES:
+			if values := dimensions.get(fieldname):
+				stamp = Case().when(reference_has_stamp, pe_ref[fieldname]).else_(pe[fieldname])
+				query = query.where(stamp.isin(values))
+		return query.run(as_dict=True)
 
 	def get_future_payments_from_journal_entry(self):
 		je = frappe.qb.DocType("Journal Entry")
@@ -826,6 +863,7 @@ class ReceivablePayableReport:
 				).as_("future_amount")
 			)
 
+		query = apply_dimension_filters(query, jea, self.filters, aliases=POSTING_DIMENSION_ALIASES)
 		query = query.having(qb.Field("future_amount") > 0)
 		return query.run(as_dict=True)
 
@@ -1057,15 +1095,13 @@ class ReceivablePayableReport:
 			elif self.account_type == "Payable":
 				self.add_supplier_filters()
 
-		if self.filters.cost_center:
-			self.get_cost_center_conditions()
-
 		if self.filters.project:
 			self.qb_selection_filter.append(self.ple.project.isin(self.filters.project))
 
 		self.add_user_permission_filters()
 
-		self.add_accounting_dimensions_filters()
+		if self.show_posting_dimensions:
+			self.add_accounting_dimensions_filters()
 
 	def add_user_permission_filters(self):
 		# Party is a dynamic link, so match conditions cannot auto-apply Customer/Supplier user permissions
@@ -1087,10 +1123,6 @@ class ReceivablePayableReport:
 			self.qb_selection_filter.append(
 				(self.ple.party_type != party_type) | self.ple.party.isin(allowed_parties or [""])
 			)
-
-	def get_cost_center_conditions(self):
-		cost_center_list = get_cost_centers_with_children(self.filters.cost_center)
-		self.qb_selection_filter.append(self.ple.cost_center.isin(cost_center_list))
 
 	def add_common_filters(self):
 		if self.filters.company:
@@ -1216,10 +1248,18 @@ class ReceivablePayableReport:
 		return ptt
 
 	def add_accounting_dimensions_filters(self):
+		self.qb_selection_filter.extend(
+			self.ple[fieldname].isin(values)
+			for fieldname, values in get_dimension_filters(
+				self.filters, aliases=POSTING_DIMENSION_ALIASES
+			).items()
+		)
 		accounting_dimensions = get_accounting_dimensions(as_list=False)
 
 		if accounting_dimensions:
 			for dimension in accounting_dimensions:
+				if dimension.fieldname in NATIVE_DIMENSIONS:
+					continue
 				if self.filters.get(dimension.fieldname):
 					if frappe.get_cached_value("DocType", dimension.document_type, "is_tree"):
 						self.filters[dimension.fieldname] = get_dimension_with_children(
@@ -1308,8 +1348,9 @@ class ReceivablePayableReport:
 				options="Contact",
 			)
 
-		self.add_column(label=_("Cost Center"), fieldname="cost_center", fieldtype="Data")
-		self.add_column(label=_("Project"), fieldname="project", fieldtype="Link", options="Project")
+		if self.show_posting_dimensions:
+			self.add_column(label=_("Cost Center"), fieldname="cost_center", fieldtype="Data")
+			self.add_column(label=_("Project"), fieldname="project", fieldtype="Link", options="Project")
 		self.add_column(
 			label=_("Voucher Type"), fieldname="voucher_type", fieldtype="Link", options="DocType"
 		)

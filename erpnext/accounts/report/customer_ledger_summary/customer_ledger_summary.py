@@ -11,8 +11,15 @@ from frappe.utils.nestedset import get_descendants_of
 from pypika.terms import Bracket, LiteralValue
 
 from erpnext.accounts.doctype.accounting_dimension.accounting_dimension import (
+	company_uses_profit_and_loss_dimensions,
 	get_accounting_dimensions,
 	get_dimension_with_children,
+)
+from erpnext.accounts.report.dimension_filters import (
+	NATIVE_DIMENSIONS,
+	POSTING_DIMENSION_ALIASES,
+	apply_dimension_filters,
+	without_accounting_dimensions,
 )
 
 TREE_DOCTYPES = frozenset(
@@ -27,6 +34,10 @@ class PartyLedgerSummaryReport:
 		self.filters.to_date = getdate(self.filters.to_date or nowdate())
 
 	def run(self, args):
+		if company_uses_profit_and_loss_dimensions(self.filters.company):
+			customer_filters = ("territory", "sales_person") if args.get("party_type") == "Customer" else ()
+			self.filters = without_accounting_dimensions(self.filters, preserve=customer_filters)
+
 		self.filters.party_type = args.get("party_type")
 
 		self.validate_filters()
@@ -384,8 +395,7 @@ class PartyLedgerSummaryReport:
 		if self.filters.finance_book:
 			query = query.where(IfNull(gle.finance_book, "") == self.filters.finance_book)
 
-		if self.filters.cost_center:
-			query = query.where((gle.cost_center).isin(self.filters.cost_center))
+		query = apply_dimension_filters(query, gle, self.filters, aliases=POSTING_DIMENSION_ALIASES)
 
 		if self.filters.project:
 			query = query.where((gle.project).isin(self.filters.project))
@@ -394,6 +404,8 @@ class PartyLedgerSummaryReport:
 
 		if accounting_dimensions:
 			for dimension in accounting_dimensions:
+				if dimension.fieldname in NATIVE_DIMENSIONS:
+					continue
 				if self.filters.get(dimension.fieldname):
 					if frappe.get_cached_value("DocType", dimension.document_type, "is_tree"):
 						self.filters[dimension.fieldname] = get_dimension_with_children(

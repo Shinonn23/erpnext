@@ -8,6 +8,7 @@ from frappe.utils import flt
 from pypika.terms import Bracket, LiteralValue
 
 import erpnext
+from erpnext.accounts.report.dimension_filters import apply_dimension_filters
 from erpnext.accounts.report.item_wise_sales_register.item_wise_sales_register import (
 	add_sub_total_row,
 	add_total_row,
@@ -364,6 +365,7 @@ def get_items(filters, additional_table_columns):
 				query = query.select(pi[column.get("fieldname")])
 
 	query = apply_conditions(query, pi, pii, filters)
+	query = apply_dimension_filters(query, pii, filters, fields=("cost_center", "department", "territory"))
 
 	from frappe.desk.reportview import build_match_conditions
 

@@ -10,14 +10,17 @@ from frappe.utils import flt, getdate
 from pypika.terms import Bracket, LiteralValue, Order
 
 from erpnext.accounts.party import get_party_account
+from erpnext.accounts.report.dimension_filters import get_dimension_filters, get_full_balance_filters
 from erpnext.accounts.report.utils import (
 	apply_common_conditions,
 	get_advance_taxes_and_charges,
+	get_dimension_register_rows,
 	get_journal_entries,
 	get_opening_row,
 	get_party_details,
 	get_payment_entries,
 	get_query_columns,
+	get_register_source_filters,
 	get_taxes_query,
 	get_values_for_columns,
 )
@@ -32,15 +35,23 @@ def _execute(filters, additional_table_columns=None):
 		filters = frappe._dict({})
 
 	include_payments = filters.get("include_payments")
-	if filters.get("include_payments") and not filters.get("customer"):
-		frappe.throw(_("Please select a customer for fetching payments."))
-	invoice_list = get_invoices(filters, get_query_columns(additional_table_columns))
-	if filters.get("include_payments"):
-		invoice_list += get_payments(filters)
+	if include_payments:
+		if not filters.get("customer"):
+			frappe.throw(_("Please select a customer for fetching payments."))
+		filters = get_full_balance_filters(filters)
+	dimensions = get_dimension_filters(filters) if include_payments else {}
+	source_filters = get_register_source_filters(filters, dimensions) if dimensions else filters
+	invoice_list = get_invoices(source_filters, get_query_columns(additional_table_columns))
+	if include_payments:
+		invoice_list += get_payments(source_filters)
 
 	columns, income_accounts, unrealized_profit_loss_accounts, tax_accounts = get_columns(
-		invoice_list, additional_table_columns, include_payments
+		invoice_list, additional_table_columns, include_payments, ledger_only=bool(dimensions)
 	)
+
+	if dimensions:
+		rows = get_dimension_register_rows(filters, "Customer", invoice_list, dimensions)
+		return columns, rows, None, None, None, True
 
 	if not invoice_list:
 		msgprint(_("No record found"))
@@ -190,7 +201,7 @@ def get_in_invoice_receivable_credit(inv):
 	return credit
 
 
-def get_columns(invoice_list, additional_table_columns, include_payments=False):
+def get_columns(invoice_list, additional_table_columns, include_payments=False, *, ledger_only=False):
 	"""return columns based on filters"""
 	columns = [
 		{
@@ -302,6 +313,9 @@ def get_columns(invoice_list, additional_table_columns, include_payments=False):
 			{"fieldname": "credit", "label": _("Credit"), "fieldtype": "Currency", "width": 120},
 			{"fieldname": "balance", "label": _("Balance"), "fieldtype": "Currency", "width": 120},
 		]
+
+	if ledger_only:
+		return columns, [], [], []
 
 	account_columns, accounts = get_account_columns(invoice_list, include_payments)
 

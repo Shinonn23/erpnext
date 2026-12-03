@@ -1,18 +1,20 @@
 # Copyright (c) 2025, Frappe Technologies Pvt. Ltd. and contributors
 # For license information, please see license.txt
 
-import copy
 from datetime import timedelta
 
 import frappe
-from frappe import qb
+from frappe import _, qb
 from frappe.model.document import Document
 from frappe.query_builder.functions import Count, Max, Min, Sum
-from frappe.utils import add_days, flt, get_datetime
+from frappe.utils import get_datetime
 from frappe.utils.scheduler import is_scheduler_inactive
 
 from erpnext.accounts.doctype.account_closing_balance.account_closing_balance import (
 	make_closing_entries,
+)
+from erpnext.accounts.doctype.period_closing_voucher.period_closing_voucher import (
+	get_gl_entry_dimension_fields,
 )
 
 
@@ -130,7 +132,7 @@ def initialize_parallel_threads(docname: str):
 			if not frappe.in_test:
 				frappe.db.commit()  # nosemgrep
 	else:
-		frappe.db.set_value("Process Period Closing Voucher", docname, "status", "Completed")
+		schedule_next_date(docname)
 
 
 @frappe.whitelist(methods=["POST"])
@@ -193,71 +195,6 @@ def resume_pcv_processing(docname: str):
 	else:
 		# If a parent doc is stuck in 'Running' state, will allow it to proceed.
 		schedule_next_date(docname)
-
-
-def update_default_dimensions(dimension_fields, gl_entry, dimension_values):
-	for i, dimension in enumerate(dimension_fields):
-		gl_entry[dimension] = dimension_values[i]
-
-
-def get_gle_for_pl_account(pcv, acc, balances, dimensions):
-	balance_in_account_currency = flt(balances.debit_in_account_currency) - flt(
-		balances.credit_in_account_currency
-	)
-	balance_in_company_currency = flt(balances.debit) - flt(balances.credit)
-	gl_entry = frappe._dict(
-		{
-			"company": pcv.company,
-			"posting_date": pcv.period_end_date,
-			"account": acc,
-			"account_currency": balances.account_currency,
-			"debit_in_account_currency": abs(balance_in_account_currency)
-			if balance_in_account_currency < 0
-			else 0,
-			"debit": abs(balance_in_company_currency) if balance_in_company_currency < 0 else 0,
-			"credit_in_account_currency": abs(balance_in_account_currency)
-			if balance_in_account_currency > 0
-			else 0,
-			"credit": abs(balance_in_company_currency) if balance_in_company_currency > 0 else 0,
-			"is_period_closing_voucher_entry": 1,
-			"voucher_type": "Period Closing Voucher",
-			"voucher_no": pcv.name,
-			"fiscal_year": pcv.fiscal_year,
-			"remarks": pcv.remarks,
-			"is_opening": "No",
-		}
-	)
-	# update dimensions
-	update_default_dimensions(get_dimensions(), gl_entry, dimensions)
-	return gl_entry
-
-
-def get_gle_for_closing_account(pcv, dimension_balance, dimensions):
-	balance_in_company_currency = flt(dimension_balance.balance_in_company_currency)
-	debit = balance_in_company_currency if balance_in_company_currency > 0 else 0
-	credit = abs(balance_in_company_currency) if balance_in_company_currency < 0 else 0
-
-	gl_entry = frappe._dict(
-		{
-			"company": pcv.company,
-			"posting_date": pcv.period_end_date,
-			"account": pcv.closing_account_head,
-			"account_currency": frappe.db.get_value("Account", pcv.closing_account_head, "account_currency"),
-			"debit_in_account_currency": debit,
-			"debit": debit,
-			"credit_in_account_currency": credit,
-			"credit": credit,
-			"is_period_closing_voucher_entry": 1,
-			"voucher_type": "Period Closing Voucher",
-			"voucher_no": pcv.name,
-			"fiscal_year": pcv.fiscal_year,
-			"remarks": pcv.remarks,
-			"is_opening": "No",
-		}
-	)
-	# update dimensions
-	update_default_dimensions(get_dimensions(), gl_entry, dimensions)
-	return gl_entry
 
 
 @frappe.whitelist(methods=["POST"])
@@ -345,210 +282,108 @@ def make_dict_json_compliant(dimension_wise_balance) -> dict:
 	return converted_dict
 
 
-def get_consolidated_gles(balances, report_type) -> list:
-	gl_entries = []
-	for x in balances:
-		if x.report_type == report_type:
-			closing_balances = [frappe._dict(gle) for gle in frappe.json.loads(x.closing_balance)]
-			gl_entries.extend(closing_balances)
-	return gl_entries
-
-
-def get_gl_entries(docname):
-	"""
-	Calculate total closing balance of all P&L accounts across PCV start and end date
-	"""
-	ppcv = frappe.get_doc("Process Period Closing Voucher", docname)
-
-	# calculate balance
-	gl_entries = get_consolidated_gles(ppcv.normal_balances, "Profit and Loss")
-	pl_dimension_wise_acc_balance = build_dimension_wise_balance_dict(gl_entries)
-
-	# save
-	json_dict = make_dict_json_compliant(pl_dimension_wise_acc_balance)
-	frappe.db.set_value(
-		"Process Period Closing Voucher", docname, "p_l_closing_balance", frappe.json.dumps(json_dict)
-	)
-
-	# build gl map
-	pcv = frappe.get_doc("Period Closing Voucher", ppcv.parent_pcv)
-	pl_accounts_reverse_gle = []
-	closing_account_gle = []
-
-	for dimensions, account_balances in pl_dimension_wise_acc_balance.items():
-		for acc, balances in account_balances.items():
-			balance_in_company_currency = flt(balances.debit) - flt(balances.credit)
-			if balance_in_company_currency:
-				pl_accounts_reverse_gle.append(get_gle_for_pl_account(pcv, acc, balances, dimensions))
-
-		closing_account_gle.append(get_gle_for_closing_account(pcv, account_balances["balances"], dimensions))
-
-	return pl_accounts_reverse_gle, closing_account_gle
-
-
-def calculate_balance_sheet_balance(docname):
-	"""
-	Calculate total closing balance of all P&L accounts across PCV start and end date.
-	If it is first PCV, opening entries are also considered
-	"""
-	ppcv = frappe.get_doc("Process Period Closing Voucher", docname)
-	gl_entries = get_consolidated_gles(ppcv.normal_balances + ppcv.z_opening_balances, "Balance Sheet")
-
-	# build dimension wise dictionary from all GLE's
-	bs_dimension_wise_acc_balance = build_dimension_wise_balance_dict(gl_entries)
-
-	# save
-	json_dict = make_dict_json_compliant(bs_dimension_wise_acc_balance)
-	frappe.db.set_value(
-		"Process Period Closing Voucher", docname, "bs_closing_balance", frappe.json.dumps(json_dict)
-	)
-	return bs_dimension_wise_acc_balance
-
-
-def get_p_l_closing_entries(pl_gles, pcv):
-	pl_closing_entries = copy.deepcopy(pl_gles)
-	for d in pl_gles:
-		# reverse debit and credit
-		gle_copy = copy.deepcopy(d)
-		gle_copy.debit = d.credit
-		gle_copy.credit = d.debit
-		gle_copy.debit_in_account_currency = d.credit_in_account_currency
-		gle_copy.credit_in_account_currency = d.debit_in_account_currency
-		gle_copy.is_period_closing_voucher_entry = 0
-		gle_copy.period_closing_voucher = pcv.name
-		pl_closing_entries.append(gle_copy)
-
-	return pl_closing_entries
-
-
-def get_bs_closing_entries(dimension_wise_balance, pcv):
-	closing_entries = []
-	for dimensions, account_balances in dimension_wise_balance.items():
-		for acc, balances in account_balances.items():
-			balance_in_company_currency = flt(balances.debit) - flt(balances.credit)
-			if acc != "balances" and balance_in_company_currency:
-				closing_entries.append(get_closing_entry(pcv, acc, balances, dimensions))
-
-	return closing_entries
-
-
-def get_closing_account_closing_entry(closing_account_gle, pcv):
-	closing_entries_for_closing_account = copy.deepcopy(closing_account_gle)
-	for d in closing_entries_for_closing_account:
-		d.period_closing_voucher = pcv.name
-	return closing_entries_for_closing_account
+def get_consolidated_balances(pcv, daily_balances, report_type):
+	balances = frappe._dict()
+	dimensions = pcv.accounting_dimension_fields
+	required_fields = set(dimensions) | {
+		"account",
+		"account_currency",
+		"debit",
+		"credit",
+		"debit_in_account_currency",
+		"credit_in_account_currency",
+	}
+	for daily in daily_balances:
+		if daily.report_type != report_type:
+			continue
+		rows = frappe.parse_json(daily.closing_balance)
+		# Older workers grouped away standard dimensions. Read the original entries for that day.
+		if not isinstance(rows, list) or any(
+			not isinstance(row, dict) or required_fields - row.keys() for row in rows
+		):
+			rows = get_daily_closing_balances(
+				pcv.company, daily.processing_date, report_type, daily.parentfield, dimensions
+			)
+		for row in rows:
+			pcv.set_account_balance_dict(frappe._dict(row), balances)
+	return balances
 
 
 def summarize_and_post_ledger_entries(docname):
-	# P&L accounts
-	pl_accounts_reverse_gle, closing_account_gle = get_gl_entries(docname)
-	gl_entries = pl_accounts_reverse_gle + closing_account_gle
 	from erpnext.accounts.general_ledger import make_gl_entries
 
+	pcv_name = frappe.db.get_value("Process Period Closing Voucher", docname, "parent_pcv")
+	pcv = frappe.get_doc("Period Closing Voucher", pcv_name, for_update=True)
+	ppcv = frappe.get_doc("Process Period Closing Voucher", docname, for_update=True)
+	daily_balances = ppcv.normal_balances + ppcv.z_opening_balances
+	if (
+		pcv.docstatus != 1
+		or ppcv.status != "Running"
+		or any(row.status != "Completed" for row in daily_balances)
+	):
+		return
+
+	# A legacy worker could commit the journals before marking the process complete.
+	if frappe.db.exists(
+		"GL Entry", {"voucher_type": pcv.doctype, "voucher_no": pcv.name, "is_cancelled": 0}
+	) or frappe.db.exists("Account Closing Balance", {"period_closing_voucher": pcv.name}):
+		frappe.throw(
+			_("Closing entries already exist for {0}. Review them before you resume processing.").format(
+				pcv.name
+			)
+		)
+
+	pcv.get_accounting_dimension_fields()
+	pl_balances = get_consolidated_balances(pcv, ppcv.normal_balances, "Profit and Loss")
+	bs_balances = get_consolidated_balances(pcv, daily_balances, "Balance Sheet")
+
+	gl_entries = pcv.get_pcv_gl_entries(pl_balances)
 	if gl_entries:
 		make_gl_entries(gl_entries, merge_entries=False)
 
-	pcv_name = frappe.db.get_value("Process Period Closing Voucher", docname, "parent_pcv")
-	pcv = frappe.get_doc("Period Closing Voucher", pcv_name)
-
-	# Balance sheet accounts
-	bs_dimension_wise_acc_balance = calculate_balance_sheet_balance(docname)
-
-	pl_closing_entries = get_p_l_closing_entries(pl_accounts_reverse_gle, pcv)
-	bs_closing_entries = get_bs_closing_entries(bs_dimension_wise_acc_balance, pcv)
-	closing_entries_for_closing_account = get_closing_account_closing_entry(closing_account_gle, pcv)
-	closing_entries = pl_closing_entries + bs_closing_entries + closing_entries_for_closing_account
-
+	closing_entries = pcv.get_account_closing_balances(bs_balances)
 	make_closing_entries(closing_entries, pcv.name, pcv.company, pcv.period_end_date)
 
-	# keep transaction on PPCV and PPCVD short
-	# prevents concurrency errors - REPEATABLE READ
-	if not frappe.in_test:
-		frappe.db.commit()  # nosemgrep
-
 	frappe.db.set_value("Period Closing Voucher", pcv.name, "gle_processing_status", "Completed")
-	frappe.db.set_value("Process Period Closing Voucher", docname, "status", "Completed")
-
-
-def get_closing_entry(pcv, account, balances, dimensions):
-	closing_entry = frappe._dict(
+	frappe.db.set_value(
+		"Process Period Closing Voucher",
+		docname,
 		{
-			"company": pcv.company,
-			"closing_date": pcv.period_end_date,
-			"period_closing_voucher": pcv.name,
-			"account": account,
-			"account_currency": balances.account_currency,
-			"debit_in_account_currency": flt(balances.debit_in_account_currency),
-			"debit": flt(balances.debit),
-			"credit_in_account_currency": flt(balances.credit_in_account_currency),
-			"credit": flt(balances.credit),
-			"is_period_closing_voucher_entry": 0,
-		}
-	)
-	# update dimensions
-	update_default_dimensions(get_dimensions(), closing_entry, dimensions)
-	return closing_entry
-
-
-def get_dimensions():
-	from erpnext.accounts.doctype.accounting_dimension.accounting_dimension import (
-		get_accounting_dimensions,
+			"p_l_closing_balance": frappe.json.dumps(make_dict_json_compliant(pl_balances)),
+			"bs_closing_balance": frappe.json.dumps(make_dict_json_compliant(bs_balances)),
+			"status": "Completed",
+		},
 	)
 
-	default_dimensions = ["cost_center", "finance_book", "project"]
-	dimensions = default_dimensions + get_accounting_dimensions()
-	return dimensions
 
-
-def get_dimension_key(res):
-	return tuple([res.get(dimension) for dimension in get_dimensions()])
-
-
-def build_dimension_wise_balance_dict(gl_entries):
-	dimension_balances = frappe._dict()
-	for x in gl_entries:
-		dimension_key = get_dimension_key(x)
-		dimension_balances.setdefault(dimension_key, frappe._dict()).setdefault(
-			x.account,
-			frappe._dict(
-				{
-					"debit_in_account_currency": 0,
-					"credit_in_account_currency": 0,
-					"debit": 0,
-					"credit": 0,
-					"account_currency": x.account_currency,
-				}
-			),
+def get_daily_closing_balances(company, date, report_type, parentfield, dimensions):
+	accounts = frappe.db.get_all(
+		"Account", filters={"company": company, "report_type": report_type}, pluck="name"
+	)
+	gle = qb.DocType("GL Entry")
+	dimension_columns = [gle[field] for field in dimensions]
+	return (
+		qb.from_(gle)
+		.select(
+			gle.account,
+			*dimension_columns,
+			Sum(gle.debit).as_("debit"),
+			Sum(gle.credit).as_("credit"),
+			Sum(gle.debit_in_account_currency).as_("debit_in_account_currency"),
+			Sum(gle.credit_in_account_currency).as_("credit_in_account_currency"),
+			gle.account_currency,
 		)
-		dimension_balances[dimension_key][x.account].debit_in_account_currency += flt(
-			x.debit_in_account_currency
+		.where(
+			(gle.company == company)
+			& (gle.is_cancelled == 0)
+			& (gle.posting_date == date)
+			& (gle.voucher_type != "Period Closing Voucher")
+			& gle.account.isin(accounts)
+			& (gle.is_opening == ("Yes" if parentfield == "z_opening_balances" else "No"))
 		)
-		dimension_balances[dimension_key][x.account].credit_in_account_currency += flt(
-			x.credit_in_account_currency
-		)
-		dimension_balances[dimension_key][x.account].debit += flt(x.debit)
-		dimension_balances[dimension_key][x.account].credit += flt(x.credit)
-
-		# dimension-wise total balances
-		dimension_balances[dimension_key].setdefault(
-			"balances",
-			frappe._dict(
-				{
-					"balance_in_account_currency": 0,
-					"balance_in_company_currency": 0,
-				}
-			),
-		)
-		balance_in_account_currency = flt(x.debit_in_account_currency) - flt(x.credit_in_account_currency)
-		balance_in_company_currency = flt(x.debit) - flt(x.credit)
-		dimension_balances[dimension_key][
-			"balances"
-		].balance_in_account_currency += balance_in_account_currency
-		dimension_balances[dimension_key][
-			"balances"
-		].balance_in_company_currency += balance_in_company_currency
-
-	return dimension_balances
+		.groupby(gle.account, *dimension_columns)
+		.run(as_dict=True)
+	)
 
 
 def process_individual_date(docname: str, row_name, date, report_type, parentfield):
@@ -563,40 +398,8 @@ def process_individual_date(docname: str, row_name, date, report_type, parentfie
 	pcv_name = frappe.db.get_value("Process Period Closing Voucher", docname, "parent_pcv")
 	company = frappe.db.get_value("Period Closing Voucher", pcv_name, "company")
 
-	dimensions = get_dimensions()
-
-	accounts = frappe.db.get_all(
-		"Account", filters={"company": company, "report_type": report_type}, pluck="name"
-	)
-
-	# summarize
-	gle = qb.DocType("GL Entry")
-	query = qb.from_(gle).select(gle.account)
-	for dim in dimensions:
-		query = query.select(gle[dim])
-	query = query.select(
-		Sum(gle.debit).as_("debit"),
-		Sum(gle.credit).as_("credit"),
-		Sum(gle.debit_in_account_currency).as_("debit_in_account_currency"),
-		Sum(gle.credit_in_account_currency).as_("credit_in_account_currency"),
-		gle.account_currency,
-	).where(
-		(gle.company.eq(company))
-		& (gle.is_cancelled.eq(0))
-		& (gle.posting_date.eq(date))
-		& (gle.account.isin(accounts))
-	)
-
-	if parentfield == "z_opening_balances":
-		query = query.where(gle.is_opening.eq("Yes"))
-	else:
-		# Keep balances aligned with legacy PCV logic (non-opening transactions only)
-		query = query.where(gle.is_opening.eq("No"))
-
-	query = query.groupby(gle.account)
-	for dim in dimensions:
-		query = query.groupby(gle[dim])
-	res = query.run(as_dict=True)
+	dimensions = get_gl_entry_dimension_fields()
+	res = get_daily_closing_balances(company, date, report_type, parentfield, dimensions)
 
 	# save results
 	frappe.db.set_value(

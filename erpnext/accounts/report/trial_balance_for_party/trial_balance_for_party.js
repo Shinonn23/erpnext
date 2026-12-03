@@ -89,3 +89,5 @@ frappe.query_reports["Trial Balance for Party"] = {
 		},
 	],
 };
+
+erpnext.utils.add_balance_report_dimension_filters("Trial Balance for Party");

@@ -7,6 +7,7 @@ from frappe.model.meta import get_field_precision
 from frappe.query_builder.functions import IfNull, Round
 
 from erpnext import get_default_currency
+from erpnext.accounts.report.dimension_filters import apply_dimension_filters
 
 
 def get_ordered_to_be_billed_data(args, filters=None):
@@ -74,6 +75,12 @@ def get_ordered_to_be_billed_data(args, filters=None):
 
 	if docname:
 		query = query.where(doctype.name == docname)
+
+	query = apply_dimension_filters(
+		query, child_doctype, filters, fields=("cost_center", "department", "territory")
+	)
+	if doctype_name == "Delivery Note":
+		query = apply_dimension_filters(query, doctype, filters, fields=("sales_person",))
 
 	return query.run(as_dict=True)
 

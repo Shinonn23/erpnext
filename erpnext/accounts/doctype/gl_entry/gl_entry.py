@@ -12,6 +12,7 @@ from frappe.utils import create_batch, flt, fmt_money, now
 import erpnext
 from erpnext.accounts.doctype.accounting_dimension.accounting_dimension import (
 	get_checks_for_pl_and_bs_accounts,
+	uses_posting_dimensions,
 )
 from erpnext.accounts.party import (
 	validate_account_party_type,
@@ -190,6 +191,8 @@ class GLEntry(Document):
 
 	def validate_dimensions_for_pl_and_bs(self):
 		account_type = frappe.get_cached_value("Account", self.account, "report_type")
+		if not uses_posting_dimensions(self.account, self.company, report_type=account_type):
+			return
 
 		for dimension in get_checks_for_pl_and_bs_accounts():
 			if (

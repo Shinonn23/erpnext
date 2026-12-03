@@ -16,3 +16,9 @@ frappe.query_reports["Purchase Invoice Trends"] = {
 		},
 	],
 };
+
+erpnext.utils.add_native_dimension_filters("Purchase Invoice Trends", [
+	"cost_center",
+	"department",
+	"territory",
+]);

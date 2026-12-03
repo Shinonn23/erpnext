@@ -8,6 +8,7 @@ from frappe.model.document import Document
 
 from erpnext.accounts.doctype.accounting_dimension.accounting_dimension import (
 	get_checks_for_pl_and_bs_accounts,
+	uses_posting_dimensions,
 )
 from erpnext.accounts.doctype.accounting_dimension_filter.accounting_dimension_filter import (
 	get_dimension_filter_map,
@@ -165,8 +166,9 @@ class PaymentLedgerEntry(Document):
 			validate_frozen_account(self.company, self.account, adv_adj)
 			if not self.delinked:
 				self.validate_account_details()
-				self.validate_dimensions_for_pl_and_bs()
-				self.validate_allowed_dimensions()
+				if uses_posting_dimensions(self.account, self.company):
+					self.validate_dimensions_for_pl_and_bs()
+					self.validate_allowed_dimensions()
 				validate_balance_type(self.account, adv_adj)
 
 		# update outstanding amount

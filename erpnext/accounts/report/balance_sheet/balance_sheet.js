@@ -2,19 +2,24 @@
 // License: GNU General Public License v3. See license.txt
 
 const BS_REPORT_NAME = "Balance Sheet";
+const BS_HAS_ACCOUNTING_DIMENSIONS = !frappe.boot?.profit_and_loss_dimensions_only;
 
-frappe.query_reports[BS_REPORT_NAME] = $.extend({}, erpnext.financial_statements);
+frappe.query_reports[BS_REPORT_NAME] = {
+	...erpnext.financial_statements,
+	filters: [...erpnext.financial_statements.filters],
+};
 
-erpnext.utils.add_dimensions(BS_REPORT_NAME, 10);
-
-frappe.query_reports[BS_REPORT_NAME]["filters"].push(
-	{
+if (BS_HAS_ACCOUNTING_DIMENSIONS) {
+	frappe.query_reports[BS_REPORT_NAME].filters.push({
 		fieldname: "group_by_dimension",
 		label: __("Group by Dimension"),
 		fieldtype: "Select",
 		options: erpnext.financial_statements.get_accounting_dimension_options(),
 		depends_on: "eval: !doc.report_template",
-	},
+	});
+}
+
+frappe.query_reports[BS_REPORT_NAME]["filters"].push(
 	{
 		fieldname: "report_template",
 		label: __("Report Template"),
@@ -62,3 +67,5 @@ frappe.query_reports[BS_REPORT_NAME]["filters"].push(
 );
 
 frappe.query_reports[BS_REPORT_NAME]["export_hidden_cols"] = true;
+
+erpnext.utils.add_balance_report_dimension_filters(BS_REPORT_NAME, 10);

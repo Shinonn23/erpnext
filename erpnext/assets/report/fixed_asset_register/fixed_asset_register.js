@@ -102,3 +102,9 @@ frappe.query_reports["Fixed Asset Register"] = {
 		},
 	],
 };
+
+erpnext.utils.add_native_dimension_filters("Fixed Asset Register", [
+	"cost_center",
+	"department",
+	"territory",
+]);

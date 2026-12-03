@@ -56,3 +56,5 @@ frappe.query_reports["Payment Period Based On Invoice Date"] = {
 		},
 	],
 };
+
+erpnext.utils.add_balance_report_dimension_filters("Payment Period Based On Invoice Date");

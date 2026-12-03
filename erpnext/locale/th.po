@@ -59579,6 +59579,10 @@ msgstr ""
 msgid "Unallocated Amount"
 msgstr "จำนวนเงินที่ไม่ได้จัดสรร"
 
+#: erpnext/accounts/report/financial_statements.py:133
+msgid "Unassigned Dimension"
+msgstr "ไม่ได้ระบุ Dimension"
+
 #: erpnext/stock/doctype/putaway_rule/putaway_rule.py:331
 msgid "Unassigned Qty"
 msgstr "ปริมาณที่ไม่ได้กำหนด"

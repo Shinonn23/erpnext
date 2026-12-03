@@ -95,3 +95,5 @@ frappe.query_reports["Item-wise Sales Register"] = {
 		return value;
 	},
 };
+
+erpnext.utils.add_native_dimension_filters("Item-wise Sales Register");

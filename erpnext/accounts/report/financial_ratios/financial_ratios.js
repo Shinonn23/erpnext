@@ -69,3 +69,5 @@ frappe.query_reports["Financial Ratios"] = {
 		return value;
 	},
 };
+
+erpnext.utils.add_balance_report_dimension_filters("Financial Ratios");

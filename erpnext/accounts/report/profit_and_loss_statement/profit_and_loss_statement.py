@@ -10,6 +10,7 @@ from erpnext.accounts.doctype.financial_report_template.financial_report_engine 
 	FinancialReportEngine,
 	get_xlsx_styles,  #! DO NOT REMOVE - hook for styling
 )
+from erpnext.accounts.report.dimension_filters import get_dimension_filters
 from erpnext.accounts.report.financial_statements import (
 	accumulate_values_into_parents,
 	add_total_row,
@@ -26,6 +27,7 @@ from erpnext.accounts.report.financial_statements import (
 	get_filtered_list_for_consolidated_report,
 	get_period_keys_for_total,
 	prepare_data,
+	snapshot_has_dimension_columns,
 )
 
 
@@ -33,7 +35,7 @@ def execute(filters=None):
 	if filters and filters.report_template:
 		return FinancialReportEngine().execute(filters)
 
-	period_list = build_period_list(filters)
+	period_list = build_period_list(filters, include_unassigned_dimension=True)
 
 	if not period_list:
 		return
@@ -222,12 +224,18 @@ def get_chart_data(filters, chart_columns, income, expense, net_profit_loss, cur
 
 
 def execute_snapshot_report(filters):
+	if filters.get("report_template") or filters.get("group_by_dimension"):
+		return execute(filters)
+
 	from frappe.database.duckdb.database import get_latest_sync
 
 	if not (conn := get_latest_sync("GL Entry")):
 		frappe.throw(
 			_("Profit and Loss Statement requires {0} to be synced to DuckDB").format(frappe.bold("GL Entry"))
 		)
+
+	if not snapshot_has_dimension_columns(conn, get_dimension_filters(filters)):
+		return execute(filters)
 
 	period_list = build_period_list(filters)
 

@@ -91,3 +91,5 @@ function get_filters() {
 frappe.query_reports["Payment Ledger"] = {
 	filters: get_filters(),
 };
+
+erpnext.utils.add_balance_report_dimension_filters("Payment Ledger");

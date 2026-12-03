@@ -5,11 +5,12 @@
 import frappe
 from frappe import _
 
+from erpnext.accounts.report.dimension_filters import get_dimension_filters, get_full_balance_filters
 from erpnext.accounts.utils import get_balance_on
 
 
 def execute(filters=None):
-	filters = frappe._dict(filters or {})
+	filters = get_full_balance_filters(frappe._dict(filters or {}))
 	columns = get_columns(filters)
 	data = get_data(filters)
 	return columns, data
@@ -61,13 +62,14 @@ def get_conditions(filters):
 
 def get_data(filters):
 	data = []
+	dimension_filters = get_dimension_filters(filters)
 	conditions = get_conditions(filters)
 	accounts = frappe.db.get_all(
 		"Account", fields=["name", "account_currency"], filters=conditions, order_by="name"
 	)
 
 	for d in accounts:
-		balance = get_balance_on(d.name, date=filters.report_date)
+		balance = get_balance_on(d.name, date=filters.report_date, report_dimension_filters=dimension_filters)
 		row = {"account": d.name, "balance": balance, "currency": d.account_currency}
 
 		data.append(row)

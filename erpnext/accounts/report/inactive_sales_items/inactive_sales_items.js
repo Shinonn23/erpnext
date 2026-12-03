@@ -38,3 +38,5 @@ frappe.query_reports["Inactive Sales Items"] = {
 		},
 	],
 };
+
+erpnext.utils.add_native_dimension_filters("Inactive Sales Items");

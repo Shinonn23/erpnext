@@ -5,6 +5,8 @@
 import frappe
 from frappe import _
 
+from erpnext.accounts.report.dimension_filters import get_dimension_filters
+
 
 def execute(filters=None):
 	data = get_data(filters) or []
@@ -32,6 +34,10 @@ def get_report_filters(report_filters):
 
 	if report_filters.get("purchase_invoice"):
 		filters.append(["Purchase Invoice", "name", "=", report_filters.get("purchase_invoice")])
+
+	dimensions = get_dimension_filters(report_filters, fields=("cost_center", "department", "territory"))
+	for fieldname, values in dimensions.items():
+		filters.append(["Purchase Invoice Item", fieldname, "in", values])
 
 	return filters
 

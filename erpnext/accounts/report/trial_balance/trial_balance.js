@@ -127,4 +127,4 @@ frappe.query_reports["Trial Balance"] = {
 	initial_depth: 3,
 };
 
-erpnext.utils.add_dimensions("Trial Balance", 6);
+erpnext.utils.add_balance_report_dimension_filters("Trial Balance", 6);

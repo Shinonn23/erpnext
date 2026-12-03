@@ -57,3 +57,9 @@ frappe.query_reports["Asset Depreciation Ledger"] = {
 		},
 	],
 };
+
+erpnext.utils.add_native_dimension_filters("Asset Depreciation Ledger", [
+	"cost_center",
+	"department",
+	"territory",
+]);

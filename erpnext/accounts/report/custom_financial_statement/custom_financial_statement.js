@@ -33,3 +33,5 @@ frappe.query_reports[CFS_REPORT_NAME]["filters"].push(
 );
 
 frappe.query_reports[CFS_REPORT_NAME]["export_hidden_cols"] = true;
+
+erpnext.utils.add_native_dimension_filters("Custom Financial Statement");

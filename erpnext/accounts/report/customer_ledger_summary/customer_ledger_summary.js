@@ -65,7 +65,7 @@ frappe.query_reports["Customer Ledger Summary"] = {
 		},
 		{
 			fieldname: "territory",
-			label: __("Territory"),
+			label: __("Customer Territory"),
 			fieldtype: "Link",
 			options: "Territory",
 		},
@@ -77,7 +77,7 @@ frappe.query_reports["Customer Ledger Summary"] = {
 		},
 		{
 			fieldname: "sales_person",
-			label: __("Sales Person"),
+			label: __("Sales Team Member"),
 			fieldtype: "Link",
 			options: "Sales Person",
 		},
@@ -123,4 +123,7 @@ frappe.query_reports["Customer Ledger Summary"] = {
 	],
 };
 
-erpnext.utils.add_dimensions("Customer Ledger Summary", 14);
+erpnext.utils.add_balance_report_dimension_filters("Customer Ledger Summary", 14, {
+	territory: "posting_territory",
+	sales_person: "posting_sales_person",
+});

@@ -15,7 +15,7 @@ frappe.query_reports["Profitability Analysis"] = {
 			fieldname: "based_on",
 			label: __("Based On"),
 			fieldtype: "Select",
-			options: ["Cost Center", "Project", "Accounting Dimension"],
+			options: ["Cost Center", "Project", "Department", "Territory", "Sales Person", "Accounting Dimension"],
 			default: "Accounting Dimension",
 			reqd: 1,
 			on_change: function (query_report) {
@@ -106,13 +106,11 @@ frappe.query_reports["Profitability Analysis"] = {
 			to_fiscal_year: data.fiscal_year,
 		};
 
-		if (data.based_on == "Cost Center") {
-			frappe.route_options["cost_center"] = data.account;
-		} else if (data.based_on == "Project") {
-			frappe.route_options["project"] = data.account;
-		} else {
-			frappe.route_options[data.dimension_field] = data.account;
+		for (const fieldname of ["cost_center", "department", "territory", "sales_person"]) {
+			const selected = frappe.query_report.get_filter_value(fieldname);
+			if (selected?.length) frappe.route_options[fieldname] = selected;
 		}
+		frappe.route_options[data.dimension_field] = [data.account];
 
 		frappe.set_route("query-report", "Profit and Loss Statement");
 	},
@@ -121,3 +119,5 @@ frappe.query_reports["Profitability Analysis"] = {
 	parent_field: "parent_account",
 	initial_depth: 3,
 };
+
+erpnext.utils.add_native_dimension_filters("Profitability Analysis");

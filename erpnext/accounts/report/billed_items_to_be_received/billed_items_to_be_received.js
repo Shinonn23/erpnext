@@ -26,3 +26,9 @@ frappe.query_reports["Billed Items To Be Received"] = {
 		},
 	],
 };
+
+erpnext.utils.add_native_dimension_filters("Billed Items To Be Received", [
+	"cost_center",
+	"department",
+	"territory",
+]);

@@ -64,3 +64,5 @@ function get_filters() {
 frappe.query_reports["General and Payment Ledger Comparison"] = {
 	filters: get_filters(),
 };
+
+erpnext.utils.add_balance_report_dimension_filters("General and Payment Ledger Comparison");

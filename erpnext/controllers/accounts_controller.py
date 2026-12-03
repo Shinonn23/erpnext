@@ -35,6 +35,7 @@ import erpnext
 from erpnext import _refuse, require_permission
 from erpnext.accounts.doctype.accounting_dimension.accounting_dimension import (
 	STANDARD_DIMENSIONS,
+	company_uses_profit_and_loss_dimensions,
 	get_accounting_dimensions,
 	get_dimensions,
 )
@@ -1673,6 +1674,15 @@ class AccountsController(TransactionBase):
 		for dimension in STANDARD_DIMENSIONS:
 			if not gl_dict.get(dimension):
 				gl_dict[dimension] = (item.get(dimension) if item else None) or self.get(dimension)
+
+		sales_person = (item.get("sales_person") if item else None) or self.get("sales_person")
+		if (
+			not gl_dict.get("sales_person")
+			and isinstance(sales_person, str)
+			and sales_person
+			and company_uses_profit_and_loss_dimensions(self.company)
+		):
+			gl_dict.sales_person = sales_person
 
 		if not account_currency:
 			account_currency = get_account_currency(gl_dict.account)

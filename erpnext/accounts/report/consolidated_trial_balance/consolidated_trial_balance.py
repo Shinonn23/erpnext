@@ -7,6 +7,7 @@ from frappe.utils import flt, getdate, now_datetime, nowdate
 
 import erpnext
 from erpnext.accounts.doctype.account.account import get_root_company
+from erpnext.accounts.report.dimension_filters import get_full_balance_filters
 from erpnext.accounts.report.financial_statements import (
 	filter_accounts,
 	filter_out_zero_value_rows,
@@ -37,6 +38,7 @@ def execute(filters: dict | None = None):
 	every time the report is refreshed or a filter is updated.
 	"""
 	validate_filters(filters=filters)
+	filters = get_full_balance_filters(filters)
 	columns = get_columns()
 	data = get_data(filters)
 

@@ -7,7 +7,8 @@ from frappe import _, qb
 from frappe.query_builder import Criterion
 from frappe.utils import cstr, flt
 
-from erpnext.accounts.doctype.accounting_dimension.accounting_dimension import get_dimensions
+from erpnext.accounts.doctype.accounting_dimension.accounting_dimension import get_dimension_fieldname
+from erpnext.accounts.report.dimension_filters import apply_dimension_filters
 from erpnext.accounts.report.financial_statements import (
 	filter_accounts,
 	filter_out_zero_value_rows,
@@ -25,6 +26,8 @@ def execute(filters=None):
 	based_on = (
 		filters.based_on if filters.based_on != "Accounting Dimension" else filters.accounting_dimension
 	)
+	if not get_dimension_fieldname(based_on):
+		frappe.throw(_("Invalid accounting dimension"))
 	validate_filters(filters)
 	accounts = get_accounts_data(based_on, filters.get("company"))
 	data = get_data(accounts, filters, based_on)
@@ -69,11 +72,7 @@ def get_data(accounts, filters, based_on):
 
 	gl_entries_by_account = {}
 
-	accounting_dimensions = get_dimensions(with_cost_center_and_project=True)[0]
-	fieldname = ""
-	for dimension in accounting_dimensions:
-		if dimension["document_type"] == based_on:
-			fieldname = dimension["fieldname"]
+	fieldname = get_dimension_fieldname(based_on)
 
 	set_gl_entries_by_account(
 		filters.get("company"),
@@ -82,6 +81,7 @@ def get_data(accounts, filters, based_on):
 		fieldname,
 		gl_entries_by_account,
 		ignore_closing_entries=not flt(filters.get("with_period_closing_entry")),
+		filters=filters,
 	)
 
 	total_row = calculate_values(accounts, gl_entries_by_account, filters)
@@ -143,6 +143,7 @@ def accumulate_values_into_parents(accounts, accounts_by_name):
 def prepare_data(accounts, filters, total_row, parent_children_map, based_on):
 	data = []
 	company_currency = frappe.get_cached_value("Company", filters.get("company"), "default_currency")
+	dimension_field = get_dimension_fieldname(based_on)
 
 	for d in accounts:
 		has_value = False
@@ -154,9 +155,8 @@ def prepare_data(accounts, filters, total_row, parent_children_map, based_on):
 			"fiscal_year": filters.get("fiscal_year"),
 			"currency": company_currency,
 			"based_on": based_on,
+			"dimension_field": dimension_field,
 		}
-		if based_on == "Accounting Dimension":
-			row["dimension_field"] = frappe.scrub(filters.get("accounting_dimension"))
 
 		for key in value_fields:
 			row[key] = flt(d.get(key, 0.0), 3)
@@ -214,7 +214,7 @@ def get_columns(filters):
 
 
 def set_gl_entries_by_account(
-	company, from_date, to_date, based_on, gl_entries_by_account, ignore_closing_entries=False
+	company, from_date, to_date, based_on, gl_entries_by_account, ignore_closing_entries=False, filters=None
 ):
 	"""Returns a dict like { "account": [gl entries], ... }"""
 	gl = qb.DocType("GL Entry")
@@ -236,7 +236,7 @@ def set_gl_entries_by_account(
 		conditions.append(gl.voucher_type.ne("Period Closing Voucher"))
 
 	root_subquery = qb.from_(acc).select(acc.root_type).where(acc.name.eq(gl.account))
-	gl_entries = (
+	query = (
 		qb.from_(gl)
 		.select(
 			gl.posting_date,
@@ -248,10 +248,9 @@ def set_gl_entries_by_account(
 		)
 		.where(Criterion.all(conditions))
 		.orderby(gl[based_on], gl.posting_date)
-		.run(as_dict=True)
 	)
 
-	for entry in gl_entries:
+	for entry in apply_dimension_filters(query, gl, filters).run(as_dict=True):
 		gl_entries_by_account.setdefault(entry.based_on, []).append(entry)
 
 	return gl_entries_by_account

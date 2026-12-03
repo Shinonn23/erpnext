@@ -80,4 +80,4 @@ frappe.query_reports["Sales Register"] = {
 	],
 };
 
-erpnext.utils.add_dimensions("Sales Register", 7);
+erpnext.utils.add_invoice_register_dimension_filters("Sales Register", 7);

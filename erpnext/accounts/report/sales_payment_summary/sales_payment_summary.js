@@ -42,3 +42,5 @@ frappe.query_reports["Sales Payment Summary"] = {
 		},
 	],
 };
+
+erpnext.utils.add_native_dimension_filters("Sales Payment Summary");

@@ -3,27 +3,26 @@
 
 const CF_REPORT_NAME = "Cash Flow";
 
-frappe.query_reports[CF_REPORT_NAME] = $.extend(erpnext.financial_statements, {
+frappe.query_reports[CF_REPORT_NAME] = {
+	...erpnext.financial_statements,
+	filters: erpnext.financial_statements.filters.filter(
+		({ fieldname }) => fieldname !== "presentation_currency"
+	),
 	name_field: "section",
 	parent_field: "parent_section",
-});
+};
 
-erpnext.utils.add_dimensions(CF_REPORT_NAME, 10);
-
-// The last item in the array is the definition for Presentation Currency
-// filter. It won't be used in cash flow for now so we pop it. Please take
-// of this if you are working here.
-
-frappe.query_reports[CF_REPORT_NAME]["filters"].splice(8, 1);
-
-frappe.query_reports[CF_REPORT_NAME]["filters"].push(
-	{
+if (!frappe.boot?.profit_and_loss_dimensions_only) {
+	frappe.query_reports[CF_REPORT_NAME].filters.push({
 		fieldname: "group_by_dimension",
 		label: __("Group by Dimension"),
 		fieldtype: "Select",
 		options: erpnext.financial_statements.get_accounting_dimension_options(),
 		depends_on: "eval: !doc.report_template",
-	},
+	});
+}
+
+frappe.query_reports[CF_REPORT_NAME]["filters"].push(
 	{
 		fieldname: "report_template",
 		label: __("Report Template"),
@@ -54,3 +53,5 @@ frappe.query_reports[CF_REPORT_NAME]["filters"].push(
 );
 
 frappe.query_reports[CF_REPORT_NAME]["export_hidden_cols"] = true;
+
+erpnext.utils.add_balance_report_dimension_filters(CF_REPORT_NAME, 10);

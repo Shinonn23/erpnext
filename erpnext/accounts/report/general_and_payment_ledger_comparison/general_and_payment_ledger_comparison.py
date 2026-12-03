@@ -7,6 +7,7 @@ from frappe.query_builder import Criterion
 from frappe.query_builder.functions import Sum
 
 from erpnext.accounts.ledger_permissions import check_ledger_voucher_permissions
+from erpnext.accounts.report.dimension_filters import get_dimension_filters, get_full_balance_filters
 
 
 class General_Payment_Ledger_Comparison:
@@ -57,10 +58,13 @@ class General_Payment_Ledger_Comparison:
 
 	def get_gle(self):
 		gle = qb.DocType("GL Entry")
+		dimension_criteria = [
+			gle[field].isin(values) for field, values in get_dimension_filters(self.filters).items()
+		]
 
 		for acc_type, val in self.account_types.items():
 			if val.accounts:
-				filter_criterion = []
+				filter_criterion = dimension_criteria.copy()
 				if self.filters.voucher_no:
 					filter_criterion.append(gle.voucher_no == self.filters.voucher_no)
 
@@ -119,10 +123,13 @@ class General_Payment_Ledger_Comparison:
 
 	def get_ple(self):
 		ple = qb.DocType("Payment Ledger Entry")
+		dimension_criteria = [
+			ple[field].isin(values) for field, values in get_dimension_filters(self.filters).items()
+		]
 
 		for acc_type, val in self.account_types.items():
 			if val.accounts:
-				filter_criterion = []
+				filter_criterion = dimension_criteria.copy()
 				if self.filters.voucher_no:
 					filter_criterion.append(ple.voucher_no == self.filters.voucher_no)
 
@@ -310,7 +317,7 @@ class General_Payment_Ledger_Comparison:
 def execute(filters=None):
 	columns, data = [], []
 
-	rpt = General_Payment_Ledger_Comparison(filters)
+	rpt = General_Payment_Ledger_Comparison(get_full_balance_filters(filters))
 	columns, data = rpt.run()
 
 	return columns, data

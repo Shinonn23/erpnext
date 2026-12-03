@@ -115,3 +115,7 @@ frappe.query_reports["Gross Profit"] = {
 };
 
 erpnext.utils.add_dimensions("Gross Profit", 15);
+
+erpnext.utils.add_native_dimension_filters("Gross Profit", undefined, {
+	sales_person: "posting_sales_person",
+});

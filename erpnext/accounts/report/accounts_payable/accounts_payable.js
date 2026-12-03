@@ -191,7 +191,10 @@ frappe.query_reports["Accounts Payable"] = {
 	},
 };
 
-erpnext.utils.add_dimensions("Accounts Payable", 10);
+erpnext.utils.add_balance_report_dimension_filters("Accounts Payable", 10, {
+	territory: "posting_territory",
+	sales_person: "posting_sales_person",
+});
 
 function get_party_type_options() {
 	let options = [];

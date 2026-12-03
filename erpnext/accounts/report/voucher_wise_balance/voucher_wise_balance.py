@@ -4,6 +4,9 @@
 import frappe
 from frappe import _
 from frappe.query_builder.functions import Sum
+from pypika.terms import ExistsCriterion
+
+from erpnext.accounts.report.dimension_filters import get_dimension_filters
 
 
 def execute(filters=None):
@@ -51,7 +54,7 @@ def get_data(filters):
 		frappe.qb.from_(gle)
 		.select(gle.voucher_type, gle.voucher_no, Sum(gle.debit).as_("debit"), Sum(gle.credit).as_("credit"))
 		.where(gle.is_cancelled == 0)
-		.groupby(gle.voucher_no)
+		.groupby(gle.company, gle.voucher_type, gle.voucher_no)
 	)
 	query = apply_filters(query, filters, gle)
 	gl_entries = query.run(as_dict=True)
@@ -68,4 +71,21 @@ def apply_filters(query, filters, gle):
 		query = query.where(gle.posting_date >= filters.from_date)
 	if filters.get("to_date"):
 		query = query.where(gle.posting_date <= filters.to_date)
+	dimension_filters = get_dimension_filters(filters)
+	if dimension_filters:
+		# Dimension filters select vouchers. The balance check needs all their entries.
+		entry = frappe.qb.DocType("GL Entry").as_("dimension_entry")
+		matching_entries = (
+			frappe.qb.from_(entry)
+			.select(entry.name)
+			.where(
+				(entry.company == gle.company)
+				& (entry.voucher_type == gle.voucher_type)
+				& (entry.voucher_no == gle.voucher_no)
+				& (entry.is_cancelled == 0)
+			)
+		)
+		for field, values in dimension_filters.items():
+			matching_entries = matching_entries.where(entry[field].isin(values))
+		query = query.where(ExistsCriterion(matching_entries))
 	return query

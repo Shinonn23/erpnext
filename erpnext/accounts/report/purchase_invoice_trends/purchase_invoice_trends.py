@@ -10,6 +10,6 @@ def execute(filters=None):
 		filters = {}
 	data = []
 	conditions = get_columns(filters, "Purchase Invoice")
-	data = get_data(filters, conditions)
+	data = get_data(filters, conditions, invoice_dimensions=True)
 
 	return conditions["columns"], data

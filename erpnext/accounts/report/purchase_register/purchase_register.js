@@ -68,4 +68,7 @@ frappe.query_reports["Purchase Register"] = {
 	],
 };
 
-erpnext.utils.add_dimensions("Purchase Register", 7);
+erpnext.utils.add_invoice_register_dimension_filters("Purchase Register", 7);
+frappe.query_reports["Purchase Register"].filters.find(
+	(filter) => filter.fieldname === "sales_person"
+).depends_on = "include_payments";

@@ -14,6 +14,7 @@ from erpnext.accounts.doctype.accounting_dimension.accounting_dimension import (
 	get_accounting_dimensions,
 	get_dimension_with_children,
 )
+from erpnext.accounts.report.dimension_filters import NATIVE_DIMENSIONS, apply_dimension_filters
 from erpnext.accounts.report.financial_statements import get_cost_centers_with_children
 from erpnext.stock.report.stock_ledger.stock_ledger import get_item_group_condition
 from erpnext.stock.utils import _get_incoming_rate
@@ -1156,7 +1157,20 @@ class GrossProfitGenerator:
 			self.filters.project = frappe.parse_json(self.filters.get("project"))
 			query = query.where(SalesInvoiceItem.project.isin(self.filters.project))
 
+		query = apply_dimension_filters(
+			query, SalesInvoiceItem, self.filters, fields=("department", "territory")
+		)
+		query = apply_dimension_filters(
+			query,
+			SalesInvoice,
+			self.filters,
+			fields=("sales_person",),
+			aliases={"sales_person": "posting_sales_person"},
+		)
+
 		for dim in get_accounting_dimensions(as_list=False) or []:
+			if dim.fieldname in NATIVE_DIMENSIONS:
+				continue
 			if self.filters.get(dim.fieldname):
 				if frappe.get_cached_value("DocType", dim.document_type, "is_tree"):
 					self.filters[dim.fieldname] = get_dimension_with_children(

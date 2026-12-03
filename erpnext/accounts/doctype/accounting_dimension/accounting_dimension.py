@@ -12,6 +12,7 @@ from frappe.database.schema import validate_column_name
 from frappe.model import core_doctypes_list
 from frappe.model.document import Document
 from frappe.utils import cstr
+from frappe.utils.caching import request_cache
 
 from erpnext.accounts.doctype.repost_accounting_ledger.repost_accounting_ledger import (
 	get_allowed_types_from_settings,
@@ -19,6 +20,7 @@ from erpnext.accounts.doctype.repost_accounting_ledger.repost_accounting_ledger 
 
 # Native dimensions that sit beside `project` and `cost_center`; they are not Accounting Dimension records.
 STANDARD_DIMENSIONS = ("department", "territory")
+BUDGET_DIMENSIONS = (*STANDARD_DIMENSIONS, "sales_person")
 
 
 class AccountingDimension(Document):
@@ -193,7 +195,7 @@ def add_dimension_to_budget_doctype(df, doc):
 def get_standard_dimension_values(doctype, name):
 	"""Stored standard dimensions of a voucher, for entries created on its behalf."""
 	meta = frappe.get_meta(doctype) if doctype and name else None
-	fieldnames = [d for d in STANDARD_DIMENSIONS if meta and meta.has_field(d)]
+	fieldnames = [d for d in (*STANDARD_DIMENSIONS, "sales_person") if meta and meta.has_field(d)]
 	if not fieldnames:
 		return {}
 
@@ -205,7 +207,7 @@ def get_budget_dimension_fields():
 	"""Fieldname and document type of everything a Budget can be set against."""
 	dimensions = [
 		frappe._dict(fieldname="project", document_type="Project"),
-		*(frappe._dict(fieldname=d, document_type=frappe.unscrub(d)) for d in STANDARD_DIMENSIONS),
+		*(frappe._dict(fieldname=d, document_type=frappe.unscrub(d)) for d in BUDGET_DIMENSIONS),
 		frappe._dict(fieldname="cost_center", document_type="Cost Center"),
 		*get_accounting_dimensions(as_list=False),
 	]
@@ -223,7 +225,7 @@ def get_budget_dimensions(exclude_dimension=None):
 		filters["name"] = ["!=", exclude_dimension]
 	dimensions = [
 		"Project",
-		*(frappe.unscrub(fieldname) for fieldname in STANDARD_DIMENSIONS),
+		*(frappe.unscrub(fieldname) for fieldname in BUDGET_DIMENSIONS),
 		"Cost Center",
 		*frappe.get_all("Accounting Dimension", filters=filters, pluck="document_type"),
 	]
@@ -314,6 +316,42 @@ def get_accounting_dimensions(as_list=True):
 		return [d.fieldname for d in accounting_dimensions]
 	else:
 		return accounting_dimensions
+
+
+@request_cache
+def company_uses_profit_and_loss_dimensions(company):
+	"""An installed app can limit accounting dimensions to profit-and-loss accounts."""
+	return bool(company) and any(
+		frappe.get_attr(handler)(company) for handler in frappe.get_hooks("use_profit_and_loss_dimensions")
+	)
+
+
+def uses_posting_dimensions(account, company, *, report_type=None):
+	if not company_uses_profit_and_loss_dimensions(company):
+		return True
+	if report_type is None and account:
+		report_type = frappe.get_cached_value("Account", account, "report_type")
+	return report_type == "Profit and Loss"
+
+
+def get_posting_dimension_fields(dimensions=None):
+	if dimensions is None:
+		dimensions = get_accounting_dimensions()
+	fields = dict.fromkeys(("cost_center", "project", *STANDARD_DIMENSIONS, "sales_person", *dimensions))
+	fields.pop("finance_book", None)
+	return tuple(fields)
+
+
+def clear_excluded_posting_dimensions(entries, dimensions=None):
+	"""Clear the dimensions on balance-sheet rows for companies that use P&L dimensions."""
+	fields = None
+	for entry in entries:
+		if uses_posting_dimensions(entry.get("account"), entry.get("company")):
+			continue
+		if fields is None:
+			fields = get_posting_dimension_fields(dimensions)
+		for fieldname in fields:
+			entry.pop(fieldname, None)
 
 
 def get_checks_for_pl_and_bs_accounts():
@@ -411,7 +449,9 @@ def get_dimension_fieldname(dim_doctype: str) -> str:
 	"""
 	Return the `GL Entry` fieldname for a given dimension.
 	"""
-	if dim_doctype in ("Cost Center", "Project", *(frappe.unscrub(d) for d in STANDARD_DIMENSIONS)):
+	if dim_doctype in ("Cost Center", "Project", *(frappe.unscrub(d) for d in BUDGET_DIMENSIONS)):
 		return frappe.scrub(dim_doctype)
 
-	return frappe.db.get_value("Accounting Dimension", {"document_type": dim_doctype}, "fieldname")
+	return frappe.db.get_value(
+		"Accounting Dimension", {"document_type": dim_doctype, "disabled": 0}, "fieldname"
+	)

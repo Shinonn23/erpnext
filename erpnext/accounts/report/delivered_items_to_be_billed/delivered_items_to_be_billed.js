@@ -26,3 +26,5 @@ frappe.query_reports["Delivered Items To Be Billed"] = {
 		},
 	],
 };
+
+erpnext.utils.add_native_dimension_filters("Delivered Items To Be Billed");

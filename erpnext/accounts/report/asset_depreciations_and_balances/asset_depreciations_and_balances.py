@@ -7,6 +7,8 @@ from frappe import _
 from frappe.query_builder.functions import IfNull, Sum
 from frappe.utils import add_days, flt, formatdate
 
+from erpnext.accounts.report.dimension_filters import ASSET_DIMENSIONS, apply_dimension_filters
+
 
 def execute(filters=None):
 	filters.day_before_from_date = add_days(filters.from_date, -1)
@@ -173,7 +175,7 @@ def get_asset_categories_for_grouped_by_category(filters):
 		)
 		query = query.where(asset.name.isin(assets_with_finance_book))
 
-	return query.run(as_dict=True)
+	return apply_dimension_filters(query, asset, filters, ASSET_DIMENSIONS).run(as_dict=True)
 
 
 def get_assets_for_grouped_by_category(filters):
@@ -325,7 +327,9 @@ def get_assets_for_grouped_by_category(filters):
 
 	combined = {}
 
-	for row in from_gl_entries_query.run(as_dict=True):
+	for row in apply_dimension_filters(from_gl_entries_query, asset, filters, ASSET_DIMENSIONS).run(
+		as_dict=True
+	):
 		combined[row.asset_category] = {
 			"asset_category": row.asset_category,
 			"accumulated_depreciation_as_on_from_date": flt(row.accumulated_depreciation_as_on_from_date),
@@ -334,7 +338,9 @@ def get_assets_for_grouped_by_category(filters):
 			"depreciation_amount_during_the_period": flt(row.depreciation_amount_during_the_period),
 		}
 
-	for row in from_opening_depreciation_query.run(as_dict=True):
+	for row in apply_dimension_filters(from_opening_depreciation_query, asset, filters, ASSET_DIMENSIONS).run(
+		as_dict=True
+	):
 		if row.asset_category not in combined:
 			combined[row.asset_category] = {
 				"asset_category": row.asset_category,
@@ -404,7 +410,9 @@ def get_asset_value_adjustment_map_by_category(filters):
 		.groupby(asset.asset_category)
 	)
 
-	asset_value_adjustments = asset_value_adjustments.run(as_dict=True)
+	asset_value_adjustments = apply_dimension_filters(
+		asset_value_adjustments, asset, filters, ASSET_DIMENSIONS
+	).run(as_dict=True)
 
 	category_value_adjustment_map = {}
 
@@ -565,7 +573,7 @@ def get_asset_details_for_grouped_by_category(filters):
 		)
 		query = query.where(asset.name.isin(assets_with_finance_book))
 
-	return query.run(as_dict=True)
+	return apply_dimension_filters(query, asset, filters, ASSET_DIMENSIONS).run(as_dict=True)
 
 
 def get_assets_for_grouped_by_asset(filters):
@@ -715,7 +723,9 @@ def get_assets_for_grouped_by_asset(filters):
 
 	combined = {}
 
-	for row in from_gl_entries_query.run(as_dict=True):
+	for row in apply_dimension_filters(from_gl_entries_query, asset, filters, ASSET_DIMENSIONS).run(
+		as_dict=True
+	):
 		combined[row.asset] = {
 			"asset": row.asset,
 			"accumulated_depreciation_as_on_from_date": flt(row.accumulated_depreciation_as_on_from_date),
@@ -724,7 +734,9 @@ def get_assets_for_grouped_by_asset(filters):
 			"depreciation_amount_during_the_period": flt(row.depreciation_amount_during_the_period),
 		}
 
-	for row in from_opening_depreciation_query.run(as_dict=True):
+	for row in apply_dimension_filters(from_opening_depreciation_query, asset, filters, ASSET_DIMENSIONS).run(
+		as_dict=True
+	):
 		if row.asset not in combined:
 			combined[row.asset] = {
 				"asset": row.asset,
@@ -794,7 +806,9 @@ def get_asset_value_adjustment_map(filters):
 		.groupby(asset.name)
 	)
 
-	asset_with_value_adjustments = asset_with_value_adjustments.run(as_dict=True)
+	asset_with_value_adjustments = apply_dimension_filters(
+		asset_with_value_adjustments, asset, filters, ASSET_DIMENSIONS
+	).run(as_dict=True)
 
 	asset_value_adjustment_map = {}
 

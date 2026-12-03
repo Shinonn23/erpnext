@@ -5,11 +5,13 @@ import frappe
 from frappe import _
 from frappe.utils import add_days, flt
 
+from erpnext.accounts.report.dimension_filters import get_dimension_filters, get_full_balance_filters
 from erpnext.accounts.report.financial_statements import get_data, get_period_list
 from erpnext.accounts.utils import get_balance_on, get_fiscal_year
 
 
 def execute(filters=None):
+	filters = get_full_balance_filters(filters)
 	filters["filter_based_on"] = "Fiscal Year"
 	columns, data = [], []
 
@@ -263,6 +265,7 @@ def update_balances(
 
 def avg_ratio_balance(account_type, period_list, precision, filters):
 	avg_ratio = {}
+	dimensions = get_dimension_filters(filters)
 	for period in period_list:
 		opening_date = add_days(period["from_date"], -1)
 		closing_date = period["to_date"]
@@ -271,11 +274,13 @@ def avg_ratio_balance(account_type, period_list, precision, filters):
 			date=closing_date,
 			company=filters.company,
 			account_type=account_type,
+			report_dimension_filters=dimensions,
 		)
 		opening_balance = get_balance_on(
 			date=opening_date,
 			company=filters.company,
 			account_type=account_type,
+			report_dimension_filters=dimensions,
 		)
 		avg_ratio[period["key"]] = flt((flt(closing_balance) + flt(opening_balance)) / 2, precision=precision)
 

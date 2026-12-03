@@ -90,6 +90,16 @@ function get_filters() {
 			],
 			default: "Revenue",
 			reqd: 1,
+			on_change(report) {
+				if (
+					report.get_filter_value("type") === "Expense" &&
+					report.get_filter_value("sales_person")?.length
+				) {
+					report.set_filter_value("sales_person", []);
+				} else {
+					report.refresh();
+				}
+			},
 		},
 		{
 			fieldname: "with_upcoming_postings",
@@ -119,3 +129,8 @@ frappe.query_reports["Deferred Revenue and Expense"] = {
 		});
 	},
 };
+
+erpnext.utils.add_native_dimension_filters("Deferred Revenue and Expense");
+frappe.query_reports["Deferred Revenue and Expense"].filters.find(
+	(filter) => filter.fieldname === "sales_person"
+).depends_on = "eval:doc.type === 'Revenue'";

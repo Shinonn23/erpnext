@@ -72,3 +72,5 @@ frappe.query_reports["POS Register"] = {
 		return value;
 	},
 };
+
+erpnext.utils.add_native_dimension_filters("POS Register");
