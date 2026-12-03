@@ -63,3 +63,5 @@ frappe.query_reports[PL_REPORT_NAME]["filters"].push(
 );
 
 frappe.query_reports[PL_REPORT_NAME]["export_hidden_cols"] = true;
+
+erpnext.utils.add_native_dimension_filters("Profit and Loss Statement");

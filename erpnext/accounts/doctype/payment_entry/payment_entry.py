@@ -17,7 +17,11 @@ from pypika import Case
 from pypika.functions import Coalesce, Sum
 
 import erpnext
-from erpnext.accounts.doctype.accounting_dimension.accounting_dimension import get_dimensions
+from erpnext.accounts.doctype.accounting_dimension.accounting_dimension import (
+	company_uses_profit_and_loss_dimensions,
+	get_dimensions,
+	uses_posting_dimensions,
+)
 from erpnext.accounts.doctype.bank_account.bank_account import (
 	get_bank_account_details,
 	get_default_company_bank_account,
@@ -1492,6 +1496,12 @@ class PaymentEntry(AccountsController):
 			gle.setdefault("transaction_exchange_rate", self.transaction_exchange_rate)
 
 	def make_gl_entries(self, cancel=0, adv_adj=0):
+		if cancel and company_uses_profit_and_loss_dimensions(self.company):
+			# The posted voucher includes its advance entries. Reverse it once using the recorded rows.
+			make_reverse_gl_entries(voucher_type=self.doctype, voucher_no=self.name, adv_adj=adv_adj)
+			cancel_exchange_gain_loss_journal(frappe._dict(doctype=self.doctype, name=self.name))
+			return
+
 		gl_entries = self.build_gl_map()
 
 		merge_entries = frappe.get_single_value("Accounts Settings", "merge_similar_account_heads")
@@ -2501,17 +2511,15 @@ def get_outstanding_reference_documents(args, validate=False):
 		common_filter.append(ple.voucher_type == args["voucher_type"])
 		common_filter.append(ple.voucher_no == args["voucher_no"])
 
-	# Add cost center condition
-	if args.get("cost_center"):
-		condition += f" and cost_center={frappe.db.escape(args.get('cost_center'))}"
-		accounting_dimensions_filter.append(ple.cost_center == args.get("cost_center"))
+	if uses_posting_dimensions(args.get("party_account"), args.get("company")):
+		if args.get("cost_center"):
+			condition += f" and cost_center={frappe.db.escape(args.get('cost_center'))}"
+			accounting_dimensions_filter.append(ple.cost_center == args.get("cost_center"))
 
-	# dynamic dimension filters
-	active_dimensions = get_dimensions()[0]
-	for dim in active_dimensions:
-		if args.get(dim.fieldname):
-			condition += f" and {dim.fieldname}={frappe.db.escape(args.get(dim.fieldname))}"
-			accounting_dimensions_filter.append(ple[dim.fieldname] == args.get(dim.fieldname))
+		for dimension in get_dimensions()[0]:
+			if args.get(dimension.fieldname):
+				condition += f" and {dimension.fieldname}={frappe.db.escape(args.get(dimension.fieldname))}"
+				accounting_dimensions_filter.append(ple[dimension.fieldname] == args.get(dimension.fieldname))
 
 	date_fields_dict = {
 		"posting_date": ["from_posting_date", "to_posting_date"],

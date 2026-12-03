@@ -7,16 +7,19 @@ import copy
 import frappe
 from frappe import _
 from frappe.model.meta import get_field_precision
-from frappe.utils import cint, flt, formatdate, get_link_to_form, getdate, now
+from frappe.utils import cint, cstr, flt, formatdate, get_link_to_form, getdate, now
 from frappe.utils.caching import request_cache
 from frappe.utils.dashboard import cache_source
 
 import erpnext
 from erpnext.accounts.doctype.accounting_dimension.accounting_dimension import (
-	STANDARD_DIMENSIONS,
+	clear_excluded_posting_dimensions,
+	company_uses_profit_and_loss_dimensions,
 	get_accounting_dimensions,
 	get_checks_for_pl_and_bs_accounts,
 	get_dimensions,
+	get_standard_dimension_values,
+	uses_posting_dimensions,
 )
 from erpnext.accounts.doctype.accounting_dimension_filter.accounting_dimension_filter import (
 	get_dimension_filter_map,
@@ -37,7 +40,8 @@ def make_gl_entries(
 	from_repost=False,
 ):
 	if gl_map:
-		set_default_dimensions(gl_map)
+		if not cancel or not company_uses_profit_and_loss_dimensions(gl_map[0].company):
+			set_default_dimensions(gl_map)
 		if (
 			not cancel
 			and not cint(frappe.get_single_value("Accounts Settings", "use_legacy_budget_controller"))
@@ -73,6 +77,9 @@ def make_gl_entries(
 
 
 def make_acc_dimensions_offsetting_entry(gl_map):
+	# A P&L segment can have a net result without an offset on the balance sheet.
+	if company_uses_profit_and_loss_dimensions(gl_map[0].company):
+		return
 	accounting_dimensions_to_offset = get_accounting_dimensions_for_offsetting_entry(
 		gl_map, gl_map[0].company
 	)
@@ -194,6 +201,7 @@ def process_gl_map(gl_map, merge_entries=True, precision=None, from_repost=False
 	if not gl_map:
 		return []
 
+	clear_excluded_posting_dimensions(gl_map)
 	if gl_map[0].voucher_type != "Period Closing Voucher":
 		gl_map = distribute_gl_based_on_cost_center_allocation(gl_map, precision, from_repost)
 
@@ -219,7 +227,7 @@ def distribute_gl_based_on_cost_center_allocation(gl_map, precision=None, from_r
 	for d in gl_map:
 		cost_center = d.get("cost_center")
 
-		cost_center_allocation = get_cost_center_allocation_data(
+		cost_center_allocation = cost_center and get_cost_center_allocation_data(
 			gl_map[0]["company"], gl_map[0]["posting_date"], cost_center
 		)
 
@@ -277,20 +285,20 @@ def get_cost_center_allocation_data(company, posting_date, cost_center):
 
 def set_default_dimensions(gl_map):
 	dimensions, default_dimensions = get_dimensions()
-	if not dimensions or not default_dimensions:
-		return
-
-	for entry in gl_map:
-		company_defaults = default_dimensions.get(entry.company, {})
-		for dimension in dimensions:
-			fieldname = dimension.fieldname
-			if not entry.get(fieldname):
-				entry[fieldname] = company_defaults.get(fieldname)
+	if dimensions and default_dimensions:
+		for entry in gl_map:
+			company_defaults = default_dimensions.get(entry.company, {})
+			for dimension in dimensions:
+				fieldname = dimension.fieldname
+				if not entry.get(fieldname):
+					entry[fieldname] = company_defaults.get(fieldname)
+	clear_excluded_posting_dimensions(gl_map, [dimension.fieldname for dimension in dimensions])
 
 
 def merge_similar_entries(gl_map, precision=None):
 	merged_gl_map = []
 	accounting_dimensions = get_accounting_dimensions()
+	clear_excluded_posting_dimensions(gl_map, accounting_dimensions)
 	merge_properties = get_merge_properties(accounting_dimensions)
 
 	for entry in gl_map:
@@ -630,7 +638,10 @@ def make_round_off_gle(gl_map, debit_credit_diff, trx_cur_debit_credit_diff, pre
 	if has_opening_entry:
 		round_off_gle.update({"is_opening": "Yes"})
 
-	update_accounting_dimensions(round_off_gle)
+	if uses_posting_dimensions(account, round_off_gle.company):
+		update_accounting_dimensions(round_off_gle)
+	else:
+		clear_excluded_posting_dimensions([round_off_gle])
 	if not round_off_account_exists:
 		gl_map.append(round_off_gle)
 
@@ -664,16 +675,7 @@ def update_accounting_dimensions(round_off_gle):
 			):
 				round_off_gle[dimension.fieldname] = dimension.default_dimension
 
-	standard_dimensions = [dimension for dimension in STANDARD_DIMENSIONS if meta.has_field(dimension)]
-	if standard_dimensions:
-		values = (
-			frappe.db.get_value(
-				round_off_gle["voucher_type"], round_off_gle["voucher_no"], standard_dimensions, as_dict=1
-			)
-			or {}
-		)
-		for dimension in standard_dimensions:
-			round_off_gle[dimension] = values.get(dimension)
+	round_off_gle.update(get_standard_dimension_values(round_off_gle.voucher_type, round_off_gle.voucher_no))
 
 
 def get_round_off_account_and_cost_center(company, voucher_type, voucher_no, use_company_default=False):
@@ -726,16 +728,12 @@ def make_reverse_gl_entries(
 
 	immutable_ledger_enabled = is_immutable_ledger_enabled()
 
-	if not gl_entries:
-		gl_entry = frappe.qb.DocType("GL Entry")
-		gl_entries = (
-			frappe.qb.from_(gl_entry)
-			.select("*")
-			.where(gl_entry.voucher_type == voucher_type)
-			.where(gl_entry.voucher_no == voucher_no)
-			.where(gl_entry.is_cancelled == 0)
-			.for_update()
-		).run(as_dict=1)
+	if gl_entries:
+		first_entry = gl_entries[0]
+		if not first_entry.get("name") and company_uses_profit_and_loss_dimensions(first_entry.company):
+			gl_entries = _get_posted_entries_for_reversal(gl_entries, partial_cancel)
+	else:
+		gl_entries = _get_original_gl_entries(voucher_type, voucher_no)
 
 	if gl_entries:
 		create_payment_ledger_entry(
@@ -745,17 +743,7 @@ def make_reverse_gl_entries(
 			update_outstanding=update_outstanding,
 			partial_cancel=partial_cancel,
 		)
-		validate_accounting_period(gl_entries)
-
-		is_opening = any(d.get("is_opening") == "Yes" for d in gl_entries)
-
-		if immutable_ledger_enabled:
-			validation_date = posting_date or frappe.form_dict.get("posting_date") or getdate()
-		else:
-			validation_date = posting_date if posting_date else gl_entries[0]["posting_date"]
-
-		check_freezing_date(validation_date, gl_entries[0]["company"], adv_adj)
-		validate_against_pcv(is_opening, validation_date, gl_entries[0]["company"])
+		_validate_reversal_dates(gl_entries, posting_date, immutable_ledger_enabled, adv_adj)
 
 		if partial_cancel:
 			# Partial cancel is only used by `Advance` in separate account feature.
@@ -829,6 +817,76 @@ def make_reverse_gl_entries(
 				make_entry(new_gle, adv_adj, "Yes")
 
 
+def _validate_reversal_dates(gl_entries, posting_date, immutable_ledger_enabled, adv_adj):
+	first_entry = gl_entries[0]
+	if not company_uses_profit_and_loss_dimensions(first_entry.company):
+		validate_accounting_period(gl_entries)
+		is_opening = any(entry.get("is_opening") == "Yes" for entry in gl_entries)
+		if immutable_ledger_enabled:
+			validation_date = posting_date or frappe.form_dict.get("posting_date") or getdate()
+		else:
+			validation_date = posting_date or first_entry.posting_date
+		check_freezing_date(validation_date, first_entry.company, adv_adj)
+		validate_against_pcv(is_opening, validation_date, first_entry.company)
+		return
+
+	# A payment and its advance allocations can have different posting dates.
+	period_entries = {
+		(entry.company, entry.voucher_type, getdate(entry.posting_date)): entry for entry in gl_entries
+	}
+	for entry in period_entries.values():
+		validate_accounting_period([entry])
+
+	if immutable_ledger_enabled:
+		posting_date = posting_date or frappe.form_dict.get("posting_date") or getdate()
+
+	posting_date = getdate(posting_date) if posting_date else None
+	opening_companies = {entry.company for entry in gl_entries if entry.get("is_opening") == "Yes"}
+	first_reversal_date_by_company = {}
+	for company, _voucher_type, original_date in period_entries:
+		reversal_date = posting_date or original_date
+		first_reversal_date_by_company[company] = min(
+			first_reversal_date_by_company.get(company, reversal_date), reversal_date
+		)
+	for company, reversal_date in first_reversal_date_by_company.items():
+		check_freezing_date(reversal_date, company, adv_adj)
+		validate_against_pcv(company in opening_companies, reversal_date, company)
+
+
+def _get_original_gl_entries(voucher_type, voucher_no):
+	gl_entry = frappe.qb.DocType("GL Entry")
+	return (
+		frappe.qb.from_(gl_entry)
+		.select("*")
+		.where(gl_entry.voucher_type == voucher_type)
+		.where(gl_entry.voucher_no == voucher_no)
+		.where(gl_entry.is_cancelled == 0)
+		.for_update()
+	).run(as_dict=1)
+
+
+def _get_posted_entries_for_reversal(gl_entries, partial_cancel):
+	"""Reverse the original amounts and dimensions even if the policy changed after posting."""
+	first_entry = gl_entries[0]
+	posted = _get_original_gl_entries(first_entry.voucher_type, first_entry.voucher_no)
+	if partial_cancel:
+		fields = (
+			"account",
+			"party_type",
+			"party",
+			"against_voucher_type",
+			"against_voucher",
+			"voucher_detail_no",
+		)
+	elif first_entry.against_voucher_type == "Process Deferred Accounting":
+		fields = ("against_voucher_type", "against_voucher", "voucher_detail_no", "posting_date")
+	else:
+		return posted
+
+	requested = {tuple(cstr(entry.get(field)) for field in fields) for entry in gl_entries}
+	return [entry for entry in posted if tuple(cstr(entry.get(field)) for field in fields) in requested]
+
+
 def check_freezing_date(posting_date, company, adv_adj=False):
 	"""
 	Nobody can do GL Entries where posting date is before freezing date
@@ -895,6 +953,8 @@ def set_as_cancel(voucher_type, voucher_no):
 
 
 def validate_allowed_dimensions(gl_entry, dimension_filter_map):
+	if not dimension_filter_map or not uses_posting_dimensions(gl_entry.account, gl_entry.company):
+		return
 	for key, value in dimension_filter_map.items():
 		dimension = key[0]
 		account = key[1]

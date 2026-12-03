@@ -33,10 +33,16 @@ from erpnext.accounts.doctype.financial_report_template.financial_report_validat
 	DependencyValidator,
 	get_valid_api_method,
 )
+from erpnext.accounts.report.dimension_filters import (
+	ADDITIONAL_NATIVE_DIMENSIONS,
+	NATIVE_DIMENSIONS,
+	apply_dimension_filters,
+)
 from erpnext.accounts.report.financial_statements import (
 	get_columns,
 	get_cost_centers_with_children,
 	get_period_list,
+	use_account_closing_balance,
 )
 from erpnext.accounts.utils import get_children, get_currency_precision
 
@@ -547,7 +553,7 @@ class FinancialQueryBuilder:
 		"""
 		self.ignore_opening_entries = False
 
-		if frappe.get_single_value("Accounts Settings", "ignore_account_closing_balance"):
+		if not use_account_closing_balance(self.filters):
 			return self._get_opening_balances_from_gl(accounts)
 
 		first_period_start = getdate(self.periods[0]["from_date"])
@@ -775,7 +781,7 @@ class FinancialQueryBuilder:
 
 		dimensions = get_accounting_dimensions(as_list=False)
 		for dimension in dimensions:
-			if self.filters.get(dimension.fieldname):
+			if dimension.fieldname not in NATIVE_DIMENSIONS and self.filters.get(dimension.fieldname):
 				if frappe.get_cached_value("DocType", dimension.document_type, "is_tree"):
 					self.filters[dimension.fieldname] = get_dimension_with_children(
 						dimension.document_type, self.filters.get(dimension.fieldname)
@@ -783,7 +789,7 @@ class FinancialQueryBuilder:
 
 				query = query.where(table[dimension.fieldname].isin(self.filters.get(dimension.fieldname)))
 
-		return query
+		return apply_dimension_filters(query, table, self.filters, fields=ADDITIONAL_NATIVE_DIMENSIONS)
 
 	def _execute_with_permissions(self, query, doctype):
 		from frappe.desk.reportview import build_match_conditions

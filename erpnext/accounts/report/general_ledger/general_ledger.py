@@ -9,14 +9,24 @@ from frappe.utils import cstr, getdate
 
 from erpnext import get_company_currency, get_default_company
 from erpnext.accounts.doctype.accounting_dimension.accounting_dimension import (
+	company_uses_profit_and_loss_dimensions,
 	get_accounting_dimensions,
 	get_dimension_with_children,
+	get_posting_dimension_fields,
 )
 from erpnext.accounts.ledger_permissions import (
 	_ledger_query_permission_context,
 	check_ledger_voucher_permissions,
 )
-from erpnext.accounts.report.financial_statements import get_cost_centers_with_children
+from erpnext.accounts.report.dimension_filters import (
+	ADDITIONAL_NATIVE_DIMENSIONS,
+	NATIVE_DIMENSIONS,
+	get_dimension_filters,
+)
+from erpnext.accounts.report.financial_statements import (
+	get_cost_centers_with_children,
+	snapshot_has_dimension_columns,
+)
 from erpnext.accounts.report.utils import convert_to_presentation_currency, get_currency
 from erpnext.accounts.utils import get_account_currency
 
@@ -39,7 +49,7 @@ def execute(filters=None):
 	if filters and filters.get("print_in_account_currency") and not filters.get("account"):
 		frappe.throw(_("Select an account to print in account currency"))
 
-	for acc in frappe.db.sql("""select name, is_group from tabAccount""", as_dict=1):
+	for acc in frappe.db.sql("""select name, is_group, report_type from tabAccount""", as_dict=1):
 		account_details.setdefault(acc.name, acc)
 
 	if filters.get("party"):
@@ -89,11 +99,15 @@ def validate_filters(filters, account_details):
 	if filters.from_date > filters.to_date:
 		frappe.throw(_("From Date must be before To Date"))
 
-	for dimension in ("project", "department", "territory", "sales_person"):
+	for dimension in ("project", *ADDITIONAL_NATIVE_DIMENSIONS):
 		if filters.get(dimension):
 			if dimension != "project" and not frappe.db.has_column("GL Entry", dimension):
-				frappe.throw(_("{0} is not configured on GL Entry").format(_(dimension.replace("_", " ").title())))
-			filters[dimension] = frappe.parse_json(filters.get(dimension))
+				frappe.throw(
+					_("{0} is not configured on GL Entry").format(_(dimension.replace("_", " ").title()))
+				)
+			if dimension == "project":
+				filters[dimension] = frappe.parse_json(filters.get(dimension))
+	filters.update(get_dimension_filters(filters, fields=ADDITIONAL_NATIVE_DIMENSIONS))
 
 	if filters.get("cost_center"):
 		filters.cost_center = frappe.parse_json(filters.get("cost_center"))
@@ -151,9 +165,7 @@ def set_account_currency(filters):
 
 
 def get_result(filters, account_details):
-	accounting_dimensions = []
-	if filters.get("include_dimensions"):
-		accounting_dimensions = get_accounting_dimensions()
+	accounting_dimensions = get_additional_dimension_fields() if filters.get("include_dimensions") else []
 
 	gl_entries = get_gl_entries(filters, accounting_dimensions)
 
@@ -318,7 +330,7 @@ def get_conditions(filters):
 	else:
 		conditions.append("posting_date <=%(to_date)s")
 
-	for dimension in ("project", "department", "territory", "sales_person"):
+	for dimension in ("project", *ADDITIONAL_NATIVE_DIMENSIONS):
 		if filters.get(dimension):
 			conditions.append(f"{dimension} in %({dimension})s")
 
@@ -353,7 +365,11 @@ def get_conditions(filters):
 	if accounting_dimensions:
 		for dimension in accounting_dimensions:
 			# Ignore 'Finance Book' set up as dimension in below logic, as it is already handled in above section
-			if not dimension.disabled and dimension.document_type != "Finance Book":
+			if (
+				not dimension.disabled
+				and dimension.document_type != "Finance Book"
+				and dimension.fieldname not in NATIVE_DIMENSIONS
+			):
 				if filters.get(dimension.fieldname):
 					if frappe.get_cached_value("DocType", dimension.document_type, "is_tree"):
 						filters[dimension.fieldname] = get_dimension_with_children(
@@ -429,6 +445,9 @@ def get_data_with_opening_closing(filters, account_details, accounting_dimension
 
 	data = []
 
+	if company_uses_profit_and_loss_dimensions(filters.company):
+		gl_entries = restrict_dimensions_to_profit_and_loss(gl_entries, account_details, filters)
+
 	set_bill_no(gl_entries)
 
 	gle_map = initialize_gle_map(gl_entries, filters)
@@ -480,6 +499,23 @@ def get_data_with_opening_closing(filters, account_details, accounting_dimension
 	add_total_to_data(totals, "closing")
 
 	return data
+
+
+def restrict_dimensions_to_profit_and_loss(gl_entries, account_details, filters):
+	dimensions = get_posting_dimension_fields()
+	filtered = any(filters.get(fieldname) for fieldname in dimensions)
+	entries = []
+
+	for entry in gl_entries:
+		account = account_details.get(entry.account)
+		if not account or account.report_type != "Profit and Loss":
+			if filtered:
+				continue
+			for fieldname in dimensions:
+				entry.pop(fieldname, None)
+		entries.append(entry)
+
+	return entries
 
 
 def get_totals_dict():
@@ -611,7 +647,9 @@ def get_accountwise_gle(filters, accounting_dimensions, gl_entries, gle_map):
 					for dim in accounting_dimensions:
 						keylist.append(gle.get(dim))
 					keylist.append(gle.get("cost_center"))
-					keylist.extend(gle.get(dim) for dim in ("project", "department", "territory", "sales_person"))
+					keylist.extend(
+						gle.get(dim) for dim in ("project", "department", "territory", "sales_person")
+					)
 
 				key = tuple(keylist)
 				if key not in consolidated_gle:
@@ -826,9 +864,10 @@ def get_columns(filters):
 			)
 
 		for dim in get_accounting_dimensions(as_list=False):
-			columns.append(
-				{"label": _(dim.label), "options": dim.label, "fieldname": dim.fieldname, "width": 100}
-			)
+			if dim.fieldname not in (*NATIVE_DIMENSIONS, "project"):
+				columns.append(
+					{"label": _(dim.label), "options": dim.label, "fieldname": dim.fieldname, "width": 100}
+				)
 		columns.append(
 			{"label": _("Cost Center"), "options": "Cost Center", "fieldname": "cost_center", "width": 100}
 		)
@@ -863,6 +902,8 @@ def execute_snapshot_report(filters):
 	from frappe.database.duckdb.database import get_latest_sync
 
 	if conn := get_latest_sync("GL Entry"):
+		if not snapshot_has_dimension_columns(conn, ADDITIONAL_NATIVE_DIMENSIONS):
+			return execute(filters)
 		return _execute_with_duckdb_conn(filters, conn)
 
 	frappe.throw(_("General Ledger requires {0} to be synced to DuckDB").format(frappe.bold("GL Entry")))
@@ -877,7 +918,7 @@ def _execute_with_duckdb_conn(filters, conn):
 	if filters.get("print_in_account_currency") and not filters.get("account"):
 		frappe.throw(_("Select an account to print in account currency"))
 
-	for acc in frappe.get_all("Account", fields=["name", "is_group"]):
+	for acc in frappe.get_all("Account", fields=["name", "is_group", "report_type"]):
 		account_details.setdefault(acc.name, acc)
 
 	if filters.get("party"):
@@ -892,13 +933,15 @@ def _execute_with_duckdb_conn(filters, conn):
 
 
 def get_result_duckdb(filters, account_details, conn):
-	accounting_dimensions = []
-	if filters.get("include_dimensions"):
-		accounting_dimensions = get_accounting_dimensions()
+	accounting_dimensions = get_additional_dimension_fields() if filters.get("include_dimensions") else []
 
 	gl_entries = get_gl_entries_duckdb(filters, accounting_dimensions, conn)
 	data = get_data_with_opening_closing(filters, account_details, accounting_dimensions, gl_entries)
 	return get_result_as_list(data, filters)
+
+
+def get_additional_dimension_fields():
+	return [field for field in get_accounting_dimensions() if field not in (*NATIVE_DIMENSIONS, "project")]
 
 
 def _standard_dimension_selects():
@@ -1110,7 +1153,7 @@ def _build_gl_conditions_duckdb(filters):
 		conditions.append("posting_date <= ?")
 	params.append(filters.to_date)
 
-	for dimension in ("project", "department", "territory", "sales_person"):
+	for dimension in ("project", *ADDITIONAL_NATIVE_DIMENSIONS):
 		if values := filters.get(dimension):
 			conditions.append(f"{dimension} IN ({', '.join(['?'] * len(values))})")
 			params.extend(values)
@@ -1142,7 +1185,11 @@ def _build_gl_conditions_duckdb(filters):
 	accounting_dimensions_list = get_accounting_dimensions(as_list=False)
 	if accounting_dimensions_list:
 		for dimension in accounting_dimensions_list:
-			if not dimension.disabled and dimension.document_type != "Finance Book":
+			if (
+				not dimension.disabled
+				and dimension.document_type != "Finance Book"
+				and dimension.fieldname not in NATIVE_DIMENSIONS
+			):
 				if filters.get(dimension.fieldname):
 					if frappe.get_cached_value("DocType", dimension.document_type, "is_tree"):
 						filters[dimension.fieldname] = get_dimension_with_children(

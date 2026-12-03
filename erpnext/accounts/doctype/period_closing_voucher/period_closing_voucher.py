@@ -342,11 +342,12 @@ class PeriodClosingVoucher(AccountsController):
 		else:
 			process_gl_and_closing_entries(self)
 
-	def get_pcv_gl_entries(self):
+	def get_pcv_gl_entries(self, pl_account_balances=None):
 		self.pl_accounts_reverse_gle = []
 		self.closing_account_gle = []
 
-		pl_account_balances = self.get_account_balances_based_on_dimensions(report_type="Profit and Loss")
+		if pl_account_balances is None:
+			pl_account_balances = self.get_account_balances_based_on_dimensions(report_type="Profit and Loss")
 		for dimensions, account_balances in pl_account_balances.items():
 			for acc, balances in account_balances.items():
 				balance_in_company_currency = flt(balances.debit) - flt(balances.credit)
@@ -443,19 +444,7 @@ class PeriodClosingVoucher(AccountsController):
 		return acc_bal_dict
 
 	def get_accounting_dimension_fields(self):
-		default_dimensions = [
-			"cost_center",
-			"finance_book",
-			"project",
-			"department",
-			"territory",
-			"sales_person",
-		]
-		self.accounting_dimension_fields = [
-			fieldname
-			for fieldname in dict.fromkeys(default_dimensions + get_accounting_dimensions())
-			if frappe.db.has_column("GL Entry", fieldname)
-		]
+		self.accounting_dimension_fields = get_gl_entry_dimension_fields()
 
 	def get_gl_entries_for_current_period(self, report_type, only_opening_entries=False, as_iterator=False):
 		date_condition = ""
@@ -536,9 +525,11 @@ class PeriodClosingVoucher(AccountsController):
 	def get_key(self, gle):
 		return tuple([gle.get(dimension) for dimension in self.accounting_dimension_fields])
 
-	def get_account_closing_balances(self):
+	def get_account_closing_balances(self, balance_sheet_account_balances=None):
 		pl_closing_entries = self.get_closing_entries_for_pl_accounts()
-		bs_closing_entries = self.get_closing_entries_for_balance_sheet_accounts()
+		bs_closing_entries = self.get_closing_entries_for_balance_sheet_accounts(
+			balance_sheet_account_balances
+		)
 		closing_entries_for_closing_account = self.get_closing_entries_for_closing_account()
 		closing_entries = pl_closing_entries + bs_closing_entries + closing_entries_for_closing_account
 		return closing_entries
@@ -558,11 +549,12 @@ class PeriodClosingVoucher(AccountsController):
 
 		return closing_entries
 
-	def get_closing_entries_for_balance_sheet_accounts(self):
+	def get_closing_entries_for_balance_sheet_accounts(self, balance_sheet_account_balances=None):
 		closing_entries = []
-		balance_sheet_account_balances = self.get_account_balances_based_on_dimensions(
-			report_type="Balance Sheet"
-		)
+		if balance_sheet_account_balances is None:
+			balance_sheet_account_balances = self.get_account_balances_based_on_dimensions(
+				report_type="Balance Sheet"
+			)
 
 		for dimensions, account_balances in balance_sheet_account_balances.items():
 			for acc, balances in account_balances.items():
@@ -629,6 +621,15 @@ class PeriodClosingVoucher(AccountsController):
 			"GL Entry",
 			{"voucher_type": "Period Closing Voucher", "voucher_no": self.name, "is_cancelled": 0},
 		)
+
+
+def get_gl_entry_dimension_fields():
+	default_dimensions = ["cost_center", "finance_book", "project", "department", "territory", "sales_person"]
+	return [
+		fieldname
+		for fieldname in dict.fromkeys(default_dimensions + get_accounting_dimensions())
+		if frappe.db.has_column("GL Entry", fieldname)
+	]
 
 
 def process_gl_and_closing_entries(doc):

@@ -54,3 +54,9 @@ frappe.query_reports["Asset Depreciations and Balances"] = {
 		},
 	],
 };
+
+erpnext.utils.add_native_dimension_filters("Asset Depreciations and Balances", [
+	"cost_center",
+	"department",
+	"territory",
+]);

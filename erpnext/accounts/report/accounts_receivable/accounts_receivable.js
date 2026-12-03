@@ -133,13 +133,13 @@ frappe.query_reports["Accounts Receivable"] = {
 		},
 		{
 			fieldname: "sales_person",
-			label: __("Sales Person"),
+			label: __("Sales Team Member"),
 			fieldtype: "Link",
 			options: "Sales Person",
 		},
 		{
 			fieldname: "territory",
-			label: __("Territory"),
+			label: __("Customer Territory"),
 			fieldtype: "MultiSelectList",
 			options: "Territory",
 			get_data: function (txt) {
@@ -213,7 +213,10 @@ frappe.query_reports["Accounts Receivable"] = {
 	},
 };
 
-erpnext.utils.add_dimensions("Accounts Receivable", 9);
+erpnext.utils.add_balance_report_dimension_filters("Accounts Receivable", 9, {
+	territory: "posting_territory",
+	sales_person: "posting_sales_person",
+});
 
 function get_party_type_options() {
 	let options = [];

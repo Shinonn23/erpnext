@@ -63,3 +63,9 @@ frappe.query_reports["Item-wise Purchase Register"] = {
 		return value;
 	},
 };
+
+erpnext.utils.add_native_dimension_filters("Item-wise Purchase Register", [
+	"cost_center",
+	"department",
+	"territory",
+]);

@@ -7,6 +7,7 @@ from frappe.model.document import Document
 from frappe.utils import cint, cstr, flt
 
 from erpnext.accounts.doctype.accounting_dimension.accounting_dimension import (
+	clear_excluded_posting_dimensions,
 	get_accounting_dimensions,
 )
 from erpnext.exceptions import ReportingCurrencyExchangeNotFoundError
@@ -51,6 +52,7 @@ def make_closing_entries(closing_entries, voucher_name, company, closing_date):
 
 	previous_closing_entries = get_previous_closing_entries(company, closing_date, accounting_dimensions)
 	combined_entries = closing_entries + previous_closing_entries
+	clear_excluded_posting_dimensions(combined_entries, accounting_dimensions)
 
 	merged_entries = aggregate_with_last_account_closing_balance(combined_entries, accounting_dimensions)
 

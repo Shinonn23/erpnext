@@ -99,4 +99,7 @@ frappe.query_reports["Supplier Ledger Summary"] = {
 	],
 };
 
-erpnext.utils.add_dimensions("Supplier Ledger Summary", 11);
+erpnext.utils.add_balance_report_dimension_filters("Supplier Ledger Summary", 11, {
+	territory: "posting_territory",
+	sales_person: "posting_sales_person",
+});

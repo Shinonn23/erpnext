@@ -10,6 +10,7 @@ from erpnext.accounts.doctype.financial_report_template.financial_report_engine 
 	FinancialReportEngine,
 	get_xlsx_styles,  #! DO NOT REMOVE - hook for styling
 )
+from erpnext.accounts.report.dimension_filters import get_dimension_filters, get_full_balance_filters
 from erpnext.accounts.report.financial_statements import (
 	accumulate_values_into_parents,
 	add_total_row,
@@ -26,10 +27,13 @@ from erpnext.accounts.report.financial_statements import (
 	get_filtered_list_for_consolidated_report,
 	get_period_keys_for_total,
 	prepare_data,
+	snapshot_has_dimension_columns,
+	use_account_closing_balance,
 )
 
 
 def execute(filters=None):
+	filters = get_full_balance_filters(filters)
 	if filters and filters.report_template:
 		return FinancialReportEngine().execute(filters)
 
@@ -291,8 +295,16 @@ def get_chart_data(filters, chart_columns, asset, liability, equity, currency):
 def execute_snapshot_report(filters):
 	from frappe.database.duckdb.database import get_latest_sync
 
+	filters = get_full_balance_filters(filters)
 	if not (conn := get_latest_sync("GL Entry")):
 		frappe.throw(_("Balance Sheet requires {0} to be synced to DuckDB").format(frappe.bold("GL Entry")))
+
+	if (
+		filters.get("report_template")
+		or filters.get("group_by_dimension")
+		or not snapshot_has_dimension_columns(conn, get_dimension_filters(filters))
+	):
+		return execute(filters)
 
 	period_list = build_period_list(filters)
 	filters.period_start_date = period_list[0]["year_start_date"]
@@ -401,8 +413,7 @@ def _load_gl_entries_duckdb(conn, filters, period_list, accounts, gl_entries_by_
 	opening_from_date = None
 	ignore_opening_entries = False
 
-	ignore_closing_balances = frappe.get_single_value("Accounts Settings", "ignore_account_closing_balance")
-	if not ignore_closing_balances:
+	if use_account_closing_balance(filters):
 		last_pcv_list = frappe.db.get_all(
 			"Period Closing Voucher",
 			filters={

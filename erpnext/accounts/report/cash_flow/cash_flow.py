@@ -20,6 +20,12 @@ from erpnext.accounts.doctype.financial_report_template.financial_report_engine 
 	FinancialReportEngine,
 	get_xlsx_styles,  #! DO NOT REMOVE - hook for styling
 )
+from erpnext.accounts.report.dimension_filters import (
+	ADDITIONAL_NATIVE_DIMENSIONS,
+	NATIVE_DIMENSIONS,
+	apply_dimension_filters,
+	get_full_balance_filters,
+)
 from erpnext.accounts.report.financial_statements import (
 	build_period_list,
 	get_columns,
@@ -36,6 +42,7 @@ from erpnext.accounts.utils import get_fiscal_year
 
 
 def execute(filters=None):
+	filters = get_full_balance_filters(filters)
 	if filters and filters.report_template:
 		return FinancialReportEngine().execute(filters)
 
@@ -286,11 +293,13 @@ def get_account_type_based_gl_data(company, filters=None):
 
 	# accounting dimension filters selected in the filter bar
 	for dimension in get_accounting_dimensions(as_list=False):
-		if filters.get(dimension.fieldname):
+		if dimension.fieldname not in NATIVE_DIMENSIONS and filters.get(dimension.fieldname):
 			values = filters[dimension.fieldname]
 			if frappe.get_cached_value("DocType", dimension.document_type, "is_tree"):
 				values = get_dimension_with_children(dimension.document_type, values)
 			query = query.where(gl[dimension.fieldname].isin(values))
+
+	query = apply_dimension_filters(query, gl, filters, fields=ADDITIONAL_NATIVE_DIMENSIONS)
 
 	# apply permission filters
 	from frappe.desk.reportview import build_match_conditions

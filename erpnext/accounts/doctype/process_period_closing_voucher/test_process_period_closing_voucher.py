@@ -4,6 +4,9 @@
 import frappe
 from frappe.utils import today
 
+from erpnext.accounts.doctype.accounting_dimension.accounting_dimension import (
+	company_uses_profit_and_loss_dimensions,
+)
 from erpnext.accounts.doctype.journal_entry.test_journal_entry import make_journal_entry
 from erpnext.accounts.doctype.process_period_closing_voucher.process_period_closing_voucher import (
 	process_individual_date,
@@ -130,9 +133,12 @@ class TestProcessPeriodClosingVoucher(ERPNextTestSuite):
 		process_individual_date(ppcv.name, row_name, today(), rpt_type, parentfield)
 		bal = frappe.parse_json(self.get_processing_date_closing_balance(row_name))
 		self.assertEqual(len(bal), 1)
+		balance_sheet_cost_center = (
+			None if company_uses_profit_and_loss_dimensions(self.company) else "_Test Cost Center - _TC"
+		)
 		expected_bs = {
 			"account": "Debtors - _TC",
-			"cost_center": "_Test Cost Center - _TC",
+			"cost_center": balance_sheet_cost_center,
 			"debit": 120.0,
 			"credit": 0.0,
 			"debit_in_account_currency": 120.0,
@@ -153,7 +159,7 @@ class TestProcessPeriodClosingVoucher(ERPNextTestSuite):
 		opening_cash = next(x for x in bal if x["account"] == "Cash - _TC")
 		expected_opening_cash = {
 			"account": "Cash - _TC",
-			"cost_center": "_Test Cost Center - _TC",
+			"cost_center": balance_sheet_cost_center,
 			"debit": 10.0,
 			"credit": 0.0,
 			"debit_in_account_currency": 10.0,
@@ -167,7 +173,7 @@ class TestProcessPeriodClosingVoucher(ERPNextTestSuite):
 		opening_debtors = next(x for x in bal if x["account"] == "Debtors - _TC")
 		expected_opening_debtors = {
 			"account": "Debtors - _TC",
-			"cost_center": "_Test Cost Center - _TC",
+			"cost_center": balance_sheet_cost_center,
 			"debit": 0.0,
 			"credit": 10.0,
 			"debit_in_account_currency": 0.0,

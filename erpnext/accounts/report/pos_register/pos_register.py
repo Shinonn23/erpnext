@@ -6,6 +6,7 @@ import frappe
 from frappe import _
 
 from erpnext.accounts.report.sales_register.sales_register import get_mode_of_payments
+from erpnext.accounts.report.utils import get_dimension_sql_conditions
 
 
 def execute(filters=None):
@@ -47,6 +48,7 @@ def execute(filters=None):
 
 def get_pos_entries(filters, group_by_field):
 	conditions = get_conditions(filters)
+	dimensions, values = get_dimension_sql_conditions(filters, "p")
 	order_by = "p.posting_date"
 	select_mop_field, from_sales_invoice_payment, group_by_mop_condition = "", "", ""
 	if group_by_field == "mode_of_payment":
@@ -72,11 +74,11 @@ def get_pos_entries(filters, group_by_field):
 		WHERE
 			p.docstatus = 1 and
 			{group_by_mop_condition}
-			{conditions}
+			{conditions}{dimensions}
 		ORDER BY
 			{order_by}
 		""",
-		filters,
+		{**filters, **values},
 		as_dict=1,
 	)
 

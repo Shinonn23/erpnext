@@ -9,7 +9,11 @@ from frappe.query_builder import Criterion
 from frappe.query_builder.functions import IfNull
 from pypika.terms import Bracket, LiteralValue
 
+from erpnext.accounts.doctype.accounting_dimension.accounting_dimension import (
+	company_uses_profit_and_loss_dimensions,
+)
 from erpnext.accounts.ledger_permissions import check_ledger_voucher_permissions
+from erpnext.accounts.report.dimension_filters import apply_dimension_filters
 
 
 class PaymentLedger:
@@ -158,6 +162,8 @@ class PaymentLedger:
 
 		# fetch data from table
 		query = qb.from_(ple).select(ple.star).where(ple.delinked == 0).where(Criterion.all(self.conditions))
+		if not company_uses_profit_and_loss_dimensions(self.filters.company):
+			query = apply_dimension_filters(query, ple, self.filters)
 
 		from frappe.desk.reportview import build_match_conditions
 

@@ -105,3 +105,5 @@ frappe.query_reports["Consolidated Trial Balance"] = {
 	parent_field: "parent_account",
 	initial_depth: 3,
 };
+
+erpnext.utils.add_balance_report_dimension_filters("Consolidated Trial Balance");

@@ -6,6 +6,8 @@ from frappe import _, qb
 from frappe.query_builder import Criterion
 from frappe.query_builder.custom import ConstantColumn
 
+from erpnext.accounts.report.dimension_filters import get_dimension_filters
+
 
 def execute(filters: dict | None = None):
 	"""Return columns and data for the report.
@@ -101,6 +103,7 @@ def get_active_vouchers_for_period(filters: dict | None = None) -> list[dict]:
 		ple = qb.DocType("Payment Ledger Entry")
 
 		qb_filters = build_query_filters(filters)
+		dimension_filters = get_dimension_filters(filters)
 
 		gl_vouchers = (
 			qb.from_(gle)
@@ -113,7 +116,11 @@ def get_active_vouchers_for_period(filters: dict | None = None) -> list[dict]:
 				& gle.company.eq(filters.company)
 				& gle.posting_date[filters.from_date : filters.to_date]
 			)
-			.where(Criterion.all(qb_filters))
+			.where(
+				Criterion.all(
+					[*qb_filters, *(gle[field].isin(values) for field, values in dimension_filters.items())]
+				)
+			)
 			.run(as_dict=True)
 		)
 
@@ -128,7 +135,11 @@ def get_active_vouchers_for_period(filters: dict | None = None) -> list[dict]:
 				& ple.company.eq(filters.company)
 				& ple.posting_date[filters.from_date : filters.to_date]
 			)
-			.where(Criterion.all(qb_filters))
+			.where(
+				Criterion.all(
+					[*qb_filters, *(ple[field].isin(values) for field, values in dimension_filters.items())]
+				)
+			)
 			.run(as_dict=True)
 		)
 

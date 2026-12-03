@@ -8,12 +8,14 @@ from frappe.query_builder.functions import Sum
 from frappe.utils import cint, flt
 
 from erpnext.accounts.ledger_permissions import check_ledger_voucher_permissions
+from erpnext.accounts.report.dimension_filters import apply_dimension_filters, get_full_balance_filters
 from erpnext.accounts.report.general_ledger.general_ledger import get_accounts_with_children
 from erpnext.accounts.report.trial_balance.trial_balance import validate_filters
 from erpnext.accounts.utils import get_currency_precision
 
 
 def execute(filters=None):
+	filters = get_full_balance_filters(filters)
 	validate_filters(filters)
 
 	show_party_name = is_party_name_visible(filters)
@@ -127,7 +129,7 @@ def check_party_ledger_sources(filters, account_filter):
 		query = query.where(gle.party == filters.party)
 	if account_filter:
 		query = query.where(gle.account.isin(account_filter))
-	check_ledger_voucher_permissions(query.run(as_dict=True))
+	check_ledger_voucher_permissions(apply_dimension_filters(query, gle, filters).run(as_dict=True))
 
 
 def get_opening_balances(filters, account_filter=None):
@@ -156,7 +158,7 @@ def get_opening_balances(filters, account_filter=None):
 	if account_filter:
 		query = query.where(GL_Entry.account.isin(account_filter))
 
-	gle = query.run(as_dict=True)
+	gle = apply_dimension_filters(query, GL_Entry, filters).run(as_dict=True)
 
 	opening = frappe._dict()
 	for d in gle:
@@ -191,7 +193,7 @@ def get_balances_within_period(filters, account_filter=None):
 	if account_filter:
 		query = query.where(GL_Entry.account.isin(account_filter))
 
-	gle = query.run(as_dict=True)
+	gle = apply_dimension_filters(query, GL_Entry, filters).run(as_dict=True)
 
 	balances_within_period = frappe._dict()
 	for d in gle:

@@ -49,3 +49,5 @@ function get_filters() {
 frappe.query_reports["Invalid Ledger Entries"] = {
 	filters: get_filters(),
 };
+
+erpnext.utils.add_native_dimension_filters("Invalid Ledger Entries");

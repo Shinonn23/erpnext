@@ -8,7 +8,11 @@ from frappe.query_builder import Criterion
 from frappe.query_builder.functions import Abs
 from frappe.utils import flt, getdate
 
+from erpnext.accounts.doctype.accounting_dimension.accounting_dimension import (
+	company_uses_profit_and_loss_dimensions,
+)
 from erpnext.accounts.report.accounts_receivable.accounts_receivable import ReceivablePayableReport
+from erpnext.accounts.report.dimension_filters import apply_dimension_filters
 
 
 def execute(filters=None):
@@ -180,8 +184,9 @@ def get_entries(filters):
 		)
 		.where(Criterion.all(conditions))
 	)
-	res = query.run(as_dict=True)
-	return res
+	if not company_uses_profit_and_loss_dimensions(filters.company):
+		query = apply_dimension_filters(query, ple, filters)
+	return query.run(as_dict=True)
 
 
 def get_invoice_posting_date_map(filters):

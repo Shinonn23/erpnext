@@ -321,6 +321,12 @@ erpnext.financial_statements = {
 			report = data.account_type == "Payable" ? "Accounts Payable" : "Accounts Receivable";
 			frappe.route_options["party_account"] = data.account;
 			frappe.route_options["report_date"] = data.year_end_date;
+			for (const fieldname of ["territory", "sales_person"]) {
+				if (frappe.route_options[fieldname]) {
+					frappe.route_options[`posting_${fieldname}`] = frappe.route_options[fieldname];
+					delete frappe.route_options[fieldname];
+				}
+			}
 		}
 
 		frappe.set_route("query-report", report);
@@ -399,14 +405,20 @@ erpnext.financial_statements = {
 	},
 
 	get_accounting_dimension_options: function () {
-		const options = ["", "Cost Center", "Project"];
-		frappe.db
-			.get_list("Accounting Dimension", { fields: ["document_type"], filters: { disabled: 0 } })
-			.then((res) => {
-				res.forEach((dimension) => {
-					options.push(dimension.document_type);
+		const can_access = (doctype) => frappe.model.can_read(doctype) || frappe.model.can_select(doctype);
+		const native_dimensions = ["Cost Center", "Project", "Department", "Territory", "Sales Person"];
+		const options = ["", ...native_dimensions.filter(can_access)];
+		if (frappe.model.can_read("Accounting Dimension")) {
+			frappe.db
+				.get_list("Accounting Dimension", { fields: ["document_type"], filters: { disabled: 0 } })
+				.then((dimensions) => {
+					for (const { document_type } of dimensions) {
+						if (can_access(document_type) && !options.includes(document_type)) {
+							options.push(document_type);
+						}
+					}
 				});
-			});
+		}
 		return options;
 	},
 };

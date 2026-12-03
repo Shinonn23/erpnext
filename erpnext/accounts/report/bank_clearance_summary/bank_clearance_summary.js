@@ -37,3 +37,5 @@ frappe.query_reports["Bank Clearance Summary"] = {
 		},
 	],
 };
+
+erpnext.utils.add_balance_report_dimension_filters("Bank Clearance Summary");

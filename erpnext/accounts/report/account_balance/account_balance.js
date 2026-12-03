@@ -63,3 +63,5 @@ frappe.query_reports["Account Balance"] = {
 		},
 	],
 };
+
+erpnext.utils.add_balance_report_dimension_filters("Account Balance");

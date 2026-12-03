@@ -12,11 +12,20 @@ from erpnext.accounts.doctype.accounting_dimension.accounting_dimension import (
 	get_accounting_dimensions,
 	get_dimension_with_children,
 )
+from erpnext.accounts.report.dimension_filters import (
+	ADDITIONAL_NATIVE_DIMENSIONS,
+	NATIVE_DIMENSIONS,
+	apply_dimension_filters,
+	get_dimension_filters,
+	get_full_balance_filters,
+)
 from erpnext.accounts.report.financial_statements import (
 	filter_accounts,
 	filter_out_zero_value_rows,
 	get_cost_centers_with_children,
 	set_gl_entries_by_account,
+	snapshot_has_dimension_columns,
+	use_account_closing_balance,
 )
 from erpnext.accounts.report.utils import convert_to_presentation_currency, get_currency
 from erpnext.accounts.utils import get_zero_cutoff
@@ -32,6 +41,7 @@ value_fields = (
 
 
 def execute(filters=None):
+	filters = get_full_balance_filters(filters)
 	validate_filters(filters)
 	data = get_data(filters)
 	columns = get_columns()
@@ -150,9 +160,8 @@ def get_rootwise_opening_balances(
 	gle = []
 
 	last_period_closing_voucher = ""
-	ignore_closing_balances = frappe.get_single_value("Accounts Settings", "ignore_account_closing_balance")
 
-	if not ignore_closing_balances:
+	if use_account_closing_balance(filters):
 		last_period_closing_voucher = frappe.db.get_all(
 			"Period Closing Voucher",
 			filters={"docstatus": 1, "company": filters.company, "period_end_date": ("<", filters.from_date)},
@@ -322,7 +331,7 @@ def get_opening_balance(
 
 	if accounting_dimensions:
 		for dimension in accounting_dimensions:
-			if filters.get(dimension.fieldname):
+			if dimension.fieldname not in NATIVE_DIMENSIONS and filters.get(dimension.fieldname):
 				if frappe.get_cached_value("DocType", dimension.document_type, "is_tree"):
 					filters[dimension.fieldname] = get_dimension_with_children(
 						dimension.document_type, filters.get(dimension.fieldname)
@@ -335,6 +344,9 @@ def get_opening_balance(
 						closing_balance[dimension.fieldname].isin(filters[dimension.fieldname])
 					)
 
+	opening_balance = apply_dimension_filters(
+		opening_balance, closing_balance, filters, fields=ADDITIONAL_NATIVE_DIMENSIONS
+	)
 	gle = opening_balance.run(as_dict=1)
 
 	if filters and filters.get("presentation_currency") and ignore_reporting_currency:
@@ -576,7 +588,10 @@ def hide_group_accounts(data):
 def execute_snapshot_report(filters):
 	from frappe.database.duckdb.database import get_latest_sync
 
+	filters = get_full_balance_filters(filters)
 	if conn := get_latest_sync("GL Entry"):
+		if not snapshot_has_dimension_columns(conn, get_dimension_filters(filters)):
+			return execute(filters)
 		validate_filters(filters)
 		columns = get_columns()
 		data = get_data_duckdb(filters, conn)
@@ -645,8 +660,12 @@ def _extra_gl_conditions(filters):
 		conditions.append(f"(finance_book IN ({', '.join(['?'] * len(fb_list))}) OR finance_book IS NULL)")
 		params.extend(fb_list)
 
+	for fieldname, values in get_dimension_filters(filters, fields=ADDITIONAL_NATIVE_DIMENSIONS).items():
+		conditions.append(f"{fieldname} IN ({', '.join(['?'] * len(values))})")
+		params.extend(values)
+
 	for dim in get_accounting_dimensions(as_list=False):
-		if filters.get(dim.fieldname):
+		if dim.fieldname not in NATIVE_DIMENSIONS and filters.get(dim.fieldname):
 			if frappe.get_cached_value("DocType", dim.document_type, "is_tree"):
 				filters[dim.fieldname] = get_dimension_with_children(
 					dim.document_type, filters.get(dim.fieldname)
@@ -710,10 +729,9 @@ def get_opening_balances_duckdb(conn, filters, ignore_is_opening):
 
 def _get_rootwise_opening_duckdb(conn, filters, report_type, ignore_is_opening):
 	accounting_dimensions = get_accounting_dimensions(as_list=False)
-	ignore_closing_balances = frappe.get_single_value("Accounts Settings", "ignore_account_closing_balance")
 	last_pcv = ""
 
-	if not ignore_closing_balances:
+	if use_account_closing_balance(filters):
 		last_pcv = frappe.db.get_all(
 			"Period Closing Voucher",
 			filters={"docstatus": 1, "company": filters.company, "period_end_date": ("<", filters.from_date)},

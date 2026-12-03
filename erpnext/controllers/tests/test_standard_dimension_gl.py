@@ -37,8 +37,18 @@ class TestStandardDimensionGLDict(unittest.TestCase):
 			return AccountsController.get_gl_dict(doc, args or {}, item=item)
 
 	def test_header_values_reach_every_row(self):
-		entry = self.get_gl_dict({"department": "Ops", "territory": "East", "sales_person": "Alice"})
+		with patch(CONTROLLER + "company_uses_profit_and_loss_dimensions", return_value=True):
+			entry = self.get_gl_dict({"department": "Ops", "territory": "East", "sales_person": "Alice"})
 		self.assertEqual((entry.department, entry.territory, entry.sales_person), ("Ops", "East", "Alice"))
+
+	def test_sales_person_uses_item_value_unless_caller_provides_it(self):
+		header = {"sales_person": "Alice"}
+		item = frappe._dict(sales_person="Bob")
+		with patch(CONTROLLER + "company_uses_profit_and_loss_dimensions", return_value=True):
+			self.assertEqual(self.get_gl_dict(header, item=item).sales_person, "Bob")
+			self.assertEqual(
+				self.get_gl_dict(header, args={"sales_person": "Casey"}, item=item).sales_person, "Casey"
+			)
 
 	def test_item_overrides_header(self):
 		entry = self.get_gl_dict({"department": "Ops"}, item=frappe._dict(department="Lab"))

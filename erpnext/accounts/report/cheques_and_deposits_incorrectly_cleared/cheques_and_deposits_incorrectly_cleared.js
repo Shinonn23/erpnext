@@ -42,3 +42,5 @@ frappe.query_reports["Cheques and Deposits Incorrectly cleared"] = {
 		},
 	],
 };
+
+erpnext.utils.add_balance_report_dimension_filters("Cheques and Deposits Incorrectly cleared");

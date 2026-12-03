@@ -11,6 +11,7 @@ from erpnext.accounts.report.accounts_receivable.accounts_receivable import (
 	ReceivablePayableReport,
 	get_party_names,
 )
+from erpnext.accounts.report.dimension_filters import POSTING_DIMENSION_ALIASES, get_dimension_filters
 from erpnext.accounts.utils import get_currency_precision, get_party_types_from_account_type
 
 
@@ -34,7 +35,8 @@ class AccountsReceivableSummary(ReceivablePayableReport):
 
 	def get_data(self, args):
 		self.data = []
-		self.receivables = ReceivablePayableReport(self.filters).run(args)[1]
+		detailed_report = ReceivablePayableReport(self.filters)
+		self.receivables = detailed_report.run(args)[1]
 		self.currency_precision = get_currency_precision() or 2
 
 		self.get_party_total(args)
@@ -44,6 +46,7 @@ class AccountsReceivableSummary(ReceivablePayableReport):
 			if self.filters.get(scrub(party_type)):
 				party = self.filters.get(scrub(party_type))
 
+		dimension_values = get_dimension_filters(detailed_report.filters, aliases=POSTING_DIMENSION_ALIASES)
 		party_advance_amount = (
 			get_partywise_advanced_payment_amount(
 				self.party_type,
@@ -51,12 +54,15 @@ class AccountsReceivableSummary(ReceivablePayableReport):
 				self.filters.show_future_payments,
 				self.filters.company,
 				party=party,
+				dimension_values=dimension_values,
 			)
 			or {}
 		)
 
 		if self.filters.show_gl_balance:
-			gl_balance_map = get_gl_balance(self.filters.report_date, self.filters.company, self.account_type)
+			gl_balance_map = get_gl_balance(
+				self.filters.report_date, self.filters.company, self.account_type, dimension_values
+			)
 
 		parties_by_type = {}
 		for party, party_dict in self.party_total.items():
@@ -208,7 +214,7 @@ class AccountsReceivableSummary(ReceivablePayableReport):
 		)
 
 
-def get_gl_balance(report_date, company, account_type):
+def get_gl_balance(report_date, company, account_type, dimension_values=None):
 	if account_type == "Payable":
 		balance_calc_fields = ["party", {"SUM": [{"SUB": ["credit", "debit"]}], "as": "balance"}]
 	else:
@@ -217,7 +223,12 @@ def get_gl_balance(report_date, company, account_type):
 		frappe.db.get_all(
 			"GL Entry",
 			fields=balance_calc_fields,
-			filters={"posting_date": ("<=", report_date), "is_cancelled": 0, "company": company},
+			filters={
+				"posting_date": ("<=", report_date),
+				"is_cancelled": 0,
+				"company": company,
+				**{fieldname: ("in", values) for fieldname, values in (dimension_values or {}).items()},
+			},
 			group_by="party",
 			as_list=1,
 		)

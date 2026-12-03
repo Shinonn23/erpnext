@@ -173,3 +173,10 @@ frappe.query_reports["Consolidated Financial Statement"] = {
 		});
 	},
 };
+
+erpnext.utils.add_native_dimension_filters(
+	"Consolidated Financial Statement",
+	undefined,
+	{},
+	frappe.boot?.profit_and_loss_dimensions_only ? "eval:doc.report === 'Profit and Loss Statement'" : undefined
+);

@@ -8,6 +8,7 @@ from frappe.desk.reportview import build_match_conditions
 from frappe.utils import DateTimeLikeObject, getdate, today
 
 import erpnext
+from erpnext.accounts.report.dimension_filters import get_dimension_filters
 from erpnext.accounts.utils import get_fiscal_year
 
 
@@ -75,7 +76,7 @@ def validate_filters(filters):
 		)
 
 
-def get_data(filters, conditions, stock_scope=None):
+def get_data(filters, conditions, stock_scope=None, *, invoice_dimensions=False):
 	data = []
 	inc, cond = "", ""
 	query_details = conditions["based_on_select"] + conditions["period_wise_select"]
@@ -106,6 +107,12 @@ def get_data(filters, conditions, stock_scope=None):
 		if len(stock_scope) == 2:
 			cond += " and coalesce(t2.storage_location, '') = " + frappe.db.escape(stock_scope[1] or "")
 	cond += get_permission_condition(conditions["trans"])
+	dimension_params = ()
+	if invoice_dimensions:
+		dimension_conditions, dimension_params = get_invoice_dimension_conditions(
+			filters, conditions["trans"]
+		)
+		cond += dimension_conditions
 
 	year_start_date, year_end_date = frappe.get_cached_value(
 		"Fiscal Year", filters.get("fiscal_year"), ["year_start_date", "year_end_date"]
@@ -147,7 +154,7 @@ def get_data(filters, conditions, stock_scope=None):
 				cond,
 				conditions["group_by"],
 			),
-			(filters.get("company"), year_start_date, year_end_date),
+			(filters.get("company"), year_start_date, year_end_date, *dimension_params),
 			as_list=1,
 		)
 
@@ -176,7 +183,7 @@ def get_data(filters, conditions, stock_scope=None):
 					conditions.get("addl_tables_relational_cond"),
 					cond,
 				),
-				(filters.get("company"), year_start_date, year_end_date, data1[d][0]),
+				(filters.get("company"), year_start_date, year_end_date, data1[d][0], *dimension_params),
 				as_list=1,
 			)
 
@@ -205,7 +212,14 @@ def get_data(filters, conditions, stock_scope=None):
 						conditions.get("addl_tables_relational_cond"),
 						cond,
 					),
-					(filters.get("company"), year_start_date, year_end_date, row[i][0], data1[d][0]),
+					(
+						filters.get("company"),
+						year_start_date,
+						year_end_date,
+						row[i][0],
+						data1[d][0],
+						*dimension_params,
+					),
 					as_list=1,
 				)
 
@@ -238,7 +252,7 @@ def get_data(filters, conditions, stock_scope=None):
 				conditions.get("addl_tables_relational_cond", ""),
 				conditions["group_by"],
 			),
-			(filters.get("company"), year_start_date, year_end_date),
+			(filters.get("company"), year_start_date, year_end_date, *dimension_params),
 			as_list=1,
 		)
 
@@ -246,6 +260,20 @@ def get_data(filters, conditions, stock_scope=None):
 		data.append(total_row)
 
 	return data
+
+
+def get_invoice_dimension_conditions(filters, doctype):
+	fields = ("cost_center", "department", "territory")
+	if doctype == "Sales Invoice":
+		fields += ("sales_person",)
+
+	conditions = ""
+	params = []
+	for fieldname, values in get_dimension_filters(filters, fields=fields).items():
+		table = "t1" if fieldname == "sales_person" else "t2"
+		conditions += f" AND {table}.`{fieldname}` IN %s"
+		params.append(tuple(values))
+	return conditions, tuple(params)
 
 
 def get_permission_condition(doctype):

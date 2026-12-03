@@ -39,6 +39,7 @@ import erpnext
 # imported to enable erpnext.accounts.utils.get_account_currency
 from erpnext.accounts.doctype.account.account import get_account_currency
 from erpnext.accounts.doctype.accounting_dimension.accounting_dimension import (
+	clear_excluded_posting_dimensions,
 	get_dimensions,
 	get_standard_dimension_values,
 )
@@ -218,6 +219,7 @@ def get_balance_on(
 	start_date=None,
 	finance_book=None,
 	include_default_fb_balances=False,
+	report_dimension_filters=None,
 ):
 	if not account and frappe.form_dict.get("account"):
 		account = frappe.form_dict.get("account")
@@ -231,6 +233,14 @@ def get_balance_on(
 		cost_center = frappe.form_dict.get("cost_center")
 
 	cond = ["is_cancelled=0"]
+	dimension_values = []
+	if report_dimension_filters:
+		from erpnext.accounts.report.dimension_filters import NATIVE_DIMENSIONS
+
+		for field in NATIVE_DIMENSIONS:
+			if values := report_dimension_filters.get(field):
+				cond.append(f"gle.{field} IN %s")
+				dimension_values.append(tuple(values))
 	if start_date:
 		cond.append("posting_date >= %s" % frappe.db.escape(cstr(start_date)))
 	if date:
@@ -343,6 +353,7 @@ def get_balance_on(
 		sources = frappe.db.sql(
 			"""select distinct voucher_type, voucher_no, against_voucher_type, against_voucher
 			from `tabGL Entry` gle where {}""".format(" and ".join(cond)),
+			tuple(dimension_values),
 			as_dict=True,
 		)
 		check_ledger_voucher_permissions(sources)
@@ -361,7 +372,7 @@ def get_balance_on(
 			SELECT {}
 			FROM `tabGL Entry` gle
 			WHERE {}""".format(select_field, " and ".join(cond)),
-			(precision, precision),
+			(precision, precision, *dimension_values),
 		)[0][0]
 		# if bal is None, return 0
 		return flt(bal)
@@ -2292,6 +2303,11 @@ def get_payment_ledger_entries(gl_entries, cancel=0):
 					ple_map.append(adv)
 
 				ple_map.append(ple)
+
+	if not cancel:
+		clear_excluded_posting_dimensions(
+			[entry for entry in ple_map if entry.doctype == "Payment Ledger Entry"]
+		)
 
 	return ple_map
 

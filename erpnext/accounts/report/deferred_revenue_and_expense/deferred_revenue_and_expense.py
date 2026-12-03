@@ -6,6 +6,7 @@ from frappe import _, qb
 from frappe.query_builder import Column, functions
 from frappe.utils import add_days, date_diff, flt, get_first_day, get_last_day, getdate, rounded
 
+from erpnext.accounts.report.dimension_filters import apply_dimension_filters, get_dimension_filters
 from erpnext.accounts.report.financial_statements import get_period_list
 from erpnext.accounts.utils import get_fiscal_year
 
@@ -357,6 +358,13 @@ class Deferred_Revenue_and_Expense_Report:
 			.groupby(inv.name, inv_item.name, gle.posting_date)
 			.orderby(gle.posting_date)
 		)
+		query = apply_dimension_filters(
+			query, inv_item, self.filters, fields=("cost_center", "department", "territory")
+		)
+		if self.filters.type == "Revenue":
+			query = apply_dimension_filters(query, inv, self.filters, fields=("sales_person",))
+		elif get_dimension_filters(self.filters, fields=("sales_person",)):
+			frappe.throw(_("Sales Person can only filter deferred revenue."))
 		self.invoices = query.run(as_dict=True)
 
 		uniq_invoice = set([x.doc for x in self.invoices])

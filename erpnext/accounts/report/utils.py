@@ -1,9 +1,11 @@
 import frappe
 from frappe import _
+from frappe.desk.reportview import build_match_conditions
 from frappe.query_builder.custom import ConstantColumn
 from frappe.query_builder.functions import Sum
 from frappe.utils import flt, formatdate, get_datetime_str, get_table_name
 from pypika import Order
+from pypika.terms import Bracket, LiteralValue
 
 from erpnext import get_company_currency, get_default_company
 from erpnext.accounts.doctype.accounting_dimension.accounting_dimension import (
@@ -12,6 +14,11 @@ from erpnext.accounts.doctype.accounting_dimension.accounting_dimension import (
 )
 from erpnext.accounts.doctype.fiscal_year.fiscal_year import get_from_and_to_date
 from erpnext.accounts.party import get_party_account
+from erpnext.accounts.report.dimension_filters import (
+	NATIVE_DIMENSIONS,
+	apply_dimension_filters,
+	get_dimension_filters,
+)
 from erpnext.setup.utils import get_exchange_rate
 
 __exchange_rates = {}
@@ -352,13 +359,16 @@ def apply_common_conditions(filters, query, doctype, child_doctype=None, payment
 
 	if payments:
 		if doctype == "Journal Entry" and filters.get("cost_center"):
-			query = query.where(child_doc.cost_center == filters.cost_center)
+			query = apply_dimension_filters(query, child_doc, filters, fields=("cost_center",))
 		elif filters.get("cost_center"):
-			query = query.where(parent_doc.cost_center == filters.cost_center)
+			query = apply_dimension_filters(query, parent_doc, filters, fields=("cost_center",))
 	else:
-		if filters.get("cost_center"):
-			query = query.where(child_doc.cost_center == filters.cost_center)
-			join_required = True
+		item_dimensions = get_dimension_filters(filters, fields=("cost_center", "department", "territory"))
+		for fieldname, values in item_dimensions.items():
+			query = query.where(child_doc[fieldname].isin(values))
+		join_required = bool(item_dimensions)
+		if doctype == "Sales Invoice":
+			query = apply_dimension_filters(query, parent_doc, filters, fields=("sales_person",))
 		if filters.get("warehouse"):
 			query = query.where(child_doc.warehouse == filters.warehouse)
 			join_required = True
@@ -377,7 +387,7 @@ def apply_common_conditions(filters, query, doctype, child_doctype=None, payment
 		query = query.distinct()
 
 	if parent_doc.get_table_name() != "tabJournal Entry":
-		query = filter_invoices_based_on_dimensions(filters, query, parent_doc)
+		query = filter_invoices_based_on_dimensions(filters, query, parent_doc, payments=payments)
 
 	return query
 
@@ -404,10 +414,12 @@ def get_advance_taxes_and_charges(invoice_list):
 	).run(as_dict=True)
 
 
-def filter_invoices_based_on_dimensions(filters, query, parent_doc):
+def filter_invoices_based_on_dimensions(filters, query, parent_doc, *, payments=False):
 	accounting_dimensions = get_accounting_dimensions(as_list=False)
 	if accounting_dimensions:
 		for dimension in accounting_dimensions:
+			if not payments and dimension.fieldname in NATIVE_DIMENSIONS:
+				continue
 			if filters.get(dimension.fieldname):
 				if frappe.get_cached_value("DocType", dimension.document_type, "is_tree"):
 					filters[dimension.fieldname] = get_dimension_with_children(
@@ -436,3 +448,101 @@ def get_opening_row(party_type, party, from_date, company):
 			& (gle.is_cancelled == 0)
 		)
 	).run(as_dict=True)
+
+
+def get_dimension_sql_conditions(filters, table, fields=None):
+	"""Return named SQL conditions and values for a known table alias."""
+	condition = ""
+	params = {}
+	for fieldname, values in get_dimension_filters(filters, fields=fields).items():
+		param = f"native_dimension_{fieldname}"
+		condition += f" AND {table}.`{fieldname}` IN %({param})s"
+		params[param] = tuple(values)
+	return condition, params
+
+
+def get_register_source_filters(filters, dimensions):
+	"""Select register documents before scoping their posted debit and credit."""
+	source_filters = frappe._dict(filters)
+	for fieldname in dimensions:
+		source_filters.pop(fieldname, None)
+	return source_filters
+
+
+def get_dimension_register_rows(filters, party_type, vouchers, dimensions):
+	"""Return only the debit, credit and running balance in the selected posted dimensions."""
+	party_field = party_type.lower()
+	party_id_field = "customer" if party_type == "Customer" else "supplier_id"
+	account_field = "receivable_account" if party_type == "Customer" else "payable_account"
+	voucher_account_field = "debit_to" if party_type == "Customer" else "credit_to"
+	party_name_field = f"{party_field}_name"
+	opening, postings = get_dimension_register_postings(filters, party_type, filters[party_field], dimensions)
+	rows = [
+		{
+			"voucher_type": voucher.doctype,
+			"voucher_no": voucher.name,
+			"posting_date": voucher.posting_date,
+			party_id_field: voucher.get(party_field),
+			party_name_field: voucher.get(party_name_field),
+			account_field: voucher.get(voucher_account_field),
+		}
+		for voucher in sorted(vouchers, key=lambda voucher: voucher.posting_date)
+	]
+
+	balance = opening.balance
+	report_rows = [
+		{
+			account_field: opening.account,
+			"debit": flt(opening.debit),
+			"credit": flt(opening.credit),
+			"balance": balance,
+		}
+	]
+	for row in apply_dimension_register_postings(rows, postings, account_field):
+		balance += row["debit"] - row["credit"]
+		row["balance"] = balance
+		report_rows.append(row)
+	return report_rows
+
+
+def get_dimension_register_postings(filters, party_type, party, dimensions):
+	"""Read opening and period amounts from the same dimensional GL slice."""
+	gle = frappe.qb.DocType("GL Entry")
+	party_accounts = get_party_account(party_type, party, filters.company, include_advance=True)
+	postings = (
+		frappe.qb.from_(gle)
+		.select(Sum(gle.debit).as_("debit"), Sum(gle.credit).as_("credit"))
+		.where(
+			(gle.account.isin(party_accounts))
+			& (gle.company == filters.company)
+			& (gle.party_type == party_type)
+			& (gle.party == party)
+			& (gle.is_cancelled == 0)
+		)
+	)
+	for fieldname, values in dimensions.items():
+		postings = postings.where(gle[fieldname].isin(values))
+	if match_conditions := build_match_conditions("GL Entry"):
+		postings = postings.where(Bracket(LiteralValue(match_conditions)))
+
+	opening = postings.where(gle.posting_date < filters.from_date).run(as_dict=True)[0]
+	opening.account = _("Opening")
+	opening.balance = flt(opening.debit) - flt(opening.credit)
+
+	movements = (
+		postings.select(gle.voucher_type, gle.voucher_no, gle.account)
+		.where(gle.posting_date.between(filters.from_date, filters.to_date))
+		.groupby(gle.voucher_type, gle.voucher_no, gle.account)
+		.run(as_dict=True)
+	)
+	return opening, {(row.voucher_type, row.voucher_no, row.account): row for row in movements}
+
+
+def apply_dimension_register_postings(rows, postings, account_field):
+	"""Keep one displayed row for each voucher/account within the posted slice."""
+	filtered_rows = []
+	for row in rows:
+		if posting := postings.pop((row["voucher_type"], row["voucher_no"], row[account_field]), None):
+			row.update({"debit": flt(posting.debit), "credit": flt(posting.credit)})
+			filtered_rows.append(row)
+	return filtered_rows

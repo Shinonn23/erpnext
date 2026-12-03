@@ -23,6 +23,7 @@ from erpnext.accounts.report.cash_flow.cash_flow import (
 	get_cash_flow_accounts,
 )
 from erpnext.accounts.report.cash_flow.cash_flow import get_report_summary as get_cash_flow_summary
+from erpnext.accounts.report.dimension_filters import get_dimension_filters, get_full_balance_filters
 from erpnext.accounts.report.financial_statements import (
 	filter_out_zero_value_rows,
 	get_fiscal_year_data,
@@ -46,6 +47,9 @@ def execute(filters=None):
 
 	if not filters.get("company"):
 		return columns, data, message, chart
+
+	if filters.get("report") != "Profit and Loss Statement":
+		filters = get_full_balance_filters(filters)
 
 	fiscal_year = get_fiscal_year_data(filters.get("from_fiscal_year"), filters.get("to_fiscal_year"))
 	company_list, companies = get_companies(filters)
@@ -795,6 +799,9 @@ def get_additional_conditions(from_date, ignore_closing_entries, filters, d):
 	else:
 		additional_conditions.append((gle.finance_book.isin(finance_books)) | gle.finance_book.isnull())
 
+	additional_conditions.extend(
+		gle[field].isin(values) for field, values in get_dimension_filters(filters).items()
+	)
 	return additional_conditions
 
 

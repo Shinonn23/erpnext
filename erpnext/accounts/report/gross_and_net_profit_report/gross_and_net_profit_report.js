@@ -12,3 +12,5 @@ frappe.query_reports[GNP_REPORT]["filters"].push({
 	label: __("Accumulated Values"),
 	fieldtype: "Check",
 });
+
+erpnext.utils.add_native_dimension_filters("Gross and Net Profit Report");

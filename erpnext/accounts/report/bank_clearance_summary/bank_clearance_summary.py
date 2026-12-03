@@ -9,10 +9,22 @@ from frappe.query_builder.custom import ConstantColumn
 from frappe.utils import getdate
 from pypika import Order
 
+from erpnext.accounts.doctype.accounting_dimension.accounting_dimension import (
+	company_uses_profit_and_loss_dimensions,
+)
+from erpnext.accounts.report.dimension_filters import (
+	apply_dimension_filters,
+	get_dimension_filters,
+	without_accounting_dimensions,
+)
+
 
 def execute(filters=None):
-	if not filters:
-		filters = {}
+	filters = frappe._dict(filters or {})
+	if filters.account and company_uses_profit_and_loss_dimensions(
+		frappe.get_cached_value("Account", filters.account, "company")
+	):
+		filters = without_accounting_dimensions(filters)
 
 	columns = get_columns()
 	data = get_entries(filters)
@@ -76,7 +88,7 @@ def get_entries_for_bank_clearance_summary(filters):
 	je = frappe.qb.DocType("Journal Entry")
 	jea = frappe.qb.DocType("Journal Entry Account")
 
-	journal_entries = (
+	journal_entries_query = (
 		frappe.qb.from_(jea)
 		.inner_join(je)
 		.on(jea.parent == je.name)
@@ -98,10 +110,11 @@ def get_entries_for_bank_clearance_summary(filters):
 		)
 		.orderby(je.posting_date, order=Order.desc)
 		.orderby(je.name, order=Order.desc)
-	).run(as_list=True)
+	)
+	journal_entries = apply_dimension_filters(journal_entries_query, jea, filters).run(as_list=True)
 
 	pe = frappe.qb.DocType("Payment Entry")
-	payment_entries = (
+	payment_entries_query = (
 		frappe.qb.from_(pe)
 		.select(
 			ConstantColumn("Payment Entry").as_("payment_document"),
@@ -125,10 +138,11 @@ def get_entries_for_bank_clearance_summary(filters):
 		)
 		.orderby(pe.posting_date, order=Order.desc)
 		.orderby(pe.name, order=Order.desc)
-	).run(as_list=True)
+	)
+	payment_entries = apply_dimension_filters(payment_entries_query, pe, filters).run(as_list=True)
 
 	pi = frappe.qb.DocType("Purchase Invoice")
-	purchase_invoices = (
+	purchase_invoices_query = (
 		frappe.qb.from_(pi)
 		.select(
 			ConstantColumn("Purchase Invoice").as_("payment_document"),
@@ -148,7 +162,12 @@ def get_entries_for_bank_clearance_summary(filters):
 		)
 		.orderby(pi.posting_date, order=Order.desc)
 		.orderby(pi.name, order=Order.desc)
-	).run(as_list=True)
+	)
+	purchase_invoices = []
+	if not get_dimension_filters(filters, fields=("sales_person",)):
+		purchase_invoices = apply_dimension_filters(
+			purchase_invoices_query, pi, filters, fields=("cost_center", "department", "territory")
+		).run(as_list=True)
 
 	entries = journal_entries + payment_entries + purchase_invoices
 

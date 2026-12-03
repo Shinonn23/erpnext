@@ -18,6 +18,7 @@ from frappe.utils import (
 
 from erpnext.accounts.doctype.accounting_dimension.accounting_dimension import (
 	STANDARD_DIMENSIONS,
+	company_uses_profit_and_loss_dimensions,
 	get_accounting_dimensions,
 )
 from erpnext.accounts.utils import get_account_currency
@@ -602,6 +603,9 @@ def book_revenue_via_journal_entry(
 	for dimension in STANDARD_DIMENSIONS:
 		value = item.get(dimension) or doc.get(dimension)
 		debit_entry[dimension] = credit_entry[dimension] = value
+
+	if doc.get("sales_person") and company_uses_profit_and_loss_dimensions(doc.company):
+		debit_entry["sales_person"] = credit_entry["sales_person"] = doc.sales_person
 
 	journal_entry.flags.preserve_dimension_stamps = True
 	journal_entry.append("accounts", debit_entry)

@@ -21,21 +21,25 @@ from erpnext.accounts.doctype.accounting_dimension.accounting_dimension import (
 	get_doctypes_with_dimensions,
 )
 from erpnext.accounts.ledger_permissions import _ledger_query_permission_context
+from erpnext.accounts.report.dimension_filters import (
+	ADDITIONAL_NATIVE_DIMENSIONS,
+	NATIVE_DIMENSIONS,
+	apply_dimension_filters,
+	get_dimension_filters,
+)
 from erpnext.accounts.report.utils import convert_to_presentation_currency, get_currency
 from erpnext.accounts.utils import get_fiscal_year, get_zero_cutoff
 
 
-def get_dimension_values(filters: frappe._dict) -> tuple[str | None, list]:
-	"""
-	Return (fieldname, [dimension_values]) for the chosen grouping dimension.
-
-	NOTE: Disabled dimensions values are not filtered out!
-	"""
+def get_dimension_values(filters: frappe._dict, *, include_unassigned_dimension=False):
+	"""Read the displayable dimension values and any group values for the unassigned column."""
 	if not filters.group_by_dimension:
-		return None, []
+		return None, [], ()
 
 	dim_doctype = filters.group_by_dimension
 	fieldname = get_dimension_fieldname(dim_doctype)
+	if not fieldname:
+		frappe.throw(_("Invalid accounting dimension"))
 
 	meta = frappe.get_meta(dim_doctype)
 	is_tree = bool(meta.is_tree)
@@ -43,14 +47,18 @@ def get_dimension_values(filters: frappe._dict) -> tuple[str | None, list]:
 	dim = frappe.qb.DocType(dim_doctype)
 	query = frappe.qb.from_(dim).select(dim.name)
 
-	if is_tree and meta.has_field("is_group"):
+	has_groups = is_tree and meta.has_field("is_group")
+	if has_groups and not include_unassigned_dimension:
 		query = query.where(dim.is_group == 0)
 
 	if meta.has_field("company"):
 		query = query.where(dim.company == filters.company)
 
 	# Self-filter: narrow to values the user picked for this same dimension.
-	if selected := filters.get(fieldname):
+	if fieldname in NATIVE_DIMENSIONS:
+		if selected := get_dimension_filters(filters, fields=(fieldname,)).get(fieldname):
+			query = query.where(dim.name.isin(selected))
+	elif selected := filters.get(fieldname):
 		if isinstance(selected, str):
 			selected = frappe.parse_json(selected)
 		if is_tree:
@@ -62,13 +70,17 @@ def get_dimension_values(filters: frappe._dict) -> tuple[str | None, list]:
 	if match_conditions := build_match_conditions(dim_doctype):
 		query = query.where(Bracket(LiteralValue(match_conditions)))
 
-	# order by name
 	query = query.orderby(dim.name)
+	if has_groups and include_unassigned_dimension:
+		rows = query.select(dim.is_group).run()
+		leaves = [name for name, is_group in rows if is_group == 0]
+		groups = [name for name, is_group in rows if is_group != 0]
+		return fieldname, leaves, groups
 
-	return fieldname, query.run(pluck=True)
+	return fieldname, query.run(pluck=True), ()
 
 
-def get_dimension_period_list(filters: frappe._dict) -> list[dict]:
+def get_dimension_period_list(filters: frappe._dict, *, include_unassigned_dimension=False) -> list[dict]:
 	"""
 	Return a period_list-shaped axis = cross-product of (dimension_value * time period).
 
@@ -86,7 +98,11 @@ def get_dimension_period_list(filters: frappe._dict) -> list[dict]:
 
 	```
 	"""
-	fieldname, dimensions = get_dimension_values(filters)
+	fieldname, dimensions, groups = get_dimension_values(
+		filters, include_unassigned_dimension=include_unassigned_dimension
+	)
+	if include_unassigned_dimension:
+		dimensions.append(None)
 	if not fieldname or not dimensions:
 		return []
 
@@ -110,9 +126,11 @@ def get_dimension_period_list(filters: frappe._dict) -> list[dict]:
 	# `frappe.scrub()` to the same key (e.g. "CC-A" and "CC A") and would
 	# otherwise overwrite each other's column.
 	used_keys = set()
+	unassigned_values = frozenset(("", *groups))
 
 	for dimension in dimensions:
-		dim_key_base = frappe.scrub(dimension)
+		dim_key_base = frappe.scrub(dimension) if dimension is not None else "unassigned_dimension"
+		dim_label = dimension if dimension is not None else _("Unassigned Dimension")
 		for period in period_buckets:
 			key = f"{dim_key_base}_{period.key}"
 
@@ -124,18 +142,20 @@ def get_dimension_period_list(filters: frappe._dict) -> list[dict]:
 			cell.update(
 				{
 					"key": key,
-					"label": f"{dimension} - {period.label}",
+					"label": f"{dim_label} - {period.label}",
 					"dimension_field": fieldname,
 					"dimension_value": dimension,
 					"period": period.key,
 				}
 			)
+			if dimension is None:
+				cell.unassigned_dimension_values = unassigned_values
 			period_list.append(cell)
 
 	return period_list
 
 
-def build_period_list(filters: frappe._dict) -> list[dict]:
+def build_period_list(filters: frappe._dict, *, include_unassigned_dimension=False) -> list[dict]:
 	"""
 	Build the report `period_list` from filters.
 
@@ -143,7 +163,7 @@ def build_period_list(filters: frappe._dict) -> list[dict]:
 	- Otherwise, returns plain time buckets via `get_period_list`.
 	"""
 	if filters.group_by_dimension and not filters.report_template:
-		return get_dimension_period_list(filters)
+		return get_dimension_period_list(filters, include_unassigned_dimension=include_unassigned_dimension)
 
 	return get_period_list(
 		filters.from_fiscal_year,
@@ -424,8 +444,12 @@ def calculate_values(
 					raise_exception=1,
 				)
 			for period in period_list:
-				if grouped_by_dimension and entry.get(period.dimension_field) != period.dimension_value:
-					continue
+				if grouped_by_dimension:
+					entry_dimension = entry.get(period.dimension_field)
+					if entry_dimension != period.dimension_value and entry_dimension not in period.get(
+						"unassigned_dimension_values", ()
+					):
+						continue
 
 				if entry.posting_date <= period.to_date:
 					if (accumulated_values or entry.posting_date >= period.from_date) and (
@@ -606,6 +630,17 @@ def sort_accounts(accounts, is_root=False, key="name"):
 	accounts.sort(key=functools.cmp_to_key(compare_accounts))
 
 
+def use_account_closing_balance(filters):
+	"""Older closing balances may combine entries from different native dimensions."""
+	filters = filters or {}
+	group_field = frappe.scrub(filters.get("group_by_dimension") or "")
+	return (
+		group_field not in ADDITIONAL_NATIVE_DIMENSIONS
+		and not get_dimension_filters(filters, fields=ADDITIONAL_NATIVE_DIMENSIONS)
+		and not frappe.get_single_value("Accounts Settings", "ignore_account_closing_balance")
+	)
+
+
 def set_gl_entries_by_account(
 	company,
 	from_date,
@@ -624,8 +659,7 @@ def set_gl_entries_by_account(
 	gl_entries = []
 
 	# For balance sheet
-	ignore_closing_balances = frappe.get_single_value("Accounts Settings", "ignore_account_closing_balance")
-	if not from_date and not ignore_closing_balances:
+	if not from_date and use_account_closing_balance(filters):
 		last_period_closing_voucher = frappe.db.get_all(
 			"Period Closing Voucher",
 			filters={
@@ -812,9 +846,9 @@ def apply_additional_conditions(doctype, query, from_date, ignore_closing_entrie
 				| (gl_entry.finance_book.isnull())
 			)
 
-	if accounting_dimensions:
+	if filters and accounting_dimensions:
 		for dimension in accounting_dimensions:
-			if filters.get(dimension.fieldname):
+			if dimension.fieldname not in NATIVE_DIMENSIONS and filters.get(dimension.fieldname):
 				if frappe.get_cached_value("DocType", dimension.document_type, "is_tree"):
 					filters[dimension.fieldname] = get_dimension_with_children(
 						dimension.document_type, filters.get(dimension.fieldname)
@@ -822,7 +856,14 @@ def apply_additional_conditions(doctype, query, from_date, ignore_closing_entrie
 
 				query = query.where(gl_entry[dimension.fieldname].isin(filters[dimension.fieldname]))
 
-	return query
+	return apply_dimension_filters(query, gl_entry, filters, fields=ADDITIONAL_NATIVE_DIMENSIONS)
+
+
+def snapshot_has_dimension_columns(conn, fieldnames):
+	if not fieldnames:
+		return True
+	columns = {row[0] for row in conn.execute('DESCRIBE "tabGL Entry"').fetchall()}
+	return set(fieldnames).issubset(columns)
 
 
 def get_cost_centers_with_children(cost_centers):
@@ -900,7 +941,8 @@ def get_columns(
 			"width": 150,
 		}
 
-		if dim_value := period.get("dimension_value"):
+		if period.get("dimension_field"):
+			dim_value = period.dimension_value
 			# used to identify cross-dimension boundaries
 			col["dimension_value"] = dim_value
 

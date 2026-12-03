@@ -5,6 +5,8 @@ import frappe
 from frappe import _
 from frappe.utils import cstr
 
+from erpnext.accounts.report.utils import get_dimension_sql_conditions
+
 
 def execute(filters=None):
 	columns, data = [], []
@@ -119,12 +121,13 @@ def get_conditions(filters):
 
 def get_pos_invoice_data(filters):
 	conditions = get_conditions(filters)
+	dimensions, values = get_dimension_sql_conditions(filters, "a")
 	result = frappe.db.sql(
 		""
 		"SELECT "
 		'posting_date, owner, sum(net_total) as "net_total", sum(total_taxes) as "total_taxes", '
 		'sum(paid_amount) as "paid_amount", sum(outstanding_amount) as "outstanding_amount", '
-		"mode_of_payment, warehouse, cost_center "
+		"mode_of_payment, warehouse, t1.cost_center "
 		"FROM ("
 		"SELECT "
 		'parent, item_code, sum(amount) as "base_total", warehouse, cost_center '
@@ -135,7 +138,8 @@ def get_pos_invoice_data(filters):
 		"on (t3.parent = t1.parent) "
 		"JOIN ("
 		"SELECT "
-		'docstatus, company, is_pos, name, posting_date, owner, sum(base_total) as "base_total", '
+		"docstatus, company, is_pos, name, posting_date, owner, customer, "
+		'cost_center, department, territory, sales_person, sum(base_total) as "base_total", '
 		'sum(net_total) as "net_total", sum(total_taxes_and_charges) as "total_taxes", '
 		'sum(base_paid_amount) as "paid_amount", sum(outstanding_amount) as "outstanding_amount" '
 		"FROM `tabSales Invoice` "
@@ -144,10 +148,10 @@ def get_pos_invoice_data(filters):
 		"ON ("
 		"t1.parent = a.name and t1.base_total = a.base_total) "
 		"WHERE a.docstatus = 1"
-		f" AND {conditions} "
+		f" AND {conditions}{dimensions} "
 		"GROUP BY "
 		"owner, posting_date, warehouse",
-		filters,
+		{**filters, **values},
 		as_dict=1,
 	)
 	return result
@@ -155,6 +159,7 @@ def get_pos_invoice_data(filters):
 
 def get_sales_invoice_data(filters):
 	conditions = get_conditions(filters)
+	dimensions, values = get_dimension_sql_conditions(filters, "a")
 	return frappe.db.sql(
 		f"""
 		select
@@ -165,11 +170,11 @@ def get_sales_invoice_data(filters):
 			sum(a.outstanding_amount) as "outstanding_amount"
 		from `tabSales Invoice` a
 		where a.docstatus = 1
-			and {conditions}
+			and {conditions}{dimensions}
 			group by
 			a.owner, a.posting_date
 	""",
-		filters,
+		{**filters, **values},
 		as_dict=1,
 	)
 
@@ -210,11 +215,12 @@ def get_mode_of_payments(filters):
 
 def get_invoices(filters):
 	conditions = get_conditions(filters)
+	dimensions, values = get_dimension_sql_conditions(filters, "a")
 	return frappe.db.sql(
 		f"""select a.name
 		from `tabSales Invoice` a
-		where a.docstatus = 1 and {conditions}""",
-		filters,
+		where a.docstatus = 1 and {conditions}{dimensions}""",
+		{**filters, **values},
 		as_dict=1,
 	)
 

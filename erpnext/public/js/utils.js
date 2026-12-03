@@ -340,7 +340,63 @@ $.extend(erpnext.utils, {
 		});
 	},
 
-	add_dimensions: function (report_name, index) {
+	add_balance_report_dimension_filters: function (report_name, custom_index, aliases) {
+		if (frappe.boot?.profit_and_loss_dimensions_only) {
+			const report = frappe.query_reports[report_name];
+			report.filters = report.filters.filter(
+				({ fieldname }) => !["cost_center", "project"].includes(fieldname)
+			);
+			return;
+		}
+
+		this.add_native_dimension_filters(report_name, undefined, aliases);
+		if (custom_index !== undefined) this.add_dimensions(report_name, custom_index);
+	},
+
+	add_invoice_register_dimension_filters: function (report_name, custom_index) {
+		const depends_on = frappe.boot?.profit_and_loss_dimensions_only
+			? "eval:!doc.include_payments"
+			: undefined;
+		if (depends_on) {
+			for (const filter of frappe.query_reports[report_name].filters) {
+				if (["cost_center", "project"].includes(filter.fieldname)) {
+					filter.depends_on = depends_on;
+				}
+			}
+		}
+		this.add_dimensions(report_name, custom_index, depends_on);
+		this.add_native_dimension_filters(report_name, undefined, undefined, depends_on);
+	},
+
+	add_native_dimension_filters: function (report_name, fields, aliases = {}, depends_on) {
+		const doctypes = {
+			cost_center: "Cost Center",
+			department: "Department",
+			territory: "Territory",
+			sales_person: "Sales Person",
+		};
+		const filters = frappe.query_reports[report_name].filters;
+		for (const field of fields ?? Object.keys(doctypes)) {
+			const fieldname = aliases[field] || field;
+			if (filters.some((filter) => filter.fieldname === fieldname)) continue;
+
+			const doctype = doctypes[field];
+			const label = {
+				posting_territory: __("Posting Territory"),
+				posting_sales_person: __("Posting Sales Person"),
+			}[fieldname];
+			filters.push({
+				fieldname,
+				label: label || __(doctype),
+				fieldtype: "MultiSelectList",
+				native_dimension: field,
+				depends_on,
+				get_data: (text) => frappe.db.get_link_options(doctype, text),
+			});
+		}
+	},
+
+	add_dimensions: function (report_name, index, depends_on) {
 		let filters = frappe.query_reports[report_name].filters;
 
 		frappe.call({
@@ -348,13 +404,18 @@ $.extend(erpnext.utils, {
 			callback: function (r) {
 				let accounting_dimensions = r.message[0];
 				accounting_dimensions.forEach((dimension) => {
-					let found = filters.some((el) => el.fieldname === dimension["fieldname"]);
+					const found = filters.some(
+						(el) =>
+							el.fieldname === dimension.fieldname ||
+							el.native_dimension === dimension.fieldname
+					);
 
 					if (!found) {
 						filters.splice(index, 0, {
 							fieldname: dimension["fieldname"],
 							label: __(dimension["label"]),
 							fieldtype: "MultiSelectList",
+							depends_on,
 							get_data: function (txt) {
 								return frappe.db.get_link_options(dimension["document_type"], txt);
 							},

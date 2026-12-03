@@ -7,6 +7,8 @@ from frappe import _
 from frappe.query_builder import CustomFunction
 from frappe.utils import cint
 
+from erpnext.accounts.report.dimension_filters import apply_dimension_filters
+
 
 def execute(filters=None):
 	columns = get_columns()
@@ -108,7 +110,7 @@ def get_sales_details(filters):
 	date_col = parent.transaction_date if filters["based_on"] == "Sales Order" else parent.posting_date
 	days_since_last_order = date_diff(current_date(), date_col)
 
-	sales_data = (
+	sales_query = (
 		frappe.qb.from_(parent)
 		.inner_join(child)
 		.on(parent.name == child.parent)
@@ -123,7 +125,10 @@ def get_sales_details(filters):
 		)
 		.where(parent.docstatus == 1)
 		.orderby(days_since_last_order)
-	).run(as_dict=True)
+	)
+	sales_query = apply_dimension_filters(sales_query, child, filters, fields=("cost_center", "department"))
+	sales_query = apply_dimension_filters(sales_query, parent, filters, fields=("sales_person",))
+	sales_data = sales_query.run(as_dict=True)
 
 	for d in sales_data:
 		item_details_map.setdefault((d.territory, d.item_code), d)

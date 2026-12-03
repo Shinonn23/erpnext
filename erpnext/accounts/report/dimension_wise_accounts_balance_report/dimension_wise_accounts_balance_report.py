@@ -7,6 +7,11 @@ from frappe import _
 from frappe.utils import cstr, flt
 
 import erpnext
+from erpnext.accounts.doctype.accounting_dimension.accounting_dimension import (
+	company_uses_profit_and_loss_dimensions,
+	get_dimension_fieldname,
+)
+from erpnext.accounts.report.dimension_filters import apply_dimension_filters
 from erpnext.accounts.report.financial_statements import (
 	filter_accounts,
 	filter_out_zero_value_rows,
@@ -45,27 +50,18 @@ def get_data(filters, dimension_list):
 		as_dict=True,
 	)
 
+	if company_uses_profit_and_loss_dimensions(filters.company):
+		acc = [account for account in acc if account.report_type == "Profit and Loss"]
+
 	if not acc:
 		return None
 
 	accounts, accounts_by_name, parent_children_map = filter_accounts(acc)
 
-	min_lft, max_rgt = frappe.db.sql(
-		"""select min(lft), max(rgt) from `tabAccount`
-		where company=%s""",
-		(filters.company),
-	)[0]
-
-	account = frappe.db.sql_list(
-		"""select name from `tabAccount`
-		where lft >= %s and rgt <= %s and company = %s""",
-		(min_lft, max_rgt, filters.company),
-	)
-
 	gl_entries_by_account = {}
-	set_gl_entries_by_account(dimension_list, filters, account, gl_entries_by_account)
+	set_gl_entries_by_account(dimension_list, filters, list(accounts_by_name), gl_entries_by_account)
 	format_gl_entries(
-		gl_entries_by_account, accounts_by_name, dimension_list, frappe.scrub(filters.get("dimension"))
+		gl_entries_by_account, accounts_by_name, dimension_list, get_report_dimension_field(filters)
 	)
 	accumulate_values_into_parents(accounts, accounts_by_name, dimension_list)
 	out = prepare_data(accounts, filters, company_currency, dimension_list)
@@ -75,44 +71,34 @@ def get_data(filters, dimension_list):
 
 
 def set_gl_entries_by_account(dimension_list, filters, account, gl_entries_by_account):
-	condition = get_condition(filters.get("dimension"))
-
+	gl = frappe.qb.DocType("GL Entry")
+	dimension_field = get_report_dimension_field(filters)
+	query = (
+		frappe.qb.from_(gl)
+		.select(
+			gl.posting_date,
+			gl.account,
+			gl[dimension_field],
+			gl.debit,
+			gl.credit,
+			gl.is_opening,
+			gl.fiscal_year,
+			gl.debit_in_account_currency,
+			gl.credit_in_account_currency,
+			gl.account_currency,
+		)
+		.where(
+			(gl.company == filters.company)
+			& (gl[dimension_field].isin(dimension_list))
+			& (gl.posting_date[filters.from_date : filters.to_date])
+			& (gl.is_cancelled == 0)
+		)
+		.orderby(gl.account, gl.posting_date)
+	)
 	if account:
-		condition += " and account in ({})".format(", ".join([frappe.db.escape(d) for d in account]))
+		query = query.where(gl.account.isin(account))
 
-	gl_filters = {
-		"company": filters.get("company"),
-		"from_date": filters.get("from_date"),
-		"to_date": filters.get("to_date"),
-		"finance_book": cstr(filters.get("finance_book")),
-	}
-
-	gl_filters["dimensions"] = tuple(set(dimension_list))
-
-	if filters.get("include_default_book_entries"):
-		gl_filters["company_fb"] = frappe.get_cached_value("Company", filters.company, "default_finance_book")
-
-	gl_entries = frappe.db.sql(
-		"""
-		select
-			posting_date, account, {dimension}, debit, credit, is_opening, fiscal_year,
-			debit_in_account_currency, credit_in_account_currency, account_currency
-		from
-			`tabGL Entry`
-		where
-			company=%(company)s
-		{condition}
-		and posting_date >= %(from_date)s
-		and posting_date <= %(to_date)s
-		and is_cancelled = 0
-		order by account, posting_date""".format(
-			dimension=frappe.scrub(filters.get("dimension")), condition=condition
-		),
-		gl_filters,
-		as_dict=True,
-	)  # nosec
-
-	for entry in gl_entries:
+	for entry in apply_dimension_filters(query, gl, filters).run(as_dict=True):
 		gl_entries_by_account.setdefault(entry.account, []).append(entry)
 
 
@@ -178,15 +164,15 @@ def accumulate_values_into_parents(accounts, accounts_by_name, dimension_list):
 				].get(frappe.scrub(dimension), 0.0) + d.get(frappe.scrub(dimension), 0.0)
 
 
-def get_condition(dimension):
-	conditions = []
-
-	conditions.append(f"{frappe.scrub(dimension)} in %(dimensions)s")
-
-	return " and {}".format(" and ".join(conditions)) if conditions else ""
+def get_report_dimension_field(filters):
+	fieldname = get_dimension_fieldname(filters.get("dimension"))
+	if not fieldname:
+		frappe.throw(_("Invalid accounting dimension"))
+	return fieldname
 
 
 def get_dimensions(filters):
+	get_report_dimension_field(filters)
 	meta = frappe.get_meta(filters.get("dimension"), cached=False)
 	query_filters = {}
 

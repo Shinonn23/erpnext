@@ -1098,7 +1098,7 @@ def get_party_shipping_address(doctype: str, name: str) -> str | None:
 
 
 def get_partywise_advanced_payment_amount(
-	party_type, posting_date=None, future_payment=0, company=None, party=None
+	party_type, posting_date=None, future_payment=0, company=None, party=None, *, dimension_values=None
 ):
 	account_type = frappe.get_cached_value("Party Type", party_type, "account_type")
 
@@ -1128,6 +1128,9 @@ def get_partywise_advanced_payment_amount(
 
 	if invoice_doctypes := frappe.get_hooks("invoice_doctypes"):
 		query = query.where(ple.voucher_type.notin(invoice_doctypes))
+
+	for fieldname, values in (dimension_values or {}).items():
+		query = query.where(ple[fieldname].isin(values))
 
 	# Get advance amount from Receivable / Payable Account
 	party_ledger = query.select(Abs(Sum(ple.amount).as_("amount")))

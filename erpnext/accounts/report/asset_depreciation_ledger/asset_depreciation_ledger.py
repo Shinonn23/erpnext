@@ -7,6 +7,8 @@ from frappe import _
 from frappe.query_builder import DocType
 from frappe.utils import cstr, flt
 
+from erpnext.accounts.report.dimension_filters import ASSET_DIMENSIONS, get_dimension_filters
+
 
 def execute(filters=None):
 	columns, data = get_columns(), get_data(filters)
@@ -32,13 +34,14 @@ def get_data(filters):
 	if filters.get("asset"):
 		filters_data.append(["against_voucher", "=", filters.get("asset")])
 
+	asset_filters = {
+		fieldname: ("in", values)
+		for fieldname, values in get_dimension_filters(filters, ASSET_DIMENSIONS).items()
+	}
 	if filters.get("asset_category"):
-		assets = frappe.db.sql_list(
-			"""select name from tabAsset
-			where asset_category = %s and docstatus=1""",
-			filters.get("asset_category"),
-		)
-
+		asset_filters["asset_category"] = filters.asset_category
+	if asset_filters:
+		assets = frappe.get_all("Asset", filters={"docstatus": 1, **asset_filters}, pluck="name")
 		filters_data.append(["against_voucher", "in", assets])
 
 	company_fb = frappe.get_cached_value("Company", filters.get("company"), "default_finance_book")

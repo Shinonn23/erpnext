@@ -6,8 +6,19 @@ from frappe import _, qb
 from frappe.query_builder import CustomFunction
 from frappe.query_builder.custom import ConstantColumn
 
+from erpnext.accounts.doctype.accounting_dimension.accounting_dimension import (
+	company_uses_profit_and_loss_dimensions,
+)
+from erpnext.accounts.report.dimension_filters import apply_dimension_filters, without_accounting_dimensions
+
 
 def execute(filters=None):
+	filters = frappe._dict(filters or {})
+	if filters.account and company_uses_profit_and_loss_dimensions(
+		frappe.get_cached_value("Account", filters.account, "company")
+	):
+		filters = without_accounting_dimensions(filters)
+
 	columns = get_columns()
 	data = build_data(filters)
 	return columns, data
@@ -56,7 +67,9 @@ def build_journal_entry_dict(row: dict) -> dict:
 
 
 def build_data(filters):
-	vouchers = get_amounts_not_reflected_in_system_for_bank_reconciliation_statement(filters)
+	vouchers = get_amounts_not_reflected_in_system_for_bank_reconciliation_statement(
+		filters, filter_dimensions=True
+	)
 	data = []
 	for x in vouchers:
 		if x.doctype == "Payment Entry":
@@ -66,12 +79,14 @@ def build_data(filters):
 	return data
 
 
-def get_amounts_not_reflected_in_system_for_bank_reconciliation_statement(filters):
+def get_amounts_not_reflected_in_system_for_bank_reconciliation_statement(
+	filters, *, filter_dimensions=False
+):
 	je = qb.DocType("Journal Entry")
 	jea = qb.DocType("Journal Entry Account")
 	doctype_name = ConstantColumn("Journal Entry")
 
-	journals = (
+	journals_query = (
 		qb.from_(je)
 		.inner_join(jea)
 		.on(je.name == jea.parent)
@@ -90,13 +105,15 @@ def get_amounts_not_reflected_in_system_for_bank_reconciliation_statement(filter
 			& je.clearance_date.lte(filters.report_date)
 			& (je.is_opening.isnull() | je.is_opening.eq("No"))
 		)
-		.run(as_dict=1)
 	)
+	if filter_dimensions:
+		journals_query = apply_dimension_filters(journals_query, jea, filters)
+	journals = journals_query.run(as_dict=True)
 
 	ifelse = CustomFunction("IF", ["condition", "then", "else"])
 	pe = qb.DocType("Payment Entry")
 	doctype_name = ConstantColumn("Payment Entry")
-	payments = (
+	payments_query = (
 		qb.from_(pe)
 		.select(
 			doctype_name.as_("doctype"),
@@ -113,8 +130,10 @@ def get_amounts_not_reflected_in_system_for_bank_reconciliation_statement(filter
 			& pe.posting_date.gt(filters.report_date)
 			& pe.clearance_date.lte(filters.report_date)
 		)
-		.run(as_dict=1)
 	)
+	if filter_dimensions:
+		payments_query = apply_dimension_filters(payments_query, pe, filters)
+	payments = payments_query.run(as_dict=True)
 
 	return journals + payments
 

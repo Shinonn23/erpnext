@@ -25,3 +25,5 @@ frappe.query_reports["Voucher-wise Balance"] = {
 		},
 	],
 };
+
+erpnext.utils.add_native_dimension_filters("Voucher-wise Balance");
