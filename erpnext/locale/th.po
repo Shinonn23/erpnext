@@ -29092,6 +29092,10 @@ msgstr "ความช่วยเหลือต้นทุนที่มา
 msgid "Landed Cost Id"
 msgstr "ต้นทุนสินค้าที่ซื้อมา"
 
+#: erpnext/accounts/report/general_ledger/landed_cost_remarks.py
+msgid "Landed Cost on this receipt: {0}"
+msgstr "ใบรับสินค้านี้มี Landed Cost จาก {0}"
+
 #. Name of a DocType
 #: erpnext/stock/doctype/landed_cost_item/landed_cost_item.json
 msgid "Landed Cost Item"
