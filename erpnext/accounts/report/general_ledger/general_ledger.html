@@ -219,7 +219,7 @@
 						{% if(filters.show_remarks) { %}
 						<td class="text-left">
 							{% if(is_entry && row.remarks && row.remarks != "No Remarks") { %}
-								{%= row.remarks %}
+								{%= frappe.utils.escape_html(row.remarks) %}
 							{% } %}
 						</td>
 						{% } %}
