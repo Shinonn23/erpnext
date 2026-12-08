@@ -39,6 +39,9 @@ DEBIT_CREDIT_DICT = {
 	"credit_in_transaction_currency": None,
 }
 
+REVERSED_ENTRY = """CASE WHEN is_cancelled = 1 OR remarks = CONCAT('On cancellation of ', voucher_no)
+	THEN 1 ELSE 0 END"""
+
 
 def execute(filters=None):
 	if not filters:
@@ -182,6 +185,7 @@ def get_gl_entries(filters, accounting_dimensions):
 		credit_in_account_currency """
 
 	if filters.get("show_remarks"):
+		select_fields += f", {REVERSED_ENTRY} as is_reversed"
 		if remarks_length := frappe.get_single_value("Accounts Settings", "general_ledger_remarks_length"):
 			select_fields += f",substr(remarks, 1, {remarks_length}) as 'remarks'"
 		else:
@@ -656,6 +660,8 @@ def get_accountwise_gle(filters, accounting_dimensions, gl_entries, gle_map):
 					consolidated_gle.setdefault(key, gle)
 				else:
 					update_value_in_dict(consolidated_gle, key, gle)
+					if gle.get("is_reversed"):
+						consolidated_gle[key].is_reversed = True
 
 		if filters.get("include_dimensions"):
 			dimensions = [
@@ -688,9 +694,15 @@ def get_account_type_map(company):
 
 
 def get_result_as_list(data, filters):
+	if filters.get("show_remarks"):
+		from erpnext.accounts.report.general_ledger.landed_cost_remarks import add_landed_cost_remarks
+
+		add_landed_cost_remarks(data, filters.company)
+
 	balance = 0
 
 	for d in data:
+		d.pop("is_reversed", None)
 		if not d.get("posting_date"):
 			balance = 0
 
@@ -813,6 +825,9 @@ def get_columns(filters):
 			},
 		]
 
+	if filters.get("show_remarks"):
+		columns.append({"label": _("Remarks"), "fieldname": "remarks", "width": 400})
+
 	columns += [
 		{
 			"label": _("Voucher Type"),
@@ -891,9 +906,6 @@ def get_columns(filters):
 			{"label": _("Supplier Invoice No"), "fieldname": "bill_no", "fieldtype": "Data", "width": 100},
 		]
 	)
-
-	if filters.get("show_remarks"):
-		columns.extend([{"label": _("Remarks"), "fieldname": "remarks", "width": 400}])
 
 	return columns
 
@@ -1006,6 +1018,8 @@ def get_gl_entries_duckdb(filters, accounting_dimensions, conn):
 	]
 
 	if filters.get("show_remarks"):
+		select_exprs.append(REVERSED_ENTRY)
+		col_names.append("is_reversed")
 		remarks_length = frappe.get_single_value("Accounts Settings", "general_ledger_remarks_length")
 		if remarks_length:
 			select_exprs.append(f"substr(remarks, 1, {int(remarks_length)})")

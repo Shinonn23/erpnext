@@ -2,6 +2,22 @@
 // License: GNU General Public License v3. See license.txt
 
 frappe.query_reports["General Ledger"] = {
+	formatter(value, row, column, data, default_formatter) {
+		if (column.fieldname === "remarks" && value) {
+			value = frappe.utils.escape_html(value);
+		}
+		return default_formatter(value, row, column, data);
+	},
+	after_datatable_render(datatable) {
+		if (!frappe.is_mobile()) return;
+
+		// Leave room to read horizontally scrolled columns on narrow screens.
+		for (const column of datatable.datamanager.getColumns()) {
+			if (column.sticky && ["posting_date", "account"].includes(column.id)) {
+				datatable.setColumnSticky(column.colIndex, false);
+			}
+		}
+	},
 	filters: [
 		{
 			fieldname: "company",
