@@ -31,6 +31,7 @@ from erpnext.assets.doctype.asset.depreciation import (
 )
 from erpnext.assets.doctype.asset_activity.asset_activity import add_asset_activity
 from erpnext.assets.doctype.asset_category.asset_category import get_asset_category_account
+from erpnext.assets.doctype.location.location import validate_asset_location
 from erpnext.assets.doctype.asset_depreciation_schedule.asset_depreciation_schedule import (
 	cancel_asset_depr_schedules,
 	convert_draft_asset_depr_schedules_into_active,
@@ -145,6 +146,7 @@ class Asset(AccountsController):
 	# end: auto-generated types
 
 	def validate(self):
+		validate_asset_location(self.location, for_update=True)
 		self.validate_category()
 		self.validate_precision()
 		self.validate_linked_purchase_documents()

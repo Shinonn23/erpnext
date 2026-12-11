@@ -14,6 +14,7 @@ import erpnext
 from erpnext.accounts.doctype.accounting_dimension.accounting_dimension import get_dimensions
 from erpnext.accounts.doctype.budget.budget import validate_expense_against_budget
 from erpnext.accounts.party import _get_party_details
+from erpnext.assets.doctype.location.location import validate_asset_location
 from erpnext.buying.utils import update_last_purchase_rate, validate_duplicate_items, validate_for_items
 from erpnext.controllers.accounts_controller import _get_taxes_and_charges
 from erpnext.controllers.sales_and_purchase_return import get_rate_for_return
@@ -75,25 +76,22 @@ class BuyingController(SubcontractingController):
 			self.set_serial_and_batch_bundle()
 
 	def validate_asset_locations(self):
-		"""A fixed-asset row of a receipt that makes its Assets on submit names the Asset Location on save (UX WP6,
-		19 Nov 2026), not only when the Asset is made: the form marks the field mandatory on the row
-		(``mandatory_depends_on``), the server refuses the save without it. A return makes no Asset."""
+		"""Require a specific Asset Location on fixed-asset receipts before they generate Assets."""
 		if self.doctype not in ("Purchase Receipt", "Purchase Invoice") or cint(self.get("is_return")):
 			return
 		if self.doctype == "Purchase Invoice" and not cint(self.get("update_stock")):
 			return
-		missing = [
-			row
-			for row in self.get("items") or []
-			if row.get("is_fixed_asset") and not row.get("asset_location")
-		]
-		if missing:
-			frappe.throw(
-				_("Row #{0}: enter the Asset Location of the asset item {1}.").format(
-					missing[0].idx, frappe.bold(missing[0].item_code)
-				),
-				title=_("Asset Location"),
-			)
+		for row in self.get("items") or []:
+			if not row.get("is_fixed_asset"):
+				continue
+			if not row.get("asset_location"):
+				frappe.throw(
+					_("Row #{0}: enter the Asset Location of the asset item {1}.").format(
+						row.idx, frappe.bold(row.item_code)
+					),
+					title=_("Asset Location"),
+				)
+			validate_asset_location(row.asset_location)
 
 	def onload(self):
 		super().onload()

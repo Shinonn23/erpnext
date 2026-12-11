@@ -44,11 +44,13 @@ function get_material_request_recipient_details(request) {
 // The row fields each purpose shows (and stores): a hidden location is cleared on the form and by the server
 // (asset_movement.py clear_hidden_fields), so the latest movement never carries a place the user did not see.
 // From Employee is the asset's custodian the system writes on every purpose (read only but on Transfer and Issue).
-function movement_fields(purpose) {
+function movement_fields(purpose, borrowing = false) {
 	const fields_by_purpose = {
 		Transfer: ["source_location", "target_location", "from_employee", "to_employee"],
 		Receipt: ["source_location", "target_location", "from_employee", "to_employee"],
-		Issue: ["from_employee", "to_employee"],
+		Issue: borrowing
+			? ["source_location", "target_location", "from_employee", "to_employee"]
+			: ["from_employee", "to_employee"],
 		"Transfer and Issue": ["source_location", "target_location", "from_employee", "to_employee"],
 		Reassignment: [
 			"change_custodian",
@@ -110,6 +112,7 @@ async function set_material_request_purpose_lock(frm, material_request = null) {
 
 frappe.ui.form.on("Asset Movement", {
 	setup: (frm) => {
+		frm.set_query("target_location", "assets", () => ({ filters: { is_group: 0 } }));
 		frm.set_query("to_employee", "assets", (doc) => {
 			return {
 				filters: {
@@ -170,7 +173,7 @@ frappe.ui.form.on("Asset Movement", {
 			await frm.set_value("purpose", "Transfer");
 			return;
 		}
-		const shown = movement_fields(frm.doc.purpose);
+		const shown = movement_fields(frm.doc.purpose, frm.doc.borrowing || frm.doc.is_borrowing_transaction);
 		for (const row of frm.doc.assets || []) {
 			frappe.model.set_value(row.doctype, row.name, hidden_movement_values(frm, row));
 			// a location cleared by an earlier purpose comes back from the asset when this one shows it
@@ -238,7 +241,8 @@ frappe.ui.form.on("Asset Movement", {
 			frm.doc.reference_doctype === "Material Request" && frm.doc.reference_name && frm.doc.recipient
 		);
 		frm.toggle_display("address_and_contact_tab", has_material_request_recipient);
-		const visible_fields = movement_fields(frm.doc.purpose);
+		const borrowing = Boolean(frm.doc.borrowing || frm.doc.is_borrowing_transaction);
+		const visible_fields = movement_fields(frm.doc.purpose, borrowing);
 		const movement_fieldnames = [
 			"source_location",
 			"target_location",
@@ -280,7 +284,7 @@ frappe.ui.form.on("Asset Movement", {
 			};
 		} else if (frm.doc.purpose === "Issue") {
 			fieldnames_to_be_altered = {
-				target_location: { read_only: 1, reqd: 0 },
+				target_location: { read_only: 1, reqd: borrowing ? 1 : 0 },
 				source_location: { read_only: 1, reqd: 0 },
 				from_employee: { read_only: 1, reqd: 0 },
 				to_employee: { read_only: 0, reqd: 1 },

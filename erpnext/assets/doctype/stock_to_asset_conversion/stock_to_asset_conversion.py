@@ -4,6 +4,7 @@ from frappe.utils import cint, flt, get_datetime, getdate, nowtime
 
 import erpnext
 from erpnext.assets.doctype.asset_category.asset_category import get_asset_category_account
+from erpnext.assets.doctype.location.location import validate_asset_location
 from erpnext.controllers.stock_controller import StockController, get_item_wise_inventory_account_map
 from erpnext.stock.doctype.inventory_dimension.inventory_dimension import (
 	get_document_wise_inventory_dimensions,
@@ -110,7 +111,7 @@ class StocktoAssetConversion(StockController):
 				frappe.throw(_("Pick List and Conversion must belong to the same Company"))
 
 	def set_missing_values(self):
-		if not self.asset_location and self.stock_items:
+		if not self.borrowing and not self.asset_location and self.stock_items:
 			for row in self.stock_items:
 				self.asset_location = frappe.db.get_value("Warehouse", row.warehouse, "asset_location")
 				if self.asset_location:
@@ -452,7 +453,9 @@ class StocktoAssetConversion(StockController):
 		self.set("assets", [])
 		for row in self.stock_items:
 			source_unit_index = 0
-			warehouse_location = frappe.db.get_value("Warehouse", row.warehouse, "asset_location")
+			warehouse_location = (
+				None if self.borrowing else frappe.db.get_value("Warehouse", row.warehouse, "asset_location")
+			)
 			entries = []
 			if row.serial_and_batch_bundle:
 				entries = frappe.get_all(
@@ -474,9 +477,11 @@ class StocktoAssetConversion(StockController):
 					asset_value = (
 						flt(rates.get(entry.serial_no)) if entry.serial_no else flt(row.valuation_rate)
 					)
-					asset_location = existing_locations.get(
-						(row.name, source_unit_index), warehouse_location or self.asset_location
-					)
+					asset_location = self.asset_location
+					if not self.borrowing:
+						asset_location = existing_locations.get(
+							(row.name, source_unit_index), warehouse_location or self.asset_location
+						)
 					category = existing_categories.get(
 						(row.name, source_unit_index)
 					) or frappe.get_cached_value("Item", row.asset_item_code, "asset_category")
@@ -674,9 +679,15 @@ class StocktoAssetConversion(StockController):
 			source_row = next((row for row in self.stock_items if row.name == output.source_item_row), None)
 			mapped_location = (
 				frappe.db.get_value("Warehouse", source_row.warehouse, "asset_location")
-				if source_row
+				if source_row and not self.borrowing
 				else None
 			)
+			if self.borrowing and output.asset_location != self.asset_location:
+				frappe.throw(
+					_("Asset Location for {0} must match the physical Location on the conversion.").format(
+						output.asset_item_code
+					)
+				)
 			if mapped_location and output.asset_location != mapped_location:
 				frappe.throw(
 					_("Asset Location for {0} must match Warehouse mapping {1}").format(
@@ -795,6 +806,10 @@ class StocktoAssetConversion(StockController):
 				frappe.throw(
 					_("Row {0}: Serial Numbers must be units the borrower still holds.").format(row.idx)
 				)
+
+		if not self.get("asset_location"):
+			frappe.throw(_("Select the physical Location where the borrower holds the Asset."))
+		validate_asset_location(self.asset_location)
 
 	def loan_custodian(self):
 		"""The Employee who holds the converted unit: the borrower of the loan."""

@@ -2,6 +2,10 @@ frappe.ui.form.on("Material Request", {
 	setup(frm) {
 		frm.__last_material_request_type = frm.doc.material_request_type;
 		configure_material_request_item_columns(frm);
+		const specific_location = () => ({ filters: { is_group: 0 } });
+		frm.set_query("target_location", "items", specific_location);
+		frm.set_query("customer_location", specific_location);
+		frm.set_query("loan_recipient_location", specific_location);
 		frm.set_query("recipient_address", () => {
 			const customer =
 				frm.doc.material_request_type === "Customer Demo"

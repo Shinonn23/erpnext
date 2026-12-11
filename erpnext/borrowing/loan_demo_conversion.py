@@ -23,6 +23,8 @@ import frappe
 from frappe import _
 from frappe.utils import cint, flt, nowdate, nowtime
 
+from erpnext.assets.doctype.location.location import validate_asset_location
+
 from .policy import actor_allowed
 
 OPEN_STATUSES = ("Active", "Partially Returned", "Pending Quality Inspection", "Pending Receipt")
@@ -169,7 +171,7 @@ def _make_bundle(conversion, row, serials):
 
 
 @frappe.whitelist(methods=["POST"])
-def convert(name, loan_item, qty, serial_nos=None, customer=None, reason=None):
+def convert(name, loan_item, qty, serial_nos=None, customer=None, reason=None, asset_location=None):
 	"""Draft the Stock to Asset Conversion of units the borrower holds. Returns ``{"conversion", "open"}``: ``open``
 	tells the browser to route there (the Stock team), else the borrower is told its name."""
 	from erpnext.borrowing.doctype.borrowing.borrowing_core import (
@@ -207,6 +209,9 @@ def convert(name, loan_item, qty, serial_nos=None, customer=None, reason=None):
 		frappe.throw(_("Customer {0} does not exist.").format(customer))
 	if not loan.customer_loan_warehouse:
 		frappe.throw(_("The borrowing has no Borrowed warehouse."))
+	if not asset_location or not frappe.db.exists("Location", asset_location):
+		frappe.throw(_("Select the physical Location where the borrower holds the Asset."))
+	validate_asset_location(asset_location)
 
 	conversion = frappe.new_doc("Stock to Asset Conversion")
 	conversion.company = loan.company
@@ -215,6 +220,7 @@ def convert(name, loan_item, qty, serial_nos=None, customer=None, reason=None):
 	conversion.borrowing = loan.name
 	conversion.borrowing_item = row.name
 	conversion.demo_customer = customer or None
+	conversion.asset_location = asset_location
 	conversion.append(
 		"stock_items",
 		{

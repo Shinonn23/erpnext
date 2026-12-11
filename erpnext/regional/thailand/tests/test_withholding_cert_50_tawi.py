@@ -60,6 +60,7 @@ def render(**overrides):
 	mock_frappe = SimpleNamespace(
 		get_doc=lambda doctype, name: supplier if doctype == "Supplier" else address,
 		get_fullname=lambda owner: "Test Owner",
+		utils=SimpleNamespace(get_url=lambda path: "https://erp.example" + path),
 	)
 	template = environment.from_string(print_format["html"])
 	return template.render(doc=doc, frappe=mock_frappe, amount_in_bahttext=amount_in_bahttext)
@@ -83,6 +84,14 @@ class TestWithholdingCert50Tawi(unittest.TestCase):
 		)
 		self.assertEqual(doctype["default_print_format"], "Withholding Tax Cert 50 Tawi")
 		self.assertTrue((REGIONAL / "print_format/withholding_tax_cert/withholding_tax_cert.json").exists())
+
+	def test_overlay_loads_the_bundled_thai_font(self):
+		font = REGIONAL.parent / "public/fonts/THSarabun.ttf"
+		self.assertTrue(font.is_file())
+		html = render(supplier_name="ผู้รับเงิน")
+		self.assertIn('url("https://erp.example/assets/erpnext/fonts/THSarabun.ttf")', html)
+		self.assertIn('.print-format .wht50-page .f {\n    font-family: "WHT Sarabun"', html)
+		self.assertIn("ผู้รับเงิน", html)
 
 	def test_three_copies_with_the_ticks_and_amounts(self):
 		html = render()

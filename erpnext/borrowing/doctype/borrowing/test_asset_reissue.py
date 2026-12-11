@@ -26,6 +26,7 @@ class TestAssetReissue(TestCase):
 				custodian text, docstatus integer, is_demo_asset integer, demo_loan_status text,
 				asset_name text, asset_serial_number text);
 			create table `tabItem` (name text, is_fixed_asset integer, stock_uom text);
+			create table `tabLocation` (name text, is_group integer);
 			create table `tabBorrowing` (name text, material_request text, docstatus integer, creation text, status text, loan_type text);
 			create table `tabBorrowing Item` (name text, parent text, asset text, material_request_item text, qty real, issued_qty real);
 			create table `tabDelivery Note` (name text, borrowing text, is_return integer, is_borrowing_transaction integer,
@@ -40,6 +41,7 @@ class TestAssetReissue(TestCase):
 			insert into `tabAsset` values ('ASSET-A','CD','MODEL','Submitted','Stock Room',null,1,1,'Available','Asset A','SERIAL-A');
 			insert into `tabAsset` values ('ASSET-B','CD','MODEL','Submitted','Customer Site',null,1,1,'With Customer','Asset B','SERIAL-B');
 			insert into `tabItem` values ('MODEL',1,'Unit');
+			insert into `tabLocation` values ('Stock Room',0), ('New Customer',0);
 			insert into `tabBorrowing` values ('OLD-LOAN','OLD-MR',1,'2026-01-01','Partially Returned','Asset');
 			insert into `tabBorrowing Item` values ('OLD-A','OLD-LOAN','ASSET-A','OLD-MR-A',1,1);
 			insert into `tabBorrowing Item` values ('OLD-B','OLD-LOAN','ASSET-B','OLD-MR-B',1,1);

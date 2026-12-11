@@ -53,6 +53,9 @@ frappe.ui.form.on("Stock to Asset Conversion", {
 		// which skipped those checks and did not match the Cancel → Yes the user expects.
 		frm.ignore_doctypes_on_cancel_all = ["Asset", "Asset Movement", "Serial and Batch Bundle"];
 		frm.set_query("material_request", () => ({ filters: { docstatus: 1 } }));
+		const specific_location = () => ({ filters: { is_group: 0 } });
+		frm.set_query("asset_location", specific_location);
+		frm.set_query("asset_location", "assets", specific_location);
 		frm.set_query("warehouse", "stock_items", (doc) => ({ filters: { company: doc.company, is_group: 0 } }));
 		frm.set_query("item_code", "stock_items", () => ({ filters: { is_stock_item: 1 } }));
 		frm.set_query("asset_item_code", "stock_items", () => ({ filters: { is_fixed_asset: 1, is_stock_item: 0 } }));
@@ -190,7 +193,9 @@ frappe.ui.form.on("Stock to Asset Conversion Item", {
 		const row = locals[cdt][cdn];
 		if (!row.warehouse) return;
 		frappe.db.get_value("Warehouse", row.warehouse, "asset_location").then(({ message }) => {
-			if (message && message.asset_location && !frm.doc.asset_location) frm.set_value("asset_location", message.asset_location);
+			if (!frm.doc.borrowing && message?.asset_location && !frm.doc.asset_location) {
+				frm.set_value("asset_location", message.asset_location);
+			}
 		});
 	},
 });
