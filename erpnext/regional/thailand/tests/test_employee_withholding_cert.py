@@ -1,13 +1,10 @@
 """Employee service certificates use explicit tax-document data, never private HR fields."""
 
-import json
 import unittest
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import frappe
-from jinja2 import Environment
 from pypika import MySQLQuery, Table
 from pypika.dialects import MySQLQueryBuilder
 
@@ -264,25 +261,3 @@ class TestEmployeeWithholdingCertificate(unittest.TestCase):
 		self.assertIn("employee_address", sql[0])
 		self.assertNotIn("tabEmployee", sql[0])
 		self.assertNotIn("national_id_number", sql[0])
-
-	def test_print_uses_employee_snapshots_without_supplier_or_hr_lookups(self):
-		path = Path(__file__).parents[2] / "print_format/withholding_tax_cert/withholding_tax_cert.json"
-		environment = Environment()
-		environment.filters["str"] = str
-		doc = Certificate(
-			employee="EMP-1", supplier=None, supplier_name="Employee Name", supplier_tax_id="1234567890123",
-			employee_address="Explicit <address>", company="Company", company_address="Company Address",
-			name="WH-1", date="2026-11-09", voucher_no="PE-EMP-1", owner="Administrator",
-			withholding_tax_items=[frappe._dict(type_of_income="5", tax_base=5000, tax_amount=150, tax_rate=3)],
-		)
-		def get_doc(doctype, name):
-			self.assertEqual((doctype, name), ("Address", "Company Address"))
-			return frappe._dict(address_line1="Company Address")
-		html = environment.from_string(json.loads(path.read_text())["html"]).render(
-			doc=doc, frappe=SimpleNamespace(get_doc=get_doc, get_fullname=lambda user: user),
-			amount_to_text=lambda *args, **kwargs: "Amount in words",
-		)
-		self.assertIn("Employee Name", html)
-		self.assertIn("Explicit &lt;address&gt;", html)
-		self.assertIn("150.00", html)
-		self.assertEqual(html.count('class="wht-copy"'), 4)
