@@ -222,6 +222,7 @@ frappe.ui.form.on("Stock Entry", {
 		if (
 			!frm.is_new() &&
 			frm.doc.docstatus === 0 &&
+			frappe.model.can_create("Quality Inspection") &&
 			frm.doc.operation_approval_route !== "Quarantine Intake"
 		) {
 			frm.add_custom_button(
@@ -316,6 +317,11 @@ frappe.ui.form.on("Stock Entry", {
 	},
 
 	refresh: function (frm) {
+		const can_edit = frm.has_perm("write");
+		frm.toggle_display("get_stock_and_rate", false);
+		if (can_edit && frm.doc.docstatus === 0) {
+			frm.add_custom_button(__("Update Rate and Availability"), () => frm.call("get_stock_and_rate"));
+		}
 		frm.trigger("get_items_from_transit_entry");
 		sync_shipment_warehouse_fields(frm);
 		if (frm.doc.shipment && frappe.model.can_read("Shipment")) {
@@ -356,6 +362,12 @@ frappe.ui.form.on("Stock Entry", {
 
 		if (!frm.doc.docstatus && !frm.doc.subcontracting_inward_order) {
 			frm.trigger("validate_purpose_consumption");
+		}
+		if (
+			!frm.doc.docstatus &&
+			!frm.doc.subcontracting_inward_order &&
+			frappe.model.can_create("Material Request")
+		) {
 			frm.add_custom_button(
 				__("Material Request"),
 				function () {
@@ -391,7 +403,7 @@ frappe.ui.form.on("Stock Entry", {
 		if (frm.doc.items) {
 			const has_alternative = frm.doc.items.find((i) => i.allow_alternative_item === 1);
 
-			if (frm.doc.docstatus == 0 && has_alternative) {
+			if (can_edit && frm.doc.docstatus == 0 && has_alternative) {
 				frm.add_custom_button(
 					__("Alternate Item"),
 					() => {
@@ -415,6 +427,7 @@ frappe.ui.form.on("Stock Entry", {
 
 		if (frm.doc.docstatus === 1) {
 			if (
+				frappe.model.can_create("Stock Entry") &&
 				frm.doc.add_to_transit &&
 				frm.doc.purpose == "Material Transfer" &&
 				frm.doc.per_transferred < 100
@@ -447,7 +460,7 @@ frappe.ui.form.on("Stock Entry", {
 				);
 			}
 
-			if (frm.doc.purpose === "Manufacture") {
+			if (frm.doc.purpose === "Manufacture" && frappe.model.can_create("Stock Entry")) {
 				frm.add_custom_button(
 					__("Disassemble"),
 					async function () {
@@ -503,7 +516,7 @@ frappe.ui.form.on("Stock Entry", {
 		}
 
 		// mapped on draft; after submit, only the raw materials left unmapped can be mapped
-		if (frm.doc.docstatus < 2 && !frm.is_new() && ["Manufacture", "Repack"].includes(frm.doc.purpose)) {
+		if (can_edit && frm.doc.docstatus < 2 && !frm.is_new() && ["Manufacture", "Repack"].includes(frm.doc.purpose)) {
 			frm.add_custom_button(
 				__("Map Raw Materials to Finished Goods"),
 				() => frm.trigger("map_raw_materials_to_finished_goods"),
@@ -511,7 +524,7 @@ frappe.ui.form.on("Stock Entry", {
 			);
 		}
 
-		if (frm.doc.docstatus === 0 && !frm.doc.subcontracting_inward_order) {
+		if (can_edit && frm.doc.docstatus === 0 && !frm.doc.subcontracting_inward_order) {
 			frm.add_custom_button(
 				__("Purchase Invoice"),
 				function () {
@@ -588,6 +601,7 @@ frappe.ui.form.on("Stock Entry", {
 		}
 
 		if (
+			can_edit &&
 			frm.doc.docstatus === 0 &&
 			frm.doc.purpose == "Material Issue" &&
 			!frm.doc.subcontracting_inward_order
@@ -627,6 +641,7 @@ frappe.ui.form.on("Stock Entry", {
 		}
 
 		if (
+			frappe.model.can_create("Stock Entry") &&
 			frm.doc.docstatus == 1 &&
 			["Material Receipt", "Manufacture"].includes(frm.doc.purpose) &&
 			frm.get_sum("items", "sample_quantity")
@@ -676,7 +691,7 @@ frappe.ui.form.on("Stock Entry", {
 	},
 
 	get_items_from_transit_entry: function (frm) {
-		if (frm.doc.docstatus === 0 && !frm.doc.subcontracting_inward_order) {
+		if (frm.has_perm("write") && frm.doc.docstatus === 0 && !frm.doc.subcontracting_inward_order) {
 			frm.add_custom_button(
 				__("Transit Entry"),
 				function () {
@@ -1045,6 +1060,7 @@ frappe.ui.form.on("Stock Entry", {
 
 	show_bom_custom_button: function (frm) {
 		if (
+			frm.has_perm("write") &&
 			frm.doc.docstatus === 0 &&
 			["Material Issue", "Material Receipt", "Material Transfer", "Send to Subcontractor"].includes(
 				frm.doc.purpose

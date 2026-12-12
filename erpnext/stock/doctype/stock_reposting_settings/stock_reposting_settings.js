@@ -7,6 +7,8 @@ frappe.ui.form.on("Stock Reposting Settings", {
 	},
 
 	convert_to_item_based_reposting: function (frm) {
+		if (!frm.has_perm("write")) return;
+
 		frm.add_custom_button(__("Convert to Item Based Reposting"), function () {
 			frm.call({
 				method: "convert_to_item_wh_reposting",

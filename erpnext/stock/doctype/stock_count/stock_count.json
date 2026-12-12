@@ -37,6 +37,7 @@
   "status",
   "count_status_column",
   "snapshot_datetime",
+  "use_row_count_times",
   "posts_variance_snapshot",
   "variance_account_snapshot",
   "references_section",
@@ -274,8 +275,17 @@
    "fieldname": "snapshot_datetime",
    "fieldtype": "Datetime",
    "label": "Snapshot Datetime",
+   "description": "Time used to prepare the item list and the starting system quantities.",
    "read_only": 1,
    "no_copy": 1
+  },
+  {
+   "fieldname": "use_row_count_times",
+   "fieldtype": "Check",
+   "hidden": 1,
+   "label": "Use Row Count Times",
+   "no_copy": 1,
+   "read_only": 1
   },
   {
    "fieldname": "posts_variance_snapshot",

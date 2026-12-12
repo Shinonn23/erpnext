@@ -133,6 +133,41 @@ class StockReconciliation(StockController):
 			frappe.throw(
 				_("The rows come from Stock Count {0} and cannot be changed here.").format(self.stock_count)
 			)
+		if self._action != "submit":
+			return
+		count = frappe.get_doc("Stock Count", self.stock_count)
+		if not count.get("use_row_count_times"):
+			return
+		posting = combine_datetime(before.posting_date, before.posting_time)
+		if not self.set_posting_time or posting != combine_datetime(self.posting_date, self.posting_time):
+			frappe.throw(_("The posting time comes from Stock Count {0}.").format(self.stock_count))
+		if count.get("stock_reconciliation") != self.name:
+			frappe.throw(_("Submit the reconciliation created by Stock Count {0}.").format(self.stock_count))
+		count.verify_confirmed_ledger()
+		dimensions = [dimension.source_fieldname for dimension in count.get_countable_dimensions()]
+		precision = frappe.get_precision("Stock Reconciliation Item", "qty")
+
+		def ledger_targets(items):
+			return {
+				(
+					row.get("item_code"),
+					row.get("warehouse"),
+					row.get("batch_no") or "",
+					tuple(row.get(fieldname) or "" for fieldname in dimensions),
+				): (
+					flt(row.get("qty"), precision),
+					set(get_serial_nos(row.get("serial_no"))),
+				)
+				for row in items
+			}
+
+		expected = count.get_reconciliation_rows(posting)
+		if ledger_targets(self.items) != ledger_targets(expected):
+			frappe.throw(
+				_(
+					"The Stock Ledger changed after Stock Count {0} was approved. Review the count before posting."
+				).format(self.stock_count)
+			)
 
 	def validate_adjustment_entry(self):
 		"""An Adjustment Entry resets each item-warehouse to its rows (erpnext.stock.valuation_adjustment),

@@ -75,9 +75,19 @@ frappe.ui.form.on("Stock Count", {
 		}));
 	},
 
+	validate(frm) {
+		for (const row of frm.doc.items || []) {
+			if (row.count_input_uom || row.count_extra_uom || row.count_input_qty || row.count_extra_qty) {
+				frappe.throw(__("Row {0}: apply or clear the quantities entered in Count in UOM before saving.", [row.idx]));
+			}
+		}
+	},
+
 	refresh(frm) {
 		frm.__previous_template = frm.doc.count_template;
+		const can_edit = frm.has_perm("write");
 		const can_count =
+			can_edit &&
 			frm.doc.status === "In Progress" &&
 			!frm.doc.docstatus &&
 			(!frm.doc.workflow_state || frm.doc.workflow_state === "Stock Count Draft");
@@ -107,6 +117,23 @@ frappe.ui.form.on("Stock Count", {
 			frm.add_custom_button(__("Count in UOM"), () => erpnext.stock_count.count_in_uom(frm));
 			frm.add_custom_button(__("Add Found Item"), () => erpnext.stock_count.add_found_item(frm));
 		}
+		if (frm.doc.use_row_count_times) {
+			const grid = frm.fields_dict.items.grid;
+			const has_movements = (frm.doc.items || []).some((row) => row.count_movements);
+			grid.df.description = [
+				can_count ? __("Select rows and use Count → Start Counts. Enter quantities, then select the rows and use Count → Confirm Counts.") : "",
+				has_movements ? __("Use Count → Movement Details to see the vouchers for the selected rows, or for all rows if none are selected.") : "",
+			].filter(Boolean).join(" ");
+			grid.set_grid_description();
+			grid.wrapper.find(".grid-description").toggle(Boolean(grid.df.description));
+			if (can_count) {
+				frm.add_custom_button(__("Start Counts"), () => erpnext.stock_count.record_times(frm, "start"), __("Count"));
+				frm.add_custom_button(__("Confirm Counts"), () => erpnext.stock_count.record_times(frm, "confirm"), __("Count"));
+			}
+			if (has_movements) {
+				frm.add_custom_button(__("Movement Details"), () => erpnext.stock_count.show_movements(frm), __("Count"));
+			}
+		}
 
 		if (can_count && (frm.doc.items || []).some((row) => !row.is_counted)) {
 			// explicit, never automatic: the counter says that what was not found is zero
@@ -127,12 +154,12 @@ frappe.ui.form.on("Stock Count", {
 				});
 			});
 		}
-		if (!frm.doc.docstatus && frm.doc.status === "Draft" && frm.doc.warehouse) {
+		if (can_edit && !frm.doc.docstatus && frm.doc.status === "Draft" && frm.doc.warehouse) {
 			frm.add_custom_button(__("Add Storage Locations"), () =>
 				erpnext.stock_count.add_storage_locations(frm)
 			);
 		}
-		if (!frm.doc.docstatus && frm.doc.status === "Draft" && !frm.is_new()) {
+		if (can_edit && !frm.doc.docstatus && frm.doc.status === "Draft" && !frm.is_new()) {
 			frm.add_custom_button(__("Prepare Count"), async () => {
 				if (frm.is_dirty()) await frm.save();
 				await frm.call("prepare_count");
@@ -143,6 +170,8 @@ frappe.ui.form.on("Stock Count", {
 		}
 
 		if (
+			can_edit &&
+			frappe.model.can_create("Stock Count Template") &&
 			!frm.doc.docstatus &&
 			frm.doc.status === "Draft" &&
 			!frm.is_new() &&
@@ -212,7 +241,7 @@ frappe.ui.form.on("Stock Count", {
 	warehouse(frm) {
 		erpnext.stock_count.fill_loss_warehouses?.(frm);
 		frm.remove_custom_button(__("Add Storage Locations"));
-		if (!frm.doc.docstatus && frm.doc.status === "Draft" && frm.doc.warehouse) {
+		if (frm.has_perm("write") && !frm.doc.docstatus && frm.doc.status === "Draft" && frm.doc.warehouse) {
 			frm.add_custom_button(__("Add Storage Locations"), () =>
 				erpnext.stock_count.add_storage_locations(frm)
 			);
@@ -310,7 +339,8 @@ frappe.ui.form.on("Stock Count", {
 					(d) =>
 						d.item_code === scanned.item_code &&
 						(scanned.serial_no
-							? d.serial_no === scanned.serial_no
+							? d.serial_no === scanned.serial_no &&
+							  (!frm.doc.use_row_count_times || !location || d.storage_location === location)
 							: !d.serial_no &&
 							  (!scanned.batch_no || d.batch_no === scanned.batch_no) &&
 							  (!location || d.storage_location === location))
@@ -373,6 +403,47 @@ frappe.ui.form.on("Stock Count Dimension", {
 });
 
 frappe.ui.form.on("Stock Count Item", {
+	async form_render(frm, cdt, cdn) {
+		const grid = frm.fields_dict.items.grid;
+		const grid_row = grid.get_row(cdn);
+		if (!grid_row?.grid_form || !grid_row.grid_form.fields_dict.count_uom_section) return;
+		const editable = !frm.doc.docstatus && frm.doc.status === "In Progress" && !grid.df.read_only;
+		grid_row.toggle_display("count_uom_section", editable);
+		if (!editable) return;
+
+		const row = locals[cdt][cdn];
+		if (!row.item_code) return;
+		grid_row.count_units = await erpnext.stock_count.get_count_units(row.item_code);
+		if (!grid_row.count_units) return;
+		const options = ["", ...grid_row.count_units.uoms.map((unit) => unit.uom)];
+		// The server ignores these inputs. Only the total is saved as the stock count.
+		for (const name of ["count_input_qty", "count_input_uom", "count_extra_qty", "count_extra_uom"]) {
+			const field = grid_row.grid_form.fields_dict[name];
+			field.df = { ...field.df, is_virtual: 0 };
+			field.refresh();
+		}
+		grid_row.set_field_property("count_input_uom", "options", options);
+		grid_row.set_field_property("count_extra_uom", "options", options);
+	},
+
+	async apply_row_count_uom(frm, cdt, cdn) {
+		const grid = frm.fields_dict.items.grid;
+		const units = grid.get_row(cdn)?.count_units;
+		if (!units || frm.doc.docstatus || frm.doc.status !== "In Progress" || grid.df.read_only) return;
+		const row = locals[cdt][cdn];
+		const entries = [{ qty: row.count_input_qty, uom: row.count_input_uom }];
+		if (row.count_extra_uom || row.count_extra_qty) {
+			entries.push({ qty: row.count_extra_qty, uom: row.count_extra_uom });
+		}
+		if (!(await erpnext.stock_count.apply_count_units(row, units, entries))) return;
+		await frappe.model.set_value(cdt, cdn, {
+			count_input_qty: null,
+			count_input_uom: "",
+			count_extra_qty: null,
+			count_extra_uom: "",
+		});
+	},
+
 	counted_qty(frm, cdt, cdn) {
 		const row = locals[cdt][cdn];
 		frappe.model.set_value(cdt, cdn, "is_counted", 1);
@@ -399,7 +470,102 @@ frappe.ui.form.on("Stock Count Item", {
 // Count a whole zone or a range of locations at once: fills the Inventory Dimensions table with one Storage Location
 // row each (Connect Diagnostics, 5 Nov 2026).
 frappe.provide("erpnext.stock_count");
+erpnext.stock_count.record_times = async (frm, action) => {
+	const selected = frm.fields_dict.items.grid.get_selected_children();
+	if (!selected.length) return frappe.msgprint(__("Select the rows in Items first."));
+	const indices = selected.map((row) => row.idx);
+	const record = async () => {
+		if (frm.is_dirty()) await frm.save();
+		const { message: moved } = await frappe.call({
+			method: "erpnext.stock.doctype.stock_count.stock_count.record_count_times",
+			args: {
+				name: frm.doc.name,
+				modified: frm.doc.modified,
+				row_names: frm.doc.items.filter((row) => indices.includes(row.idx)).map((row) => row.name),
+				action,
+			},
+			freeze: true,
+		});
+		await frm.reload_doc();
+		frm.scroll_to_field("items");
+		if (moved.length) {
+			frappe.msgprint(__(
+				"Stock moved during the count for rows {0}. Use Count → Movement Details to review the vouchers. Recount if you are unsure whether the movement was included in the physical count.",
+				[moved.join(", ")]
+			));
+		} else {
+			frappe.show_alert({
+				message: action === "start" ? __("Count started.") : __("Count confirmed."),
+				indicator: "green",
+			});
+		}
+	};
+	if (action === "start" && selected.some((row) => row.count_started_at)) {
+		frappe.confirm(__("Start again for the selected rows? This clears their previous confirmation and movement details."), record);
+		return;
+	}
+	await record();
+};
+
+erpnext.stock_count.show_movements = (frm) => {
+	const selected = frm.fields_dict.items.grid.get_selected_children();
+	const rows = selected.length ? selected : frm.doc.items;
+	const data = rows.flatMap((row) =>
+		JSON.parse(row.count_movements || "[]").map((entry) => ({
+			...entry,
+			signed_qty: (entry.qty > 0 ? "+" : "") + format_number(entry.qty),
+			count_row: row.idx,
+			item_code: row.item_code,
+			storage_location: row.storage_location,
+			batch_no: row.batch_no,
+			serial_no: row.serial_no,
+			stock_uom: row.stock_uom,
+		}))
+	);
+	if (!data.length) return frappe.msgprint(__("No stock movements during the selected counts."));
+
+	const mobile = frappe.is_mobile();
+	const dialog = new frappe.ui.Dialog({
+		title: __("Movement Details"),
+		size: "extra-large",
+		fields: [{
+			fieldname: "movements",
+			fieldtype: "Table",
+			description: mobile ? __("Expand a row for its posting time, voucher type, and item details.") : "",
+			data,
+			read_only: 1,
+			cannot_add_rows: true,
+			cannot_delete_rows: true,
+			fields: [
+				{ fieldname: "voucher_no", label: __("Voucher"), fieldtype: "Dynamic Link", options: "voucher_type", in_list_view: 1, columns: 3 },
+				{ fieldname: "signed_qty", label: __("Qty Change"), fieldtype: "Data", in_list_view: 1, columns: 2 },
+				{ fieldname: "count_row", label: __("Count Row"), fieldtype: "Int", in_list_view: !mobile, columns: 1 },
+				{ fieldname: "posting_datetime", label: __("Posting Time"), fieldtype: "Datetime", in_list_view: !mobile, columns: 3 },
+				{ fieldname: "voucher_type", label: __("Voucher Type"), fieldtype: "Data", in_list_view: !mobile, columns: 3 },
+				{ fieldname: "item_code", label: __("Item Code"), fieldtype: "Link", options: "Item" },
+				{ fieldname: "storage_location", label: __("Storage Location"), fieldtype: "Data", depends_on: "storage_location" },
+				{ fieldname: "batch_no", label: __("Batch No"), fieldtype: "Data", depends_on: "batch_no" },
+				{ fieldname: "serial_no", label: __("Serial No"), fieldtype: "Data", depends_on: "serial_no" },
+				{ fieldname: "stock_uom", label: __("Stock UOM"), fieldtype: "Data" },
+			].map((field) => ({ ...field, read_only: 1 })),
+		}],
+	});
+	// The grid handles clicks on read-only rows before a link can navigate.
+	dialog.$wrapper[0].addEventListener("click", (event) => {
+		const link = event.target.closest("a[data-doctype][data-name]");
+		if (!link) return;
+		event.stopPropagation();
+		if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+		event.preventDefault();
+		dialog.hide();
+		frappe.set_route("Form", link.dataset.doctype, link.dataset.name);
+	}, { capture: true });
+	dialog.show();
+	dialog.fields_dict.movements.grid.toggle_checkboxes(false);
+};
+
 erpnext.stock_count.add_found_item = (frm, defaults = {}) => {
+	const timed = frm.doc.use_row_count_times;
 	const dialog = new frappe.ui.Dialog({
 		title: __("Add Found Item"),
 		fields: [
@@ -409,7 +575,8 @@ erpnext.stock_count.add_found_item = (frm, defaults = {}) => {
 			{ fieldname: "serial_no", label: __("Serial No"), fieldtype: "Data", default: defaults.serial_no },
 			{ fieldname: "storage_location", label: __("Storage Location"), fieldtype: "Link", options: "Storage Location",
 				default: defaults.storage_location, get_query: () => ({ filters: { warehouse: frm.doc.warehouse, disabled: 0 } }) },
-			{ fieldname: "counted_qty", label: __("Counted Qty"), fieldtype: "Float", reqd: 1, default: 1 },
+			{ fieldname: "counted_qty", label: __("Counted Qty"), fieldtype: "Float", reqd: !timed,
+				default: !timed || defaults.item_code ? 1 : undefined },
 		],
 		primary_action_label: __("Add"),
 		async primary_action(values) {
@@ -419,17 +586,18 @@ erpnext.stock_count.add_found_item = (frm, defaults = {}) => {
 			values.serial_no = (values.serial_no || "").trim();
 			if (item.has_batch_no && !values.batch_no) return frappe.msgprint(__("Batch No is required for this item."));
 			if (item.has_serial_no && !values.serial_no) return frappe.msgprint(__("Serial No is required for this item."));
-			if (flt(values.counted_qty) <= 0 || (values.serial_no && flt(values.counted_qty) !== 1)) {
+			const counted = !timed || flt(values.counted_qty) !== 0;
+			if (counted && (flt(values.counted_qty) <= 0 || (values.serial_no && flt(values.counted_qty) !== 1))) {
 				return frappe.msgprint(__("Enter a positive quantity; a serial number must have quantity 1."));
 			}
 			const duplicate = (frm.doc.items || []).some((row) =>
-				(values.serial_no && row.serial_no === values.serial_no) ||
+				(!timed && values.serial_no && row.serial_no === values.serial_no) ||
 				(row.item_code === values.item_code && (row.batch_no || "") === values.batch_no &&
 					(row.serial_no || "") === values.serial_no && (row.storage_location || "") === (values.storage_location || ""))
 			);
 			if (duplicate) return frappe.msgprint(__("This item, batch, serial number and location is already in the count. Use the existing row."));
 			frm.add_child("items", { ...values, item_name: item.item_name, system_qty: 0,
-				is_counted: 1, difference_qty: flt(values.counted_qty) });
+				is_counted: counted ? 1 : 0, difference_qty: timed ? 0 : flt(values.counted_qty) });
 			frm.refresh_field("items");
 			frm.dirty();
 			dialog.hide();
@@ -593,14 +761,16 @@ erpnext.stock_count.show_review_summary = (frm) => {
 	const waiting = !frm.doc.docstatus && frm.doc.status === "In Progress" && /Pending/.test(state);
 	if (!waiting) return;
 	const v = erpnext.stock_count.variance_summary(frm.doc.items);
+	const moved = (frm.doc.items || []).filter((row) => row.count_movements).map((row) => row.idx);
+	const summary = __("{0} row(s) short ({1} units), {2} row(s) over ({3} units) against the system quantity.", [
+		v.short,
+		v.short_qty,
+		v.over,
+		v.over_qty,
+	]);
 	frm.set_intro?.(
-		__("{0} row(s) short ({1} units), {2} row(s) over ({3} units) against the system quantity.", [
-			v.short,
-			v.short_qty,
-			v.over,
-			v.over_qty,
-		]),
-		v.short || v.over ? "orange" : "green"
+		moved.length ? summary + " " + __("Stock moved during the count for rows {0}. See the vouchers under Count → Movement Details.", [moved.join(", ")]) : summary,
+		v.short || v.over || moved.length ? "orange" : "green"
 	);
 	if (!frm.__review_tab_opened) {
 		frm.__review_tab_opened = true;
@@ -620,6 +790,8 @@ erpnext.stock_count.guard_first_counter = async (frm) => {
 	frm.remove_custom_button?.(__("Prepare Count"));
 	frm.remove_custom_button?.(__("Add Found Item"));
 	frm.remove_custom_button?.(__("Count in UOM"));
+	frm.remove_custom_button?.(__("Start Counts"), __("Count"));
+	frm.remove_custom_button?.(__("Confirm Counts"), __("Count"));
 	frm.set_intro?.(__("You counted the first count; another person must do this recount."), "red");
 };
 
@@ -637,10 +809,7 @@ erpnext.stock_count.count_in_uom = (frm) => {
 					const row = rows.find((row) => dialog.get_value("row").startsWith(`${row.idx}: `));
 					if (!row) return;
 					dialog.count_units = null;
-					const data = (await frappe.call({
-						method: "erpnext.stock.doctype.stock_count.stock_count.get_count_uoms",
-						args: { item_code: row.item_code },
-					})).message;
+					const data = await erpnext.stock_count.get_count_units(row.item_code);
 					if (!dialog.get_value("row").startsWith(`${row.idx}: `)) return;
 					dialog.count_units = { ...data, row: dialog.get_value("row") };
 					dialog.set_df_property("uom", "options", data.uoms.map((unit) => unit.uom));
@@ -657,22 +826,43 @@ erpnext.stock_count.count_in_uom = (frm) => {
 		async primary_action(values) {
 			const row = rows.find((row) => values.row.startsWith(`${row.idx}: `));
 			if (dialog.count_units?.row !== values.row) return;
-			const unit = dialog.count_units?.uoms.find((unit) => unit.uom === values.uom);
-			if (!row || !unit || !Number.isFinite(values.qty) || values.qty < 0) return;
-			const qty = flt(values.qty * unit.factor) + (values.add ? flt(row.counted_qty) : 0);
-			if (!Number.isFinite(qty) || (dialog.count_units.whole_stock && !Number.isInteger(qty))) {
-				return frappe.msgprint(__("The converted count must be a whole number in the Stock UOM."));
-			}
-			if (row.serial_no && qty !== 0 && qty !== 1) {
-				return frappe.msgprint(__("A serial number must be counted as 0 or 1."));
-			}
-			await frappe.model.set_value(row.doctype, row.name, "counted_qty", qty);
-			await frappe.model.set_value(row.doctype, row.name, "stock_uom", dialog.count_units.stock_uom);
+			if (!row || !(await erpnext.stock_count.apply_count_units(row, dialog.count_units, [values], values.add))) return;
 			frm.refresh_field("items");
 			dialog.hide();
 		},
 	});
 	dialog.show();
+};
+
+erpnext.stock_count.get_count_units = async (item_code) => {
+	return (await frappe.call({
+		method: "erpnext.stock.doctype.stock_count.stock_count.get_count_uoms",
+		args: { item_code },
+	})).message;
+};
+
+erpnext.stock_count.apply_count_units = async (row, units, entries, add = false) => {
+	let total = add ? flt(row.counted_qty) : 0;
+	for (const { qty, uom } of entries) {
+		const unit = units.uoms.find((unit) => unit.uom === uom);
+		if (!unit || !Number.isFinite(qty) || qty < 0) {
+			frappe.msgprint(__("Enter a non-negative quantity and choose a unit for each count."));
+			return false;
+		}
+		total += flt(qty * unit.factor);
+	}
+	if (!Number.isFinite(total) || (units.whole_stock && !Number.isInteger(total))) {
+		frappe.msgprint(__("The converted count must be a whole number in the Stock UOM."));
+		return false;
+	}
+	if (row.serial_no && total !== 0 && total !== 1) {
+		frappe.msgprint(__("A serial number must be counted as 0 or 1."));
+		return false;
+	}
+	await frappe.model.set_value(row.doctype, row.name, "counted_qty", total);
+	await frappe.model.set_value(row.doctype, row.name, "stock_uom", units.stock_uom);
+	await frappe.model.set_value(row.doctype, row.name, "is_counted", 1);
+	return true;
 };
 
 // Existing counts predate the displayed unit field; load it without changing their quantities.

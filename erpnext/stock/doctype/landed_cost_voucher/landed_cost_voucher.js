@@ -6,6 +6,11 @@ frappe.provide("erpnext.stock");
 erpnext.landed_cost_taxes_and_charges.setup_triggers("Landed Cost Voucher");
 erpnext.stock.LandedCostVoucher = class LandedCostVoucher extends erpnext.stock.StockController {
 	refresh() {
+		this.frm.toggle_display("get_items_from_purchase_receipts", false);
+		if (this.frm.doc.docstatus === 0 && this.frm.has_perm("write")) {
+			this.frm.add_custom_button(__("Get Items"), () => this.frm.trigger("get_items_from_purchase_receipts"));
+		}
+
 		var help_content = `<br><br>
 			<table class="table table-bordered" style="background-color: var(--scrollbar-track-color);">
 				<tr><td>

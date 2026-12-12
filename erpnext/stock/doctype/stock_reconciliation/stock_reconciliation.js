@@ -88,7 +88,7 @@ frappe.ui.form.on("Stock Reconciliation", {
 			if (from_stock_count) frm.set_df_property(fieldname, "read_only", 1);
 		}
 
-		if (frm.doc.docstatus < 1 && !is_adjustment_entry && !from_stock_count) {
+		if (frm.has_perm("write") && frm.doc.docstatus < 1 && !is_adjustment_entry && !from_stock_count) {
 			frm.add_custom_button(__("Fetch Items from Warehouse"), function () {
 				frm.events.get_items(frm);
 			});

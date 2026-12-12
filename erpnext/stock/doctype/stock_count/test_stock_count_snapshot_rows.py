@@ -49,6 +49,7 @@ class TestFoundIdentifiers(unittest.TestCase):
 		db = Mock()
 		with (
 			patch.object(frappe, "get_cached_doc", return_value=item),
+			patch.object(frappe, "get_cached_value", return_value=False),
 			patch.object(frappe, "db", db),
 			patch.object(stock_count, "_", lambda text: text),
 			patch.object(frappe, "throw", side_effect=frappe.ValidationError),

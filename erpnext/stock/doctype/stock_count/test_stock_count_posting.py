@@ -67,6 +67,7 @@ class TestSurplusIsNotPosted(unittest.TestCase):
 			items=rows, company="C", warehouse="WH", name="COUNT", snapshot_datetime="2026-01-01 12:00:00"
 		)
 		doc.get_row_dimension_values = lambda row: {}
+		doc.get_reconciliation_rows = lambda posting: StockCount.get_reconciliation_rows(doc, posting)
 		doc.posts_variance = lambda: False
 		doc.set_reconciliation_department = lambda reconciliation: None
 		reconciliation = Mock()
@@ -89,6 +90,7 @@ class TestSurplusIsNotPosted(unittest.TestCase):
 			items=rows, company="C", warehouse="WH", name="COUNT", snapshot_datetime="2026-01-01 12:00:00"
 		)
 		doc.get_row_dimension_values = lambda row: {}
+		doc.get_reconciliation_rows = lambda posting: StockCount.get_reconciliation_rows(doc, posting)
 		doc.posts_variance = lambda: False
 		doc.set_reconciliation_department = lambda reconciliation: None
 		reconciliation = Mock()
@@ -101,6 +103,65 @@ class TestSurplusIsNotPosted(unittest.TestCase):
 			StockCount.make_stock_reconciliation(doc)
 		row = reconciliation.append.call_args.args[1]
 		self.assertEqual((row["qty"], row["serial_no"]), (0, ""))
+
+	def test_timed_count_applies_only_the_confirmed_shortage_to_the_posting_balance(self):
+		doc = SimpleNamespace(
+			warehouse="WH",
+			use_row_count_times=1,
+			items=[frappe._dict(item_code="A", system_qty=90, counted_qty=88)],
+			get_row_dimension_values=lambda row: {"storage_location": "L1"},
+			get_count_balance=Mock(return_value=95),
+		)
+		posting = "2026-01-01 12:00:00"
+		with (
+			patch.object(frappe, "get_cached_doc", return_value=frappe._dict(has_serial_no=0)),
+			patch.object(frappe, "get_precision", return_value=2),
+		):
+			[row] = StockCount.get_reconciliation_rows(doc, posting)
+		self.assertEqual((row["qty"], row["storage_location"]), (93, "L1"))
+		doc.get_count_balance.assert_called_once_with(doc.items[0], posting)
+
+	def test_movement_evidence_lists_both_vouchers_even_when_net_movement_is_zero(self):
+		at = stock_count.get_datetime("2026-01-01 12:00:00")
+		row = SimpleNamespace(count_started_at=at, precision=lambda fieldname: 2)
+		doc = Mock()
+		doc.get_count_movements.return_value = [
+			frappe._dict(posting_datetime=at, voucher_type="Stock Entry", voucher_no="MOVE-1", qty=-2),
+			frappe._dict(posting_datetime=at, voucher_type="Purchase Receipt", voucher_no="PR-1", qty=2),
+		]
+		net, details = StockCount.count_movement_evidence(doc, row, at)
+		self.assertEqual(net, 0)
+		self.assertEqual(
+			[
+				(entry["voucher_type"], entry["voucher_no"], entry["qty"])
+				for entry in frappe.parse_json(details)
+			],
+			[("Stock Entry", "MOVE-1", -2), ("Purchase Receipt", "PR-1", 2)],
+		)
+
+	def test_selected_row_uses_the_same_confirmation_time_for_balance_and_movements(self):
+		at = stock_count.get_datetime("2026-01-01 12:00:00")
+		first = Mock(name="first", idx=1, count_started_at=at, count_confirmed_at=None)
+		first.name = "first"
+		first.precision.return_value = 2
+		second = frappe._dict(name="second", idx=2, count_confirmed_at=None)
+		doc = Mock(
+			modified=at, docstatus=0, status="In Progress", items=[first, second], flags=frappe._dict()
+		)
+		doc.get.side_effect = {"workflow_state": "Stock Count Draft", "use_row_count_times": 1}.get
+		doc.get_count_balance.return_value = 90
+		doc.count_movement_evidence.return_value = (-10, "Delivery Note DN-1")
+		with (
+			patch.object(frappe, "get_doc", return_value=doc),
+			patch.object(stock_count, "now_datetime", return_value=at),
+		):
+			self.assertEqual(stock_count.record_count_times("SC-1", at, ["first"], "confirm"), [1])
+		self.assertEqual(
+			(first.count_confirmed_at, first.system_qty, second.count_confirmed_at), (at, 90, None)
+		)
+		doc.get_count_balance.assert_called_once_with(first, at)
+		doc.count_movement_evidence.assert_called_once_with(first, at)
+		doc.save.assert_called_once()
 
 
 class TestPostEntry(unittest.TestCase):

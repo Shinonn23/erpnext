@@ -21,7 +21,21 @@
   "quantity_column",
   "counted_qty",
   "difference_qty",
-  "is_counted"
+  "is_counted",
+  "count_uom_section",
+  "count_input_qty",
+  "count_input_uom",
+  "count_uom_column",
+  "count_extra_qty",
+  "count_extra_uom",
+  "apply_row_count_uom",
+  "count_timing_section",
+  "count_started_at",
+  "count_timing_column",
+  "count_confirmed_at",
+  "stock_movements_section",
+  "count_movement_qty",
+  "count_movements"
  ],
  "fields": [
   {
@@ -84,7 +98,7 @@
    "fieldtype": "Float",
    "in_list_view": 1,
    "label": "Counted Qty",
-   "description": "Total counted quantity in Stock UOM. Use Count in UOM to enter boxes, packs, bottles, or other configured units."
+   "description": "Total in Stock UOM. To enter other units, open the row and use Count in UOM."
   },
   {
    "default": "0",
@@ -104,6 +118,7 @@
    "fieldtype": "Float",
    "in_list_view": 1,
    "label": "System Qty",
+   "description": "Ledger quantity at confirmation for confirmed counts.",
    "read_only": 1
   },
   {
@@ -141,6 +156,92 @@
    "fieldname": "count_identification_section",
    "fieldtype": "Section Break",
    "label": "Batch and Serial"
+  },
+  {
+   "fieldname": "count_uom_section",
+   "fieldtype": "Section Break",
+   "label": "Count in UOM"
+  },
+  {
+   "fieldname": "count_input_qty",
+   "fieldtype": "Float",
+   "is_virtual": 1,
+   "label": "Quantity"
+  },
+  {
+   "fieldname": "count_input_uom",
+   "fieldtype": "Select",
+   "is_virtual": 1,
+   "label": "Count UOM"
+  },
+  {
+   "fieldname": "count_uom_column",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "count_extra_qty",
+   "fieldtype": "Float",
+   "is_virtual": 1,
+   "label": "Additional Quantity"
+  },
+  {
+   "fieldname": "count_extra_uom",
+   "fieldtype": "Select",
+   "is_virtual": 1,
+   "label": "Additional UOM"
+  },
+  {
+   "fieldname": "apply_row_count_uom",
+   "fieldtype": "Button",
+   "label": "Apply Count",
+   "description": "Replace Counted Qty with the total of the quantities entered here."
+  },
+  {
+   "depends_on": "count_started_at",
+   "fieldname": "count_timing_section",
+   "fieldtype": "Section Break",
+   "label": "Count Timing"
+  },
+  {
+   "fieldname": "count_started_at",
+   "fieldtype": "Datetime",
+   "label": "Count Started At",
+   "no_copy": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "count_timing_column",
+   "fieldtype": "Column Break"
+  },
+  {
+   "depends_on": "count_confirmed_at",
+   "fieldname": "count_confirmed_at",
+   "fieldtype": "Datetime",
+   "label": "Count Confirmed At",
+   "no_copy": 1,
+   "read_only": 1
+  },
+  {
+   "depends_on": "count_movements",
+   "fieldname": "stock_movements_section",
+   "fieldtype": "Section Break",
+   "label": "Stock Movements During Count"
+  },
+  {
+   "fieldname": "count_movement_qty",
+   "fieldtype": "Float",
+   "label": "Net Movement Qty",
+   "description": "Use Count → Movement Details to see the individual vouchers.",
+   "no_copy": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "count_movements",
+   "fieldtype": "Long Text",
+   "hidden": 1,
+   "label": "Movement Details",
+   "no_copy": 1,
+   "read_only": 1
   }
  ],
  "istable": 1,

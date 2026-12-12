@@ -164,7 +164,8 @@ frappe.ui.form.on("Material Request", {
 	},
 
 	make_custom_buttons: function (frm) {
-		if (frm.doc.docstatus == 0) {
+		const can_edit_draft = frm.doc.docstatus === 0 && frm.has_perm("write");
+		if (can_edit_draft) {
 			frm.add_custom_button(
 				__("Bill of Materials"),
 				() => frm.events.get_items_from_bom(frm),
@@ -258,7 +259,7 @@ frappe.ui.form.on("Material Request", {
 			}
 		}
 
-		if (frm.doc.docstatus === 0) {
+		if (can_edit_draft) {
 			frm.add_custom_button(
 				__("Sales Order"),
 				() => frm.events.get_items_from_sales_order(frm),

@@ -3,6 +3,7 @@
 
 import json
 import math
+import re
 from collections import defaultdict
 from contextlib import contextmanager
 from typing import TYPE_CHECKING
@@ -11,8 +12,9 @@ import frappe
 from frappe import _
 from frappe.model.document import Document
 from frappe.query_builder import DocType
-from frappe.query_builder.functions import Coalesce, Sum
+from frappe.query_builder.functions import Coalesce, Concat_ws, Sum
 from frappe.utils import flt, get_datetime, get_time, getdate, now_datetime, strip_html
+from pypika import Case
 
 from erpnext.stock.count_variance import mark_count_reconciliation, validate_variance_account
 from erpnext.stock.doctype.inventory_dimension.inventory_dimension import get_inventory_dimensions
@@ -25,6 +27,9 @@ from erpnext.stock.doctype.storage_location.storage_location import (
 	typed_location,
 	validate_storage_location_warehouse,
 )
+
+COUNT_TIMING_FIELDS = ("count_started_at", "count_confirmed_at", "count_movement_qty", "count_movements")
+COUNT_TIMING_ACTION = object()
 
 
 class StockCount(Document):
@@ -63,6 +68,9 @@ class StockCount(Document):
 		warehouse: DF.Link
 
 	def validate(self):
+		if self.flags.get("count_timing_action") is not COUNT_TIMING_ACTION:
+			before = self.get_doc_before_save()
+			self.use_row_count_times = before.get("use_row_count_times") if before else 0
 		if self.get("scan_storage_location") and self.warehouse:
 			# typed or scanned: a label may be the location's code as well as its full name
 			self.scan_storage_location = resolve_storage_location(self.warehouse, self.scan_storage_location)
@@ -102,7 +110,7 @@ class StockCount(Document):
 
 		if self.docstatus == 0 and self.status == "In Progress" and not self.snapshot_datetime:
 			frappe.throw(_("Press Prepare Count first. It lists the stock to count."))
-		if self.docstatus == 0 and self.snapshot_datetime:
+		if self.snapshot_datetime and (self.docstatus == 0 or getattr(self, "_action", None) == "submit"):
 			self.keep_snapshot_rows()
 
 		if getattr(self, "_action", None) == "submit":
@@ -259,7 +267,9 @@ class StockCount(Document):
 			or location_type != expected_type
 		):
 			frappe.throw(
-				_("Lost Storage Location must be an active Lost location, or a Holding location in a Lost Warehouse.")
+				_(
+					"Lost Storage Location must be an active Lost location, or a Holding location in a Lost Warehouse."
+				)
 			)
 
 	def get_countable_dimensions(self):
@@ -332,8 +342,7 @@ class StockCount(Document):
 					frappe.throw(_("Storage Location must be active and belong to the selected Warehouse."))
 
 	def keep_snapshot_rows(self):
-		"""The snapshot owns the rows and their System Qty; an edited or uploaded Items table changes only counts.
-		A row the counter adds for stock the snapshot does not list holds System Qty 0."""
+		"""Keep ledger evidence server-owned when editing or importing physical counts."""
 		before = self.get_doc_before_save()
 		if not before or not before.get("snapshot_datetime") or not before.get("items"):
 			return
@@ -347,11 +356,26 @@ class StockCount(Document):
 				tuple(row.get(fieldname) or "" for fieldname in fields),
 			)
 
-		stored = {key(row): flt(row.system_qty) for row in before.get("items")}
+		stored = {key(row): row for row in before.get("items")}
 		present = set()
 		for row in self.get("items"):
 			row_key = key(row)
-			row.system_qty = stored.get(row_key, 0)
+			previous = stored.get(row_key)
+			if (self.flags or {}).get("count_timing_action") is not COUNT_TIMING_ACTION:
+				row.system_qty = flt(previous.system_qty) if previous else 0
+				for fieldname in COUNT_TIMING_FIELDS:
+					setattr(row, fieldname, previous.get(fieldname) if previous else None)
+				if row.get("count_confirmed_at") and (
+					flt(row.counted_qty) != flt(previous.counted_qty) or row.is_counted != previous.is_counted
+				):
+					row.count_confirmed_at = row.count_movement_qty = row.count_movements = None
+					row.system_qty = flt(
+						self.get_count_balance(row, row.count_started_at), row.precision("system_qty")
+					)
+			if self.get("use_row_count_times"):
+				row.difference_qty = (
+					flt(row.counted_qty) - flt(row.system_qty) if row.get("count_confirmed_at") else 0
+				)
 			present.add(row_key)
 		missing = [row_key for row_key in stored if row_key not in present]
 		if missing:
@@ -361,13 +385,14 @@ class StockCount(Document):
 				).format(missing[0][0])
 			)
 
-	def validate_count_lines(self):
+	def validate_count_lines(self, rows=None, *, require_confirmation=True):
 		seen = set()
 		seen_serials = set()
+		timed = getattr(self, "use_row_count_times", False)
 		dimension_fields = sorted(
 			{dimension.source_fieldname for dimension in self.get_countable_dimensions()}
 		)
-		for row in self.items:
+		for row in self.items if rows is None else rows:
 			if not row.item_code:
 				frappe.throw(_("Row {0}: Item Code is required.").format(row.idx))
 			item = frappe.get_cached_doc("Item", row.item_code)
@@ -400,7 +425,7 @@ class StockCount(Document):
 					serial.item_code != row.item_code or (serial.batch_no and serial.batch_no != row.batch_no)
 				):
 					frappe.throw(_("Row {0}: Serial No belongs to another Item or Batch.").format(row.idx))
-			if row.serial_no and row.serial_no in seen_serials:
+			if not timed and row.serial_no and row.serial_no in seen_serials:
 				frappe.throw(
 					_("Row {0}: Serial No {1} is listed more than once.").format(row.idx, row.serial_no)
 				)
@@ -410,6 +435,8 @@ class StockCount(Document):
 						"Row {0}: enter the counted quantity (0 if nothing is there), or use Set uncounted rows to 0."
 					).format(row.idx)
 				)
+			if require_confirmation and timed and not row.get("count_confirmed_at"):
+				frappe.throw(_("Row {0}: confirm the count before requesting approval.").format(row.idx))
 			if row.counted_qty is None or flt(row.counted_qty) < 0:
 				frappe.throw(_("Row {0}: the counted quantity cannot be negative.").format(row.idx))
 			if row.serial_no and flt(row.counted_qty) not in (0, 1):
@@ -497,8 +524,84 @@ class StockCount(Document):
 			)
 
 		self.status = "In Progress"
+		self.use_row_count_times = 1
+		self.flags.count_timing_action = COUNT_TIMING_ACTION
 		self.save()
 		return len(self.items)
+
+	def get_count_ledger(self, row):
+		ledger = DocType("Stock Ledger Entry")
+		query = (
+			frappe.qb.from_(ledger)
+			.where(ledger.company == self.company)
+			.where(ledger.warehouse == self.warehouse)
+			.where(ledger.item_code == row.item_code)
+			.where(ledger.is_cancelled == 0)
+		)
+		for dimension in self.get_countable_dimensions():
+			field = ledger[dimension.fieldname]
+			value = row.get(dimension.source_fieldname)
+			query = query.where(field == value if value else Coalesce(field, "") == "")
+
+		qty = ledger.actual_qty
+		if row.serial_no or row.batch_no:
+			entry = DocType("Serial and Batch Entry")
+			match = (entry.parent == ledger.serial_and_batch_bundle) & (entry.docstatus == 1)
+			if row.batch_no:
+				match &= entry.batch_no == row.batch_no
+				if not row.serial_no:
+					match &= Coalesce(ledger.batch_no, "") == ""
+			if row.serial_no:
+				match &= entry.serial_no == row.serial_no
+			query = query.left_join(entry).on(match)
+			legacy = Coalesce(ledger.serial_and_batch_bundle, "") == ""
+			if row.batch_no:
+				legacy &= ledger.batch_no == row.batch_no
+			if row.serial_no:
+				legacy &= Concat_ws("", "\n", ledger.serial_no, "\n").regexp(
+					r"[,\n][[:space:]]*" + re.escape(row.serial_no) + r"[[:space:]]*[,\n]"
+				)
+				qty = Case().when(ledger.actual_qty > 0, 1).else_(-1)
+			else:
+				legacy = ledger.batch_no == row.batch_no
+			query = query.where(legacy | entry.name.isnotnull())
+			qty = Case().when(entry.name.isnotnull(), entry.qty).else_(qty)
+
+		return query.where(ledger.actual_qty != 0), ledger, qty
+
+	def get_count_balance(self, row, at):
+		query, ledger, qty = self.get_count_ledger(row)
+		return flt(query.select(Sum(qty)).where(ledger.posting_datetime <= get_datetime(at)).run()[0][0])
+
+	def get_count_movements(self, row, start, end):
+		query, ledger, qty = self.get_count_ledger(row)
+		return (
+			query.select(ledger.posting_datetime, ledger.voucher_type, ledger.voucher_no, Sum(qty).as_("qty"))
+			.where(ledger.posting_datetime > get_datetime(start))
+			.where(ledger.posting_datetime <= get_datetime(end))
+			.groupby(
+				ledger.name, ledger.posting_datetime, ledger.creation, ledger.voucher_type, ledger.voucher_no
+			)
+			.orderby(ledger.posting_datetime, ledger.creation, ledger.name)
+			.run(as_dict=True)
+		)
+
+	def count_movement_evidence(self, row, end):
+		movements = self.get_count_movements(row, row.count_started_at, end)
+		net = flt(sum(entry.qty for entry in movements), row.precision("count_movement_qty"))
+		return net, frappe.as_json(movements, indent=None, separators=(",", ":")) if movements else ""
+
+	def verify_confirmed_ledger(self):
+		for row in self.items:
+			at = row.count_confirmed_at
+			if flt(self.get_count_balance(row, at), row.precision("system_qty")) != flt(
+				row.system_qty
+			) or self.count_movement_evidence(row, at)[1] != (row.count_movements or ""):
+				frappe.throw(
+					_(
+						"Row {0}: the Stock Ledger changed for the confirmed count. Return for Recount and confirm the row again."
+					).format(row.idx)
+				)
 
 	def add_first_count_surplus_rows(self):
 		"""A recount lists what the first count found beyond the system quantity, even where the system holds nothing (the
@@ -723,6 +826,8 @@ class StockCount(Document):
 
 	def on_submit(self):
 		"""Post shortages; keep surplus as count evidence for later review."""
+		if self.get("use_row_count_times"):
+			self.verify_confirmed_ledger()
 		if self.count_type == "Monthly" and not self.posts_variance():
 			stock_entry = self.make_lost_stock_entry()
 			if stock_entry:
@@ -832,6 +937,7 @@ class StockCount(Document):
 		if not different_items:
 			return
 
+		posting = now_datetime() if self.get("use_row_count_times") else None
 		transfer_rows = defaultdict(lambda: {"qty": 0.0, "serial_nos": []})
 		for row in self.items:
 			if row.item_code not in different_items:
@@ -843,13 +949,14 @@ class StockCount(Document):
 			dimension_values = self.get_row_dimension_values(row)
 			dimension_key = tuple(sorted(dimension_values.items()))
 			key = (row.item_code, row.batch_no or "", dimension_key)
+			current_qty = self.get_count_balance(row, posting) if posting else self.get_current_stock_qty(row)
 			if row.serial_no:
 				serial_warehouse = frappe.db.get_value("Serial No", row.serial_no, "warehouse")
-				if serial_warehouse == self.warehouse and self.get_current_stock_qty(row) > 0:
+				if serial_warehouse == self.warehouse and current_qty > 0:
 					transfer_rows[key]["qty"] += 1
 					transfer_rows[key]["serial_nos"].append(row.serial_no)
 			else:
-				transfer_qty = min(missing_qty, flt(self.get_current_stock_qty(row)))
+				transfer_qty = min(missing_qty, flt(current_qty))
 				if transfer_qty > 0:
 					transfer_rows[key]["qty"] += transfer_qty
 
@@ -867,9 +974,7 @@ class StockCount(Document):
 			frappe.throw(_("Create a standard Material Transfer Stock Entry Type before closing this count."))
 		stock_entry.from_warehouse = self.warehouse
 		stock_entry.to_warehouse = self.lost_warehouse
-		stock_entry.remarks = _("Not found by Stock Count {0}: moved to Lost storage.").format(
-			self.name
-		)
+		stock_entry.remarks = _("Not found by Stock Count {0}: moved to Lost storage.").format(self.name)
 		stock_entry.stock_count = self.name
 
 		stock_entry_item_meta = frappe.get_meta("Stock Entry Detail")
@@ -895,9 +1000,7 @@ class StockCount(Document):
 					entry_row[fieldname] = value
 				transfer_field = f"to_{fieldname}"
 				if stock_entry_item_meta.has_field(transfer_field):
-					entry_row[transfer_field] = (
-						lost_location if fieldname == "storage_location" else value
-					)
+					entry_row[transfer_field] = lost_location if fieldname == "storage_location" else value
 			stock_entry.append("items", entry_row)
 
 		return self.post_entry(stock_entry, _("the transfer to Lost storage"))
@@ -982,11 +1085,40 @@ class StockCount(Document):
 			reconciliation.department = department
 
 	def make_stock_reconciliation(self):
+		posting = now_datetime() if getattr(self, "use_row_count_times", False) else self.snapshot_datetime
+		items = self.get_reconciliation_rows(posting)
+		if not items:
+			return
+
+		reconciliation = frappe.new_doc("Stock Reconciliation")
+		reconciliation.company = self.company
+		reconciliation.purpose = "Stock Reconciliation"
+		reconciliation.posting_date = getdate(posting)
+		reconciliation.posting_time = get_time(posting)
+		reconciliation.set_posting_time = 1
+		reconciliation.set_warehouse = self.warehouse
+		reconciliation.stock_count = self.name
+		for row in items:
+			reconciliation.append("items", row)
+		if self.posts_variance():
+			self.set_variance_account(reconciliation)
+			mark_count_reconciliation(reconciliation)
+		self.set_reconciliation_department(reconciliation)
+		if reconciliation.meta.has_field("stock_adjustment_reason"):
+			reconciliation.stock_adjustment_reason = _(
+				"Physical count differences from Stock Count {0}."
+			).format(self.name)
+		reconciliation.insert(ignore_permissions=True)
+		return reconciliation
+
+	def get_reconciliation_rows(self, posting):
 		reconciliation_rows = defaultdict(lambda: {"system_qty": 0.0, "counted_qty": 0.0, "serial_nos": []})
+		timed = getattr(self, "use_row_count_times", False)
 		for row in self.items:
 			dimension_values = self.get_row_dimension_values(row)
 			key = (row.item_code, row.batch_no or "", tuple(sorted(dimension_values.items())))
 			values = reconciliation_rows[key]
+			values["count_row"] = row
 			values["system_qty"] += flt(row.system_qty)
 			values["counted_qty"] += min(flt(row.counted_qty), flt(row.system_qty))
 			if row.serial_no and flt(row.system_qty):
@@ -1000,27 +1132,7 @@ class StockCount(Document):
 			if abs(values["system_qty"] - values["counted_qty"]) > 0.000001
 			or set(values.get("system_serial_nos", [])) != set(values["serial_nos"])
 		}
-		if not different_rows:
-			return
-
-		reconciliation = frappe.new_doc("Stock Reconciliation")
-		reconciliation.company = self.company
-		reconciliation.purpose = "Stock Reconciliation"
-		reconciliation.posting_date = getdate(self.snapshot_datetime)
-		reconciliation.posting_time = get_time(self.snapshot_datetime)
-		reconciliation.set_posting_time = 1
-		reconciliation.set_warehouse = self.warehouse
-		reconciliation.stock_count = self.name
-		if self.posts_variance():
-			self.set_variance_account(reconciliation)
-			mark_count_reconciliation(reconciliation)
-		self.set_reconciliation_department(reconciliation)
-		if reconciliation.meta.has_field("stock_adjustment_reason"):
-			reconciliation.stock_adjustment_reason = _(
-				"Physical count differences from Stock Count {0}."
-			).format(self.name)
-
-		reconciliation_item_meta = frappe.get_meta("Stock Reconciliation Item")
+		items = []
 		for (item_code, batch_no, dimension_key), values in different_rows.items():
 			item = frappe.get_cached_doc("Item", item_code)
 			row = {
@@ -1032,13 +1144,42 @@ class StockCount(Document):
 			}
 			if item.has_serial_no:
 				row["serial_no"] = "\n".join(values["serial_nos"])
+			if timed:
+				missing = values["system_qty"] - values["counted_qty"]
+				if item.has_serial_no:
+					missing_serials = set(values["system_serial_nos"]) - set(values["serial_nos"])
+					current = set(self.get_count_serials(values["count_row"], posting))
+					remaining = current - missing_serials
+					if current == remaining:
+						continue
+					row["serial_no"] = "\n".join(sorted(remaining))
+					row["qty"] = len(remaining)
+				else:
+					current_qty = self.get_count_balance(values["count_row"], posting)
+					precision = frappe.get_precision("Stock Reconciliation Item", "qty")
+					row["qty"] = flt(max(0, current_qty - missing), precision)
+					if row["qty"] >= flt(current_qty, precision):
+						continue
 			for fieldname, value in dimension_key:
-				if reconciliation_item_meta.has_field(fieldname):
-					row[fieldname] = value
-			reconciliation.append("items", row)
+				row[fieldname] = value
+			items.append(row)
 
-		reconciliation.insert(ignore_permissions=True)
-		return reconciliation
+		return items
+
+	def get_count_serials(self, row, at):
+		return get_serial_nos_based_on_posting_date(
+			frappe._dict(
+				item_code=row.item_code,
+				warehouse=self.warehouse,
+				posting_datetime=at,
+				batch_no=row.batch_no,
+				inventory_dimensions_dict={
+					dimension.fieldname: row.get(dimension.source_fieldname)
+					for dimension in self.get_countable_dimensions()
+				},
+			),
+			[],
+		)
 
 
 LOST_WAREHOUSE_TYPE = "Lost"
@@ -1047,6 +1188,53 @@ GENERATED_LINK_FIELDS = (
 	"recount_stock_count",
 	"stock_reconciliation",
 )
+
+
+@frappe.whitelist(methods=["POST"])
+def record_count_times(name, modified, row_names, action):
+	doc = frappe.get_doc("Stock Count", name, for_update=True)
+	doc.check_permission("write")
+	if get_datetime(doc.modified) != get_datetime(modified):
+		frappe.throw(
+			_("This Stock Count has changed. Reload it before recording count times."),
+			frappe.TimestampMismatchError,
+		)
+	if (
+		doc.docstatus
+		or doc.status != "In Progress"
+		or doc.get("workflow_state") not in (None, "", "Stock Count Draft")
+		or not doc.get("use_row_count_times")
+	):
+		frappe.throw(_("Count times can only be recorded while the Stock Count is open for counting."))
+
+	names = frappe.parse_json(row_names)
+	if not isinstance(names, list) or not names or any(not isinstance(name, str) for name in names):
+		frappe.throw(_("Select the count rows first."))
+	names = set(names)
+	rows = [row for row in doc.items if row.name in names]
+	if len(rows) != len(names) or action not in ("start", "confirm"):
+		frappe.throw(_("Choose a valid count action and rows."))
+
+	at = now_datetime()
+	if action == "confirm":
+		doc.validate_count_lines(rows, require_confirmation=False)
+		for row in rows:
+			if not row.count_started_at:
+				frappe.throw(_("Row {0}: start the count before confirming it.").format(row.idx))
+			if row.count_confirmed_at:
+				frappe.throw(_("Row {0}: restart the count before confirming it again.").format(row.idx))
+			row.count_confirmed_at = at
+			row.count_movement_qty, row.count_movements = doc.count_movement_evidence(row, at)
+			row.system_qty = flt(doc.get_count_balance(row, at), row.precision("system_qty"))
+	else:
+		for row in rows:
+			row.count_started_at = at
+			row.count_confirmed_at = row.count_movement_qty = row.count_movements = None
+			row.system_qty = flt(doc.get_count_balance(row, at), row.precision("system_qty"))
+
+	doc.flags.count_timing_action = COUNT_TIMING_ACTION
+	doc.save()
+	return [row.idx for row in rows if row.count_movements]
 
 
 def serial_note(serial_no):
@@ -1193,7 +1381,9 @@ def get_loss_warehouses(company, warehouse=None):
 	frappe.has_permission("Stock Count", "read", throw=True)
 	lost_location = typed_location(warehouse, None, LOST) if warehouse else None
 	return {
-		"lost": warehouse if lost_location else get_lost_warehouse(company, exclude=warehouse, counted=warehouse),
+		"lost": warehouse
+		if lost_location
+		else get_lost_warehouse(company, exclude=warehouse, counted=warehouse),
 		"lost_storage_location": lost_location,
 	}
 
