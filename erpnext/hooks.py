@@ -68,6 +68,8 @@ web_include_icons = [
 
 doctype_js = {
 	"Address": "public/js/address.js",
+	"Customer": ["public/js/party_overview.js", "public/js/customer_overview.js"],
+	"Supplier": ["public/js/party_overview.js", "public/js/supplier_overview.js"],
 	"Asset": "public/js/asset_inspection_hold.js",
 	"Asset Repair": ["public/js/repair_parts_request.js", "public/js/repair_connections.js"],
 	"Material Request": [

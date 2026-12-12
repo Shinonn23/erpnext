@@ -5,6 +5,7 @@ from frappe.contacts.doctype.contact.contact import get_contact_details
 from frappe.utils import cint, flt, getdate
 
 from erpnext.accounts.party import get_party_shipping_address
+from erpnext.assets.doctype.location.location import validate_asset_location
 from erpnext.borrowing.policy import request_policy, responsible_borrowing_warehouse
 from erpnext.stock.doctype.material_request.material_request import MaterialRequest
 
@@ -349,6 +350,7 @@ class CustomerMaterialRequest(MaterialRequest):
 	def validate(self):
 		super().validate()
 		if self.material_request_type == "Customer Demo":
+			validate_asset_location(self.customer_location)
 			self.validate_dates()
 			# the requester names the Customer; the Address and the Contact are the Customer's defaults when he gives none
 			self.set_default_contact()
@@ -357,6 +359,7 @@ class CustomerMaterialRequest(MaterialRequest):
 			self.validate_demo_items()
 			self.update_progress()
 		elif self.material_request_type in BORROW_TYPES:
+			validate_asset_location(self.loan_recipient_location)
 			self.validate_dates()
 			self.validate_loan_recipient()
 			self.validate_demo_items()
@@ -486,6 +489,7 @@ class CustomerMaterialRequest(MaterialRequest):
 					frappe.throw(
 						_("Row {0}: Recipient Location must differ from the Source Location").format(row.idx)
 					)
+			validate_asset_location(row.target_location)
 
 	def has_active_asset_request(self, asset_name):
 		from erpnext.borrowing.doctype.borrowing.borrowing_core import (

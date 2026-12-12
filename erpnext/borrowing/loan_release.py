@@ -11,8 +11,8 @@ When every row is decided the Stock team can explicitly prepare the loans (`issu
 Manager decide; the MD and the CEO approve, they do not release.
 
 An Asset that is back and ready is lent now ("Ready Asset"); a Demo Asset still with a customer is reserved ("Wait
-Return", Demo requests only) and the loan can be prepared when it returns. A recipient that is not an Employee needs a Location
-for the Assets: the one on the request, else the Location named like the recipient (made here when it does not exist yet).
+Return", Demo requests only) and the loan can be prepared when it returns. Each Asset release records the physical
+location selected for its recipient.
 
 The route of the request (`loan_approval.py`) valued each such row at the highest book value of the Item's Assets, so
 no Asset the team picks is worth more than the approvers saw. If a decision still raised the total above the ceiling of
@@ -25,6 +25,8 @@ from __future__ import annotations
 import frappe
 from frappe import _
 from frappe.utils import cint, flt
+
+from erpnext.assets.doctype.location.location import validate_asset_location
 
 from .policy import (
 	actor_allowed,
@@ -190,6 +192,7 @@ def get_release(material_request, omit_if_unavailable=False):
 					conversion.source_item_row for conversion in conversions if conversion.docstatus == 1
 				],
 				"asset": row.get("asset"),
+				"target_location": row.get("target_location") or request_recipient_location(request),
 				"decided": bool(row.get("asset") or row.get("demo_acquisition_method") == WAIT),
 			}
 		)
@@ -612,25 +615,8 @@ def conversion_choices(material_request, row, warehouse=None):
 	}
 
 
-def customer_site(request):
-	"""The Location the Assets go to at the recipient: the one on the request, else the Location named like the
-	recipient (made when missing); None for an Employee (the Asset is assigned to the person)."""
-	if request.get("loan_recipient_type") == "Employee":
-		return None
-	name = request.get("loan_recipient_location") or request.get("customer_location")
-	if name:
-		return name
-	recipient = request.get("loan_recipient") or request.get("customer")
-	if not recipient:
-		return None
-	kind = request.get("loan_recipient_type") or "Customer"
-	label = {"Customer": "customer_name", "Supplier": "supplier_name"}.get(kind)
-	title = (frappe.db.get_value(kind, recipient, label) if label else None) or recipient
-	if frappe.db.exists("Location", title):
-		return title
-	location = frappe.get_doc({"doctype": "Location", "location_name": title, "is_group": 0})
-	location.insert(ignore_permissions=True)
-	return location.name
+def request_recipient_location(request):
+	return request.get("loan_recipient_location") or request.get("customer_location")
 
 
 def _usable_asset(request, row, name, taken):
@@ -791,12 +777,18 @@ def _decide(request, decisions, reason=None, decided_by=None):
 		):
 			frappe.throw(_("Finish or cancel the pending conversion before choosing its Assets."))
 		decided = bool(row.get("asset") or row.get("demo_acquisition_method") == WAIT)
+		site = decision.get("target_location") or row.get("target_location") or request_recipient_location(request)
 		if decided:
-			if assets == [row.get("asset")]:
+			if assets == [row.get("asset")] and site == row.get("target_location"):
 				continue
 			if not str(reason or "").strip():
 				frappe.throw(_("Row {0} was decided before: write why it changes.").format(row.idx))
 			taken.discard(row.get("asset"))
+		if not site or not frappe.db.exists("Location", site):
+			frappe.throw(
+				_("Row {0}: Select the physical Location where the recipient will hold the Asset.").format(row.idx)
+			)
+		validate_asset_location(site)
 		units = _release_qty(row)
 		if units != int(units) or len(assets) != int(units):
 			frappe.throw(
@@ -805,19 +797,21 @@ def _decide(request, decisions, reason=None, decided_by=None):
 		picked = []
 		for name in assets:
 			demo._native().lock_asset(name)
-			picked.append(_usable_asset(request, row, name, taken))
+			asset, method = _usable_asset(request, row, name, taken)
+			if method == READY and request.get("loan_recipient_type") != "Employee" and asset.location == site:
+				frappe.throw(_("Row {0}: Recipient Location must differ from the current Location").format(row.idx))
+			picked.append((asset, method))
 			taken.add(name)
-		plan.append((row, picked, decided))
+		plan.append((row, picked, site))
 	if not plan:
 		frappe.throw(_("Choose the Assets to lend."))
-	site = customer_site(request)
 	values = {}
-	for row, picked, _decided in plan:
+	for row, picked, _site in plan:
 		for index, (asset, _method) in enumerate(picked):
 			values[row.name if index == 0 else f"{row.name}#{index}"] = _book_value(asset)
 	_check_ceiling(request, _total_after_split(request, plan, values))
 	log = []
-	for row, picked, _decided in plan:
+	for row, picked, site in plan:
 		item = frappe.get_cached_doc("Item", picked[0][0].item_code)
 		base = {
 			"demo_requested_item": row.get("demo_requested_item") or row.item_code,

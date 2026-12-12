@@ -66,8 +66,7 @@
    "fieldtype": "Float",
    "in_list_view": 1,
    "label": "Tax Base Amount",
-   "precision": "2",
-   "read_only": 1
+   "precision": "2"
   },
   {
    "fieldname": "tax_amount",

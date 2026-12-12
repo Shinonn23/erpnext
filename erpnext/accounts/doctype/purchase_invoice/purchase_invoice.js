@@ -564,6 +564,7 @@ cur_frm.fields_dict["items"].grid.get_field("cost_center").get_query = function 
 
 frappe.ui.form.on("Purchase Invoice", {
 	setup: function (frm) {
+		frm.set_query("asset_location", "items", () => ({ filters: { is_group: 0 } }));
 		frm.custom_make_buttons = {
 			"Purchase Invoice": "Return / Debit Note",
 			"Payment Entry": "Payment",

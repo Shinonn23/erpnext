@@ -15,6 +15,11 @@ frappe.ui.form.on("Asset", {
 			};
 		});
 
+		frm.set_query("location", () => ({
+			query: "erpnext.assets.doctype.location.location.asset_location_query",
+			filters: { is_group: 0 },
+		}));
+
 		frm.set_query("warehouse", function () {
 			return {
 				filters: {

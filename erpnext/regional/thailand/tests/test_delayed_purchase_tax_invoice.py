@@ -92,6 +92,50 @@ class TestDelayedPurchaseTaxInvoice(unittest.TestCase):
 		self.assertEqual(values["months_delayed"], 1)
 		self.assertEqual(values["tax_invoice_date"], "2026-11-17")
 
+	@patch.object(frappe, "get_system_settings", return_value="Banker's Rounding (legacy)")
+	def test_editing_detail_base_keeps_the_posted_vat_and_detail_row(self, _settings):
+		line = frappe._dict(
+			name="LINE-1",
+			account="VAT",
+			reference_detail_no="DETAIL-1",
+			debit=35.98,
+			credit=0,
+			tax_base_amount=0,
+			db_set=Mock(),
+		)
+		detail = frappe._dict(name="DETAIL-1", tax_base_amount=514.02, tax_amount=35.98, db_set=Mock())
+		old_doc = frappe._dict(
+			docstatus=0,
+			accounts=[line.copy()],
+			tax_invoice_details=[frappe._dict(name="DETAIL-1", tax_base_amount=514)],
+		)
+		doc = frappe._dict(
+			docstatus=0,
+			company="Company",
+			accounts=[line],
+			tax_invoice_details=[detail],
+			get_doc_before_save=lambda: old_doc,
+			reload=Mock(),
+		)
+		with (
+			patch.object(custom_api, "get_thai_tax_settings", return_value=frappe._dict(purchase_tax_account="VAT")),
+			patch.object(custom_api, "get_field_precision", return_value=2),
+			patch.object(frappe, "get_meta"),
+			patch.object(frappe, "get_doc") as get_doc,
+		):
+			custom_api.prepare_journal_entry_tax_invoice_detail(doc, "on_update")
+		line.db_set.assert_called_once_with("tax_base_amount", 514.02, update_modified=False)
+		get_doc.assert_not_called()
+		detail.db_set.assert_not_called()
+		self.assertEqual(line.debit, 35.98)
+		self.assertEqual(detail.tax_amount, 35.98)
+
+		detail.tax_base_amount = 0
+		with patch.object(frappe, "get_cached_value", return_value=7):
+			custom_api.sync_journal_entry_tax_base(doc, ["VAT"], 2)
+		line.db_set.assert_called_with("tax_base_amount", 0, update_modified=False)
+		detail.db_set.assert_called_once_with("tax_base_amount", 514, update_modified=False)
+
 	def test_editing_submitted_tax_invoice_keeps_source_delay_in_sync(self):
 		source = frappe._dict(meta=Mock(), save=Mock(), split_tax_invoice=0)
 		source.meta.has_field.return_value = True

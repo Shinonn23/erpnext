@@ -8,6 +8,7 @@ from frappe.model.document import Document
 from frappe.utils import cint, cstr, flt, get_datetime, get_link_to_form
 
 from erpnext.assets.doctype.asset_activity.asset_activity import add_asset_activity
+from erpnext.assets.doctype.location.location import validate_asset_location
 
 
 class AssetMovement(Document):
@@ -78,6 +79,7 @@ class AssetMovement(Document):
 		self.clear_hidden_fields()
 		self.validate_material_request()
 		for d in self.assets:
+			validate_asset_location(d.target_location)
 			self.validate_asset(d)
 			self.validate_movement(d)
 			self.validate_transaction_date(d)
@@ -435,7 +437,10 @@ class AssetMovement(Document):
 
 		# The cancelled transfer's source reflects custody just before the move, including imported asset
 		# assignments that may be absent from the earlier movement history.
-		if self.purpose == "Transfer" and (self._action == "cancel" or self.docstatus == 2):
+		moves_location = self.purpose == "Transfer" or (
+			self.purpose == "Issue" and self.get("is_borrowing_transaction")
+		)
+		if moves_location and (self._action == "cancel" or self.docstatus == 2):
 			if not latest_movement_entry or get_datetime(latest_movement_entry[0][2]) < get_datetime(
 				self.transaction_date
 			):
@@ -454,10 +459,13 @@ class AssetMovement(Document):
 
 	def update_asset_location_and_custodian(self, asset_id, location, employee):
 		asset = frappe.get_doc("Asset", asset_id)
+		location_changed = location and location != asset.location
+		if location_changed:
+			validate_asset_location(location, for_update=True)
 
 		if cstr(employee) != asset.custodian:
 			frappe.db.set_value("Asset", asset_id, "custodian", cstr(employee))
-		if location and location != asset.location:
+		if location_changed:
 			frappe.db.set_value("Asset", asset_id, "location", location)
 
 	def update_asset_department(self, movement_item):

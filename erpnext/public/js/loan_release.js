@@ -42,6 +42,16 @@
 				}),
 			});
 		}
+		fields.push({
+			fieldname: `${row.row}__location`,
+			fieldtype: "Link",
+			options: "Location",
+			label: __("Recipient Location"),
+			default: row.target_location || "",
+			reqd: row.decided ? 0 : 1,
+			depends_on: row.decided ? "eval:doc.change" : "",
+			get_query: () => ({ filters: { is_group: 0 } }),
+		});
 		return fields;
 	}
 
@@ -91,7 +101,11 @@
 					) {
 						assets.push(values[`${row.row}__${unit}`]);
 					}
-					decisions.push({ row: row.row, assets: assets.filter(Boolean) });
+					decisions.push({
+						row: row.row,
+						assets: assets.filter(Boolean),
+						target_location: values[`${row.row}__location`],
+					});
 				}
 				await frappe.call({
 					method: api + "decide_release",

@@ -835,6 +835,44 @@ def is_tax_reset(doc, tax_accounts):
 	return False
 
 
+def sync_journal_entry_tax_base(doc, tax_accounts, precision):
+	old_doc = doc.get_doc_before_save()
+	if not old_doc or old_doc.docstatus != 0:
+		return
+
+	old_details = {row.name: row for row in old_doc.tax_invoice_details}
+	details = {row.name: row for row in doc.tax_invoice_details}
+	old_accounts = {row.name: row for row in old_doc.accounts}
+	for line in doc.accounts:
+		old_line = old_accounts.get(line.name)
+		if (
+			line.account not in tax_accounts
+			or not old_line
+			or old_line.account != line.account
+			or old_line.reference_detail_no != line.reference_detail_no
+		):
+			continue
+		detail = details.get(line.reference_detail_no)
+		old_detail = old_details.get(line.reference_detail_no)
+		if not detail or not old_detail:
+			continue
+		base = flt(detail.tax_base_amount, precision)
+		if base == flt(old_detail.tax_base_amount, precision):
+			continue
+
+		# Keep the posting row's override so future regeneration retains the entered base.
+		line.db_set("tax_base_amount", base, update_modified=False)
+		if not base:
+			# Clearing the override restores the base derived from the posted VAT.
+			tax_rate = flt(frappe.get_cached_value("Account", line.account, "tax_rate"))
+			tax_amount = abs(line.debit - line.credit)
+			detail.db_set(
+				"tax_base_amount",
+				flt(tax_amount * 100 / tax_rate, precision) if tax_rate > 0 else 0,
+				update_modified=False,
+			)
+
+
 def prepare_journal_entry_tax_invoice_detail(doc, method):
 	setting = get_thai_tax_settings(doc.company)
 	tax_accounts = [setting.sales_tax_account, setting.purchase_tax_account]
@@ -843,6 +881,7 @@ def prepare_journal_entry_tax_invoice_detail(doc, method):
 	)
 	# Reset Tax Invoice Table
 	reset_tax = is_tax_reset(doc, tax_accounts)
+	sync_journal_entry_tax_base(doc, tax_accounts, precision)
 	if reset_tax:
 		for d in doc.tax_invoice_details:
 			d.delete()

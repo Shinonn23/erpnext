@@ -6,11 +6,63 @@ import json
 import math
 
 import frappe
+from frappe import _
 from frappe.contacts.address_and_contact import load_address_and_contact
-from frappe.utils import flt
+from frappe.utils import cint, flt
 from frappe.utils.nestedset import NestedSet, update_nsm
 
 EARTH_RADIUS = 6378137
+
+
+def validate_asset_location(location, *, for_update=False):
+	if location and cint(frappe.db.get_value("Location", location, "is_group", for_update=for_update)):
+		frappe.throw(
+			_("Location {0} is a group. Select a specific location for the asset.").format(frappe.bold(location)),
+			title=_("Asset Location"),
+		)
+
+
+@frappe.whitelist()
+@frappe.validate_and_sanitize_search_inputs
+def asset_location_query(doctype, txt, searchfield, start, page_len, filters, *, as_dict=False):
+	from frappe.desk.search import search_widget
+
+	if doctype != "Location":
+		return []
+	locations = search_widget(
+		"Location",
+		txt,
+		start=start,
+		page_length=page_len,
+		filters={"is_group": 0},
+		filter_fields='["parent_location"]',
+		as_dict=True,
+		reference_doctype="Asset",
+		link_fieldname="location",
+	)
+	parents = {row.name: row.parent_location for row in locations}
+	checked = set(parents)
+	while pending := set(parents.values()) - checked - {None, ""}:
+		checked.update(pending)
+		ancestors = frappe.get_list(
+			"Location",
+			filters={"name": ("in", sorted(pending))},
+			fields=["name", "parent_location"],
+			reference_doctype="Asset",
+			limit_page_length=0,
+		)
+		parents.update({row.name: row.parent_location for row in ancestors})
+
+	results = []
+	for row in locations:
+		path = []
+		parent = row.parent_location
+		while parent in parents and parent not in path:
+			path.append(parent)
+			parent = parents[parent]
+		description = " › ".join(reversed(path))
+		results.append({"name": row.name, "description": description} if as_dict else (row.name, description))
+	return results
 
 
 class Location(NestedSet):
@@ -41,6 +93,26 @@ class Location(NestedSet):
 		load_address_and_contact(self)
 
 	def validate(self):
+		previous = self.get_doc_before_save()
+		if cint(self.is_group) and previous and not cint(previous.is_group):
+			if frappe.db.get_value(
+				"Asset", {"location": self.name, "docstatus": ("<", 2)}, for_update=True
+			):
+				frappe.throw(
+					_("Move the assets at Location {0} before changing it to a group.").format(frappe.bold(self.name)),
+					title=_("Asset Location"),
+				)
+			for field in ("source_location", "target_location"):
+				if frappe.db.get_value(
+					"Asset Movement Item", {field: self.name, "docstatus": 1}, for_update=True
+				):
+					frappe.throw(
+						_(
+							"Location {0} is used by a submitted Asset Movement. It must remain a specific location."
+						).format(frappe.bold(self.name)),
+						title=_("Asset Location"),
+					)
+
 		self.calculate_location_area()
 
 		if not self.is_new() and self.get("parent_location"):

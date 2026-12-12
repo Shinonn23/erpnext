@@ -9,6 +9,7 @@ from frappe.model.document import Document
 from frappe.model.workflow import set_workflow_state_on_action
 from frappe.utils import cint, flt, getdate, now_datetime
 
+from erpnext.assets.doctype.location.location import validate_asset_location
 from erpnext.borrowing.demo_consumption import expense_account
 from erpnext.borrowing.doctype.borrowing.borrowing_tracking import (
 	conversion_factors,
@@ -392,7 +393,8 @@ class Borrowing(Document):
 						frappe.throw(
 							_("Row {0}: Select the recipient Location for this Asset").format(row.idx)
 						)
-				if row.target_location and row.target_location == row.source_location:
+				validate_asset_location(row.target_location)
+				if self.borrower_type != "Employee" and row.target_location == row.source_location:
 					frappe.throw(
 						_("Row {0}: Recipient Location must differ from the current Location").format(row.idx)
 					)
@@ -408,6 +410,9 @@ class Borrowing(Document):
 						request_item_name
 					)
 				)
+		if self.loan_type == "Asset":
+			target_locations = {row.target_location for row in self.items}
+			self.recipient_location = target_locations.pop() if len(target_locations) == 1 else None
 
 	def before_submit(self):
 		lock_material_request(self.material_request)
@@ -491,7 +496,9 @@ class Borrowing(Document):
 			row.qty = 1
 			row.material_request_item = request_item
 			row.source_location = asset.location
-			row.target_location = None
+			row.target_location = asset.location
+		target_locations = {row.target_location for row in self.items}
+		self.recipient_location = target_locations.pop() if len(target_locations) == 1 else None
 
 	@frappe.whitelist(methods=["POST"])
 	def prepare_pick_list(self):
@@ -2939,6 +2946,11 @@ def validate_asset_movement_borrowing(doc):
 		if loan.borrower_type == "Employee":
 			if row.to_employee != loan.borrower:
 				frappe.throw(_("Asset Movement must issue the Asset to the Borrowing Employee"))
+			asset = frappe.db.get_value("Asset", row.asset, ["location", "custodian"], as_dict=True)
+			if not asset or row.source_location != loan_item.source_location or row.source_location != asset.location:
+				frappe.throw(_("Asset Movement Source Location must match the Borrowing"))
+			if asset.custodian:
+				frappe.throw(_("Asset {0} is already assigned to an Employee").format(row.asset))
 		else:
 			if row.get("to_employee") and row.to_employee != custodian:
 				frappe.throw(
