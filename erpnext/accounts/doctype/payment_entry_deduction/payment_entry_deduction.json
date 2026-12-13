@@ -32,8 +32,7 @@
    "in_list_view": 1,
    "label": "Cost Center",
    "options": "Cost Center",
-   "print_hide": 1,
-   "reqd": 1
+   "print_hide": 1
   },
   {
    "fieldname": "amount",

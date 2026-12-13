@@ -1003,12 +1003,9 @@ class StockController(AccountsController):
 					)
 				)
 
-		cost_center = item_row.get("cost_center") or frappe.get_cached_value(
-			"Company", self.company, "cost_center"
-		)
 		remarks = _("Expenses Added To Stock for Item {0}").format(item_code)
 		common_args = {
-			"cost_center": cost_center,
+			"cost_center": item_row.get("cost_center"),
 			"project": item_row.get("project") or self.get("project"),
 			"remarks": remarks,
 		}
@@ -1157,12 +1154,6 @@ class StockController(AccountsController):
 						item.get("expense_account")
 					)
 				)
-			if is_expense_account and not item.get("cost_center"):
-				frappe.throw(
-					_("{0} {1}: Cost Center is mandatory for Item {2}").format(
-						_(self.doctype), self.name, item.get("item_code")
-					)
-				)
 
 	def delete_auto_created_batches(self):
 		for table_name in ["items", "packed_items", "supplied_items"]:
@@ -1288,7 +1279,7 @@ class StockController(AccountsController):
 			lcv_item = frappe.qb.DocType("Landed Cost Item")
 			query = (
 				frappe.qb.from_(lcv_item)
-				.select(Sum(lcv_item.applicable_charges), lcv_item.cost_center)
+				.select(Sum(lcv_item.applicable_charges))
 				.where((lcv_item.docstatus == 1) & (lcv_item.receipt_document == self.name))
 			)
 
@@ -1300,8 +1291,6 @@ class StockController(AccountsController):
 			lc_voucher_data = query.run(as_list=True)
 
 			d.landed_cost_voucher_amount = lc_voucher_data[0][0] if lc_voucher_data else 0.0
-			if not d.cost_center and lc_voucher_data and lc_voucher_data[0][1]:
-				d.db_set("cost_center", lc_voucher_data[0][1])
 
 	def has_landed_cost_amount(self):
 		for row in self.items:

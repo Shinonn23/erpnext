@@ -1462,12 +1462,12 @@ class TestPurchaseInvoice(ERPNextTestSuite, StockTestMixin):
 			self.assertEqual(expected_values[gle.account]["cost_center"], gle.cost_center)
 
 	def test_purchase_invoice_without_cost_center(self):
-		cost_center = "_Test Cost Center - _TC"
-		pi = make_purchase_invoice(credit_to="Creditors - _TC")
+		pi = make_purchase_invoice(credit_to="Creditors - _TC", cost_center=None)
+		self.assertFalse(pi.items[0].cost_center)
 
 		expected_values = {
 			"Creditors - _TC": {"cost_center": None},
-			"_Test Account Cost for Goods Sold - _TC": {"cost_center": cost_center},
+			"_Test Account Cost for Goods Sold - _TC": {"cost_center": None},
 		}
 
 		gl_entries = frappe.db.sql(
@@ -2712,7 +2712,7 @@ class TestPurchaseInvoice(ERPNextTestSuite, StockTestMixin):
 		self.assertEqual(po.docstatus, 1)
 		self.assertEqual(pi.docstatus, 1)
 
-	def test_default_cost_center_for_purchase(self):
+	def test_purchase_does_not_fill_item_default_cost_center(self):
 		from erpnext.accounts.doctype.cost_center.test_cost_center import create_cost_center
 
 		for c_center in ["_Test Cost Center Selling", "_Test Cost Center Buying"]:
@@ -2734,7 +2734,11 @@ class TestPurchaseInvoice(ERPNextTestSuite, StockTestMixin):
 		pi.calculate_taxes_and_totals()
 		pi.save()
 
-		self.assertEqual(pi.items[0].cost_center, "_Test Cost Center Buying - _TC")
+		self.assertFalse(pi.items[0].cost_center)
+
+		pi.items[0].cost_center = "_Test Cost Center Selling - _TC"
+		pi.save()
+		self.assertEqual(pi.items[0].cost_center, "_Test Cost Center Selling - _TC")
 
 	def test_debit_note_with_account_mismatch(self):
 		new_creditors = create_account(
@@ -3592,7 +3596,7 @@ def make_purchase_invoice(**args):
 			"conversion_factor": 1.0,
 			"serial_and_batch_bundle": bundle_id,
 			"stock_uom": args.uom or "_Test UOM",
-			"cost_center": args.cost_center or "_Test Cost Center - _TC",
+			"cost_center": args.get("cost_center", "_Test Cost Center - _TC"),
 			"project": args.project,
 			"rejected_warehouse": args.rejected_warehouse or "",
 			"asset_location": args.location or "",

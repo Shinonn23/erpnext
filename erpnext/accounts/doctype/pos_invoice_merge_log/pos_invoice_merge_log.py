@@ -223,7 +223,14 @@ class POSInvoiceMergeLog(Document):
 		for doc in data:
 			old_new_item_map = frappe._dict()
 			old_new_tax_map = frappe._dict()
-			map_doc(doc, invoice, table_map={"doctype": invoice.doctype})
+			map_doc(
+				doc,
+				invoice,
+				table_map={
+					"doctype": invoice.doctype,
+					"field_map": {"write_off_cost_center": "write_off_cost_center"},
+				},
+			)
 
 			if doc.get("posting_date"):
 				invoice.posting_date = getdate(doc.posting_date)
@@ -240,7 +247,11 @@ class POSInvoiceMergeLog(Document):
 				item.amount = item.net_amount
 				item.base_amount = item.base_net_amount
 				item.price_list_rate = 0
-				si_item = map_child_doc(item, invoice, {"doctype": "Sales Invoice Item"})
+				si_item = map_child_doc(
+					item,
+					invoice,
+					{"doctype": "Sales Invoice Item", "field_map": {"cost_center": "cost_center"}},
+				)
 				si_item.pos_invoice = doc.name
 				si_item.pos_invoice_item = item.name
 				if doc.is_return:
@@ -328,7 +339,7 @@ class POSInvoiceMergeLog(Document):
 		dimension_values = frappe.db.get_value(
 			"POS Profile",
 			{"name": invoice.pos_profile},
-			[*accounting_dimensions_fields, "cost_center", "project"],
+			[*accounting_dimensions_fields, "project"],
 			as_dict=1,
 		)
 		for dimension in accounting_dimensions:
@@ -348,10 +359,7 @@ class POSInvoiceMergeLog(Document):
 
 			invoice.set(dimension.fieldname, dimension_value)
 
-		invoice.set(
-			"cost_center",
-			data[0].get("cost_center") if data[0].get("cost_center") else dimension_values.get("cost_center"),
-		)
+		invoice.cost_center = data[0].cost_center
 		invoice.set(
 			"project", data[0].get("project") if data[0].get("project") else dimension_values.get("project")
 		)
@@ -514,7 +522,15 @@ def split_invoices_by_accounting_dimension(pos_invoices):
 		accounting_dimensions = frappe.db.get_value(
 			"POS Invoice",
 			invoice.pos_invoice,
-			[*dimension_fields, "cost_center", "project", "territory", "sales_person"],
+			[
+				*dimension_fields,
+				"cost_center",
+				"write_off_cost_center",
+				"loyalty_redemption_cost_center",
+				"project",
+				"territory",
+				"sales_person",
+			],
 			as_dict=1,
 		)
 

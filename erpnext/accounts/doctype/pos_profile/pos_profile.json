@@ -246,8 +246,7 @@
    "fieldname": "write_off_cost_center",
    "fieldtype": "Link",
    "label": "Write Off Cost Center",
-   "options": "Cost Center",
-   "reqd": 1
+   "options": "Cost Center"
   },
   {
    "fieldname": "account_for_change_amount",

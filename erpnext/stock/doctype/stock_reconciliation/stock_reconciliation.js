@@ -59,18 +59,9 @@ frappe.ui.form.on("Stock Reconciliation", {
 		erpnext.accounts.dimensions.setup_dimension_filters(frm, frm.doctype);
 	},
 
-	company: async function (frm) {
+	company: function (frm) {
 		frm.trigger("toggle_display_account_head");
 		erpnext.accounts.dimensions.update_dimension(frm, frm.doctype);
-
-		const { company, cost_center } = frm.doc;
-		if (!company || !erpnext.is_perpetual_inventory_enabled(company)) return;
-
-		// Fetch after the Company field changes so the Cost Center uses the new company's filters.
-		const { message } = await frappe.db.get_value("Company", company, "cost_center");
-		if (frm.doc.company === company && frm.doc.cost_center === cost_center && message) {
-			await frm.set_value("cost_center", message.cost_center);
-		}
 	},
 
 	refresh: function (frm) {

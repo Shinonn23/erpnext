@@ -1304,7 +1304,6 @@ frappe.ui.form.on("Payment Entry", {
 
 			row = frm.add_child("deductions");
 			row.account = account;
-			row.cost_center = company_defaults?.cost_center;
 			row.is_exchange_gain_loss = 1;
 		}
 
@@ -1339,7 +1338,6 @@ frappe.ui.form.on("Payment Entry", {
 		if (!row) {
 			row = frm.add_child("deductions");
 			row.account = write_off_account;
-			row.cost_center = response.message?.cost_center;
 		}
 
 		row.amount = flt(row.amount) + difference_amount;

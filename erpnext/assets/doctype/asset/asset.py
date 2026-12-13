@@ -417,15 +417,6 @@ class Asset(AccountsController):
 					title=_("Invalid Cost Center"),
 				)
 
-		else:
-			if not frappe.get_cached_value("Company", self.company, "depreciation_cost_center"):
-				frappe.throw(
-					_(
-						"Please set a Cost Center for the Asset or set an Asset Depreciation Cost Center for the Company {}"
-					).format(frappe.bold(self.company)),
-					title=_("Missing Cost Center"),
-				)
-
 	def validate_in_use_date(self):
 		if not self.available_for_use_date and self.asset_type != "Composite Component":
 			frappe.throw(_("Available for use date is required"))
@@ -1194,7 +1185,7 @@ def make_sales_invoice(asset, item_code, company, sell_qty, serial_no=None):
 	si = frappe.new_doc("Sales Invoice")
 	si.company = company
 	si.currency = frappe.get_cached_value("Company", company, "default_currency")
-	disposal_account, depreciation_cost_center = get_disposal_account_and_cost_center(company)
+	disposal_account, _cost_center = get_disposal_account_and_cost_center(company)
 	si.append(
 		"items",
 		{
@@ -1203,13 +1194,14 @@ def make_sales_invoice(asset, item_code, company, sell_qty, serial_no=None):
 			"asset": asset,
 			"income_account": disposal_account,
 			"serial_no": serial_no,
-			"cost_center": depreciation_cost_center,
 			"qty": sell_qty,
 		},
 	)
 
 	accounting_dimensions = get_dimensions(with_cost_center_and_project=True)
 	for dimension in accounting_dimensions[0]:
+		if dimension["fieldname"] == "cost_center":
+			continue
 		si.update(
 			{
 				dimension["fieldname"]: asset_doc.get(dimension["fieldname"])
@@ -1352,10 +1344,9 @@ def make_journal_entry(asset_name):
 		depreciation_expense_account,
 	) = get_depreciation_accounts(asset.asset_category, asset.company)
 
-	depreciation_cost_center, depreciation_series = frappe.get_cached_value(
-		"Company", asset.company, ["depreciation_cost_center", "series_for_depreciation_entry"]
+	depreciation_series = frappe.get_cached_value(
+		"Company", asset.company, "series_for_depreciation_entry"
 	)
-	depreciation_cost_center = asset.cost_center or depreciation_cost_center
 
 	je = frappe.new_doc("Journal Entry")
 	je.voucher_type = "Depreciation Entry"
@@ -1369,7 +1360,6 @@ def make_journal_entry(asset_name):
 			"account": depreciation_expense_account,
 			"reference_type": "Asset",
 			"reference_name": asset.name,
-			"cost_center": depreciation_cost_center,
 			"department": asset.department,
 		},
 	)
@@ -1489,7 +1479,6 @@ def get_values_from_purchase_doc(purchase_doc_name: str, item_code: str, doctype
 		"purchase_date": purchase_doc.get("posting_date"),
 		"net_purchase_amount": flt(first_item.valuation_rate) * flt(first_item.qty),
 		"asset_quantity": first_item.qty,
-		"cost_center": first_item.cost_center or purchase_doc.get("cost_center"),
 		"asset_location": first_item.get("asset_location"),
 		"purchase_receipt_item": first_item.name if doctype == "Purchase Receipt" else None,
 		"purchase_invoice_item": first_item.name if doctype == "Purchase Invoice" else None,

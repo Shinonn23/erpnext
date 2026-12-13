@@ -1270,10 +1270,6 @@ erpnext.TransactionController = class TransactionController extends erpnext.taxe
 		this.frm.refresh_field("payment_schedule");
 	}
 
-	cost_center(doc, cdt, cdn) {
-		erpnext.utils.copy_value_in_all_rows(doc, cdt, cdn, "items", "cost_center");
-	}
-
 	due_date(doc, cdt, cdn) {
 		// due_date is to be changed, payment terms template and/or payment schedule must
 		// be removed as due_date is automatically changed based on payment terms
@@ -2285,7 +2281,7 @@ erpnext.TransactionController = class TransactionController extends erpnext.taxe
 			return { item_code: row.item_code, pricing_rules: row.pricing_rules };
 		});
 
-		args.free_item_data.forEach(async (pr_row) => {
+		args.free_item_data.forEach((pr_row) => {
 			let row_to_modify = {};
 
 			// If there are no free items, or if the current free item doesn't exist in the table, add it
@@ -2304,13 +2300,6 @@ erpnext.TransactionController = class TransactionController extends erpnext.taxe
 
 			for (let key in pr_row) {
 				row_to_modify[key] = pr_row[key];
-			}
-
-			if (Object.prototype.hasOwnProperty.call(this.frm.doc, "is_pos") && this.frm.doc.is_pos) {
-				let r = await frappe.db.get_value("POS Profile", this.frm.doc.pos_profile, "cost_center");
-				if (r.message.cost_center) {
-					row_to_modify["cost_center"] = r.message.cost_center;
-				}
 			}
 
 			this.frm.script_manager.copy_from_first_row("items", row_to_modify, [
@@ -2510,11 +2499,6 @@ erpnext.TransactionController = class TransactionController extends erpnext.taxe
 				callback: function (r) {
 					if (!r.exc) {
 						let taxes = r.message;
-						taxes.forEach((tax) => {
-							if (me.frm.doc?.cost_center && !tax.cost_center) {
-								tax.cost_center = me.frm.doc.cost_center;
-							}
-						});
 						if (me.frm.doc.shipping_rule && me.frm.doc.taxes) {
 							for (let tax of taxes) {
 								me.frm.add_child("taxes", tax);

@@ -38,7 +38,7 @@ class SalesInvoiceItem(Document):
 		brand: DF.Data | None
 		company_total_stock: DF.Float
 		conversion_factor: DF.Float
-		cost_center: DF.Link
+		cost_center: DF.Link | None
 		borrowing_item: DF.Link | None
 		customer_item_code: DF.Data | None
 		deferred_revenue_account: DF.Link | None
@@ -111,6 +111,9 @@ class SalesInvoiceItem(Document):
 	# end: auto-generated types
 
 	def validate_cost_center(self, company: str):
+		if not self.cost_center:
+			return
+
 		cost_center_company = frappe.get_cached_value("Cost Center", self.cost_center, "company")
 		if cost_center_company != company:
 			frappe.throw(
@@ -129,12 +132,9 @@ class SalesInvoiceItem(Document):
 			)
 
 	def set_income_account_for_fixed_asset(self, company: str):
-		"""Set income account for fixed asset item based on company's disposal account and cost center."""
+		"""Set income account for fixed asset item based on the company's disposal account."""
 		if not self.is_fixed_asset:
 			return
 
-		disposal_account, depreciation_cost_center = get_disposal_account_and_cost_center(company)
-
+		disposal_account, _ = get_disposal_account_and_cost_center(company)
 		self.income_account = disposal_account
-		if not self.cost_center:
-			self.cost_center = depreciation_cost_center

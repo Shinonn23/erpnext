@@ -434,8 +434,8 @@ def validate_expense_against_budget(params, expense_amount=0):
 	if not params.get("expense_account") and params.get("account"):
 		params.expense_account = params.account
 
-	if not (params.get("account") and params.get("cost_center")) and params.item_code:
-		params.cost_center, params.account = get_item_details(params)
+	if not params.account and params.item_code:
+		params.account = get_item_expense_account(params)
 
 	if not params.account:
 		return
@@ -842,48 +842,17 @@ def get_accumulated_monthly_budget(budget_name, posting_date):
 	return flt(result[0]["accumulated_amount"]) if result else 0.0
 
 
-def get_item_details(params):
-	cost_center, expense_account = None, None
+def get_item_expense_account(params):
+	if not params.company:
+		return None
 
-	if not params.get("company"):
-		return cost_center, expense_account
+	for parent in (params.item_code, params.get("item_group")):
+		if parent and (account := frappe.db.get_value(
+			"Item Default", {"parent": parent, "company": params.company}, "expense_account"
+		)):
+			return account
 
-	if params.item_code:
-		item_defaults = frappe.db.get_value(
-			"Item Default",
-			{"parent": params.item_code, "company": params.get("company")},
-			["buying_cost_center", "expense_account"],
-		)
-		if item_defaults:
-			cost_center, expense_account = item_defaults
-
-	if not (cost_center and expense_account):
-		for doctype in ["Item Group", "Company"]:
-			data = get_expense_cost_center(doctype, params)
-
-			if not cost_center and data:
-				cost_center = data[0]
-
-			if not expense_account and data:
-				expense_account = data[1]
-
-			if cost_center and expense_account:
-				return cost_center, expense_account
-
-	return cost_center, expense_account
-
-
-def get_expense_cost_center(doctype, params):
-	if doctype == "Item Group":
-		return frappe.db.get_value(
-			"Item Default",
-			{"parent": params.get(frappe.scrub(doctype)), "company": params.get("company")},
-			["buying_cost_center", "expense_account"],
-		)
-	else:
-		return frappe.db.get_value(
-			doctype, params.get(frappe.scrub(doctype)), ["cost_center", "default_expense_account"]
-		)
+	return frappe.get_cached_value("Company", params.company, "default_expense_account")
 
 
 def get_fiscal_year_date_range(from_fiscal_year, to_fiscal_year):

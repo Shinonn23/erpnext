@@ -16,7 +16,7 @@ from erpnext.setup.doctype.brand.brand import get_brand_defaults
 from erpnext.setup.doctype.item_group.item_group import get_item_group_defaults
 from erpnext.stock.doctype.inventory_dimension.inventory_dimension import get_inventory_dimensions
 from erpnext.stock.doctype.item.item import get_item_defaults
-from erpnext.stock.get_item_details import get_default_cost_center, get_default_expense_account
+from erpnext.stock.get_item_details import get_default_expense_account
 from erpnext.stock.stock_ledger import get_valuation_rate
 
 
@@ -124,7 +124,6 @@ class SubcontractingReceipt(SubcontractingController):
 		super().before_validate()
 		self.validate_items_qty()
 		self.set_items_bom()
-		self.set_items_cost_center()
 
 		if self.company:
 			default_expense_account = self.get_company_default(
@@ -163,7 +162,6 @@ class SubcontractingReceipt(SubcontractingController):
 		self.get_current_stock()
 
 		self.set_supplied_items_expense_account()
-		self.set_supplied_items_cost_center()
 		self.set_supplied_items_inventory_dimensions()
 		self.validate_storage_locations()
 
@@ -323,25 +321,6 @@ class SubcontractingReceipt(SubcontractingController):
 						{"name": item.subcontracting_order_item, "parent": item.subcontracting_order},
 						"bom",
 					)
-
-	def set_items_cost_center(self):
-		if self.company:
-			cost_center = frappe.get_cached_value("Company", self.company, "cost_center")
-
-			for item in self.items:
-				if not item.cost_center:
-					item.cost_center = cost_center
-
-	def set_supplied_items_cost_center(self):
-		for item in self.supplied_items:
-			if not item.cost_center:
-				item.cost_center = get_default_cost_center(
-					{"project": self.project},
-					get_item_defaults(item.rm_item_code, self.company),
-					get_item_group_defaults(item.rm_item_code, self.company),
-					get_brand_defaults(item.rm_item_code, self.company),
-					self.company,
-				)
 
 	def set_supplied_items_inventory_dimensions(self):
 		if hasattr(self, "inventory_dimensions") and (inventory_dimensions := get_inventory_dimensions()):
@@ -987,7 +966,7 @@ class SubcontractingReceipt(SubcontractingController):
 						self.add_gl_entry(
 							gl_entries=gl_entries,
 							account=item.expense_account,
-							cost_center=self.cost_center or self.get_company_default("cost_center"),
+							cost_center=self.cost_center,
 							debit=item.qty * item.additional_cost_per_qty,
 							credit=0.0,
 							remarks=remarks,
@@ -1043,7 +1022,7 @@ class SubcontractingReceipt(SubcontractingController):
 			self.add_gl_entry(
 				gl_entries=gl_entries,
 				account=row.expense_account,
-				cost_center=self.cost_center or self.get_company_default("cost_center"),
+				cost_center=self.cost_center,
 				debit=0.0,
 				credit=credit_amount,
 				remarks=remarks,
