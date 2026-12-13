@@ -678,10 +678,10 @@ def update_accounting_dimensions(round_off_gle):
 	round_off_gle.update(get_standard_dimension_values(round_off_gle.voucher_type, round_off_gle.voucher_no))
 
 
-def get_round_off_account_and_cost_center(company, voucher_type, voucher_no, use_company_default=False):
-	round_off_account, round_off_cost_center, round_off_for_opening = frappe.get_cached_value(
-		"Company", company, ["round_off_account", "round_off_cost_center", "round_off_for_opening"]
-	) or [None, None, None]
+def get_round_off_account_and_cost_center(company, voucher_type, voucher_no):
+	round_off_account, round_off_for_opening = frappe.get_cached_value(
+		"Company", company, ["round_off_account", "round_off_for_opening"]
+	) or [None, None]
 
 	# Use expense account as fallback
 	if not round_off_account:
@@ -689,23 +689,16 @@ def get_round_off_account_and_cost_center(company, voucher_type, voucher_no, use
 
 	meta = frappe.get_meta(voucher_type)
 
-	# Give first preference to parent cost center for round off GLE
-	if not use_company_default and meta.has_field("cost_center"):
-		parent_cost_center = frappe.db.get_value(voucher_type, voucher_no, "cost_center")
-		if parent_cost_center:
-			round_off_cost_center = parent_cost_center
+	round_off_cost_center = (
+		frappe.db.get_value(voucher_type, voucher_no, "cost_center")
+		if meta.has_field("cost_center")
+		else None
+	)
 
 	if not round_off_account:
 		frappe.throw(
 			_("Please mention '{0}' in Company: {1}").format(
 				frappe.bold("Round Off Account"), get_link_to_form("Company", company)
-			)
-		)
-
-	if not round_off_cost_center:
-		frappe.throw(
-			_("Please mention '{0}' in Company: {1}").format(
-				frappe.bold("Round Off Cost Center"), get_link_to_form("Company", company)
 			)
 		)
 

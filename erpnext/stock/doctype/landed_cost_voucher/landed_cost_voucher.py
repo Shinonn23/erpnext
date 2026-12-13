@@ -9,7 +9,6 @@ from frappe.model.meta import get_field_precision
 from frappe.query_builder.custom import ConstantColumn
 from frappe.utils import cint, flt
 
-import erpnext
 from erpnext import is_perpetual_inventory_enabled
 from erpnext.controllers.taxes_and_totals import init_landed_taxes_and_totals
 from erpnext.stock.doctype.serial_no.serial_no import get_serial_nos
@@ -65,7 +64,6 @@ class LandedCostVoucher(Document):
 					item.description = d.description
 					item.qty = d.qty
 					item.rate = d.base_rate
-					item.cost_center = d.cost_center or erpnext.get_default_cost_center(self.company)
 					item.amount = d.base_amount
 					item.receipt_document_type = pr.receipt_document_type
 					item.receipt_document = pr.receipt_document
@@ -170,11 +168,6 @@ class LandedCostVoucher(Document):
 					_("Item Row {0}: {1} {2} does not exist in above '{1}' table").format(
 						item.idx, item.receipt_document_type, item.receipt_document
 					)
-				)
-
-			if not item.cost_center:
-				frappe.throw(
-					_("Row {0}: Cost center is required for an item {1}").format(item.idx, item.item_code)
 				)
 
 	def validate_expense_accounts(self):
@@ -574,7 +567,6 @@ def get_pr_items(purchase_receipt):
 			pr_item.description,
 			pr_item.qty,
 			pr_item.name,
-			pr_item.cost_center,
 			ConstantColumn(purchase_receipt.receipt_document_type).as_("receipt_document_type"),
 			ConstantColumn(purchase_receipt.receipt_document).as_("receipt_document"),
 		)

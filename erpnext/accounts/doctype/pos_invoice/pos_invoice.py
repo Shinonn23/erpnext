@@ -592,16 +592,10 @@ class POSInvoice(SalesInvoice):
 		self.outstanding_amount = total - flt(self.paid_amount) if total > flt(self.paid_amount) else 0
 
 	def validate_loyalty_transaction(self):
-		if self.redeem_loyalty_points and (
-			not self.loyalty_redemption_account or not self.loyalty_redemption_cost_center
-		):
-			expense_account, cost_center = frappe.db.get_value(
-				"Loyalty Program", self.loyalty_program, ["expense_account", "cost_center"]
+		if self.redeem_loyalty_points and not self.loyalty_redemption_account:
+			self.loyalty_redemption_account = frappe.db.get_value(
+				"Loyalty Program", self.loyalty_program, "expense_account"
 			)
-			if not self.loyalty_redemption_account:
-				self.loyalty_redemption_account = expense_account
-			if not self.loyalty_redemption_cost_center:
-				self.loyalty_redemption_cost_center = cost_center
 
 		if self.redeem_loyalty_points and self.loyalty_program and self.loyalty_points:
 			validate_loyalty_points(self, self.loyalty_points)
@@ -716,9 +710,7 @@ class POSInvoice(SalesInvoice):
 				"select_print_heading",
 				"write_off_account",
 				"taxes_and_charges",
-				"write_off_cost_center",
 				"apply_discount_on",
-				"cost_center",
 				"tax_category",
 				"ignore_pricing_rule",
 				"company_address",

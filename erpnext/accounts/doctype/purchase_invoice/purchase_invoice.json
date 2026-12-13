@@ -1612,6 +1612,7 @@
    "default": "0",
    "fieldname": "use_company_roundoff_cost_center",
    "fieldtype": "Check",
+   "hidden": 1,
    "label": "Use Company Default Round Off Cost Center"
   },
   {

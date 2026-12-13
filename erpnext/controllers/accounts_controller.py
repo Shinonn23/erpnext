@@ -1366,9 +1366,7 @@ class AccountsController(TransactionBase):
 									if not item.get("price_list_rate") and ret.get("price_list_rate"):
 										item.set("price_list_rate", ret.get("price_list_rate"))
 
-							elif fieldname in ["cost_center", "conversion_factor"] and not item.get(
-								fieldname
-							):
+							elif fieldname == "conversion_factor" and not item.get(fieldname):
 								item.set(fieldname, value)
 							elif fieldname == "item_tax_rate" and not (
 								self.get("is_return") and self.get("return_against")
@@ -1411,14 +1409,6 @@ class AccountsController(TransactionBase):
 					):
 						if not item.get("tax_withholding_category") and ret.get("tax_withholding_category"):
 							item.set("tax_withholding_category", ret.get("tax_withholding_category"))
-
-					# Double check for cost center
-					# Items add via promotional scheme may not have cost center set
-					if hasattr(item, "cost_center") and not item.get("cost_center"):
-						item.set(
-							"cost_center",
-							self.get("cost_center") or erpnext.get_default_cost_center(self.company),
-						)
 
 					if ret.get("pricing_rules"):
 						self.apply_pricing_rule_on_items(item, ret)
@@ -1671,7 +1661,7 @@ class AccountsController(TransactionBase):
 		# Only fill what the caller left empty: rows that pass their own value (Journal
 		# Entry, system-built entries) stay authoritative. Values are read from the stored
 		# document so reposting reproduces the original dimensions.
-		for dimension in STANDARD_DIMENSIONS:
+		for dimension in ("cost_center", *STANDARD_DIMENSIONS):
 			if not gl_dict.get(dimension):
 				gl_dict[dimension] = (item.get(dimension) if item else None) or self.get(dimension)
 
@@ -1979,7 +1969,7 @@ class AccountsController(TransactionBase):
 			round_off_cost_center,
 			round_off_for_opening,
 		) = get_round_off_account_and_cost_center(
-			self.company, "Purchase Invoice", self.name, self.use_company_roundoff_cost_center
+			self.company, "Purchase Invoice", self.name
 		)
 
 		precision_loss = self.get("base_net_total") - flt(
@@ -1996,9 +1986,7 @@ class AccountsController(TransactionBase):
 						"account": round_off_account,
 						"against": against,
 						credit_or_debit: precision_loss,
-						"cost_center": round_off_cost_center
-						if self.use_company_roundoff_cost_center
-						else self.cost_center or round_off_cost_center,
+						"cost_center": self.cost_center or round_off_cost_center,
 						"remarks": _("Net total calculation precision loss"),
 					}
 				)
@@ -2475,7 +2463,7 @@ class AccountsController(TransactionBase):
 						"account": self.additional_discount_account,
 						"against": self.customer,
 						"debit": self.base_discount_amount,
-						"cost_center": self.cost_center or erpnext.get_default_cost_center(self.company),
+						"cost_center": self.cost_center,
 					},
 					item=self,
 				)
@@ -3559,12 +3547,12 @@ class AccountsController(TransactionBase):
 		reconcilation_entry.party = secondary_party
 		reconcilation_entry.reference_type = self.doctype
 		reconcilation_entry.reference_name = self.name
-		reconcilation_entry.cost_center = self.cost_center or erpnext.get_default_cost_center(self.company)
+		reconcilation_entry.cost_center = self.cost_center
 
 		advance_entry.account = primary_account
 		advance_entry.party_type = primary_party_type
 		advance_entry.party = primary_party
-		advance_entry.cost_center = self.cost_center or erpnext.get_default_cost_center(self.company)
+		advance_entry.cost_center = self.cost_center
 		# For returns the direction is reversed, so this entry cannot be an advance
 		# (JE validation: Supplier advance must be debit, Customer advance must be credit)
 		advance_entry.is_advance = "No" if self.is_return else "Yes"
@@ -3914,7 +3902,7 @@ def _get_taxes_and_charges(master_doctype, master_name):
 	for _i, tax in enumerate(tax_master.get("taxes")):
 		tax = tax.as_dict()
 
-		for fieldname in default_fields + child_table_fields:
+		for fieldname in (*default_fields, *child_table_fields, "cost_center"):
 			if fieldname in tax:
 				del tax[fieldname]
 

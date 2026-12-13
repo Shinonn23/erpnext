@@ -30,7 +30,15 @@ def execute():
 		expected = {
 			row["fieldname"]: (row["fieldtype"], row.get("options") or "") for row in definition["fields"]
 		}
-		if bool(current.istable) != bool(definition.get("istable")) or actual != expected:
+		# The standard Team form adds section and column breaks to the legacy seed.
+		# Model sync can add these layout fields without changing any stored data.
+		missing = expected.keys() - actual.keys()
+		layout_only = all(expected[field][0] in {"Section Break", "Column Break"} for field in missing)
+		if (
+			bool(current.istable) != bool(definition.get("istable"))
+			or not actual.items() <= expected.items()
+			or not layout_only
+		):
 			frappe.throw(
 				f"Cannot adopt custom {name}: its fields or child-table setting differ from the app. "
 				"Inspect and reconcile the existing DocType before migration."

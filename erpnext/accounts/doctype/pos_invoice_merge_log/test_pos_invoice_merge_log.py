@@ -463,49 +463,58 @@ class TestPOSInvoiceMergeLog(ERPNextTestSuite):
 		self.assertNotEqual(pos_inv.consolidated_invoice, pos_inv2.consolidated_invoice)
 
 	def test_separate_consolidated_invoice_for_different_accounting_dimensions(self):
-		"""
-		Creating 3 POS Invoices where first POS Invoice has different Cost Center than the other two.
-		Consolidate the Invoices.
-		Check whether the first POS Invoice is consolidated with a separate Sales Invoice than the other two.
-		Check whether the second and third POS Invoice are consolidated with the same Sales Invoice.
-		"""
 		from erpnext.accounts.doctype.cost_center.test_cost_center import create_cost_center
 
 		create_cost_center(cost_center_name="_Test POS Cost Center 1", is_group=0)
 		create_cost_center(cost_center_name="_Test POS Cost Center 2", is_group=0)
+		header_cost_center = "_Test POS Cost Center 1 - _TC"
+		row_cost_center = "_Test POS Cost Center 2 - _TC"
+		self.pos_profile.cost_center = header_cost_center
+		self.pos_profile.save()
 
-		pos_inv = create_pos_invoice(rate=300, do_not_submit=1)
-		pos_inv.append("payments", {"mode_of_payment": "Cash", "account": "Cash - _TC", "amount": 300})
-		pos_inv.cost_center = "_Test POS Cost Center 1 - _TC"
-		pos_inv.save()
-		pos_inv.submit()
-
-		pos_inv2 = create_pos_invoice(rate=3200, do_not_submit=1)
-		pos_inv2.append("payments", {"mode_of_payment": "Cash", "account": "Cash - _TC", "amount": 3200})
-		pos_inv.cost_center = "_Test POS Cost Center 2 - _TC"
-		pos_inv2.save()
-		pos_inv2.submit()
-
-		pos_inv3 = create_pos_invoice(rate=2300, do_not_submit=1)
-		pos_inv3.append("payments", {"mode_of_payment": "Cash", "account": "Cash - _TC", "amount": 2300})
-		pos_inv.cost_center = "_Test POS Cost Center 2 - _TC"
-		pos_inv3.save()
-		pos_inv3.submit()
+		pos_invoices = []
+		for amount, header, row in (
+			(300, header_cost_center, row_cost_center),
+			(3200, None, None),
+			(2300, None, None),
+		):
+			pos_invoice = create_pos_invoice(pos_profile=self.pos_profile.name, rate=amount, do_not_save=True)
+			pos_invoice.append(
+				"payments", {"mode_of_payment": "Cash", "account": "Cash - _TC", "amount": amount}
+			)
+			pos_invoice.cost_center = header
+			pos_invoice.items[0].cost_center = row
+			pos_invoice.save()
+			pos_invoice.submit()
+			pos_invoices.append(pos_invoice)
 
 		self.make_closing_entry()
 
-		pos_inv.load_from_db()
-		self.assertTrue(frappe.db.exists("Sales Invoice", pos_inv.consolidated_invoice))
+		tagged, first_untagged, second_untagged = [doc.reload() for doc in pos_invoices]
+		self.assertNotEqual(tagged.consolidated_invoice, first_untagged.consolidated_invoice)
+		self.assertEqual(first_untagged.consolidated_invoice, second_untagged.consolidated_invoice)
+		self.assertFalse(first_untagged.cost_center)
+		self.assertFalse(first_untagged.items[0].cost_center)
 
-		pos_inv2.load_from_db()
-		self.assertTrue(frappe.db.exists("Sales Invoice", pos_inv2.consolidated_invoice))
+		tagged_invoice = frappe.get_doc("Sales Invoice", tagged.consolidated_invoice)
+		untagged_invoice = frappe.get_doc("Sales Invoice", first_untagged.consolidated_invoice)
+		self.assertEqual(tagged_invoice.cost_center, header_cost_center)
+		self.assertEqual(tagged_invoice.items[0].cost_center, row_cost_center)
+		self.assertFalse(untagged_invoice.cost_center)
+		self.assertTrue(all(not row.cost_center for row in untagged_invoice.items))
 
-		self.assertFalse(pos_inv.consolidated_invoice == pos_inv3.consolidated_invoice)
-
-		pos_inv3.load_from_db()
-		self.assertTrue(frappe.db.exists("Sales Invoice", pos_inv3.consolidated_invoice))
-
-		self.assertTrue(pos_inv2.consolidated_invoice == pos_inv3.consolidated_invoice)
+		for invoice, expected_cost_center in ((tagged_invoice, row_cost_center), (untagged_invoice, None)):
+			cost_centers = frappe.get_all(
+				"GL Entry",
+				filters={
+					"voucher_no": invoice.name,
+					"voucher_type": "Sales Invoice",
+					"account": "Sales - _TC",
+				},
+				pluck="cost_center",
+			)
+			self.assertTrue(cost_centers)
+			self.assertEqual(set(cost_centers), {expected_cost_center})
 
 	def test_company_in_pos_invoice_merge_log(self):
 		"""

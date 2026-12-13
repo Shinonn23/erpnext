@@ -1546,8 +1546,7 @@ def get_bom_items_as_dict(
 				item.item_group,
 				item.allow_alternative_item,
 				item_default.default_warehouse,
-				item_default.expense_account as expense_account,
-				item_default.buying_cost_center as cost_center
+				item_default.expense_account as expense_account
 				{select_columns}
 			from
 				`tab{table}` bom_item

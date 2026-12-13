@@ -308,7 +308,6 @@
    "label": "Accounting Details"
   },
   {
-   "fetch_from": "dunning_type.cost_center",
    "fieldname": "cost_center",
    "fieldtype": "Link",
    "label": "Cost Center",

@@ -126,8 +126,17 @@ def get_companies_with_frozen_limits():
 
 def make_depreciation_entry_on_disposal(asset_doc, disposal_date=None):
 	for row in asset_doc.get("finance_books"):
-		depr_schedule_name = get_asset_depr_schedule_name(asset_doc.name, "Active", row.finance_book)
-		_make_depreciation_entry(depr_schedule_name, disposal_date)
+		schedules = get_asset_depr_schedule_name(asset_doc.name, "Active", row.finance_book)
+		if not schedules:
+			frappe.throw(_("No active depreciation schedule for Asset {0}.").format(asset_doc.name))
+		result = _make_depreciation_entry(schedules[0].name, disposal_date)
+		from erpnext.assets.asset_departments import policy_enabled
+
+		if policy_enabled() and any(
+			not d.journal_entry and getdate(d.schedule_date) <= getdate(disposal_date or today())
+			for d in result.depreciation_schedule
+		):
+			frappe.throw(_("Resolve all due depreciation in Depreciation Review before disposing of Asset {0}.").format(asset_doc.name))
 
 
 def get_credit_debit_accounts_for_asset(asset_category, company):
@@ -142,11 +151,10 @@ def get_credit_debit_accounts_for_asset(asset_category, company):
 
 
 def get_depreciation_cost_center_and_series(asset):
-	depreciation_cost_center, depreciation_series = frappe.get_cached_value(
-		"Company", asset.company, ["depreciation_cost_center", "series_for_depreciation_entry"]
+	depreciation_series = frappe.get_cached_value(
+		"Company", asset.company, "series_for_depreciation_entry"
 	)
-	depreciation_cost_center = asset.cost_center or depreciation_cost_center
-	return depreciation_cost_center, depreciation_series
+	return asset.cost_center, depreciation_series
 
 
 def get_depr_cost_center_and_series():
@@ -163,17 +171,32 @@ def get_depr_cost_center_and_series():
 	return res
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def make_depreciation_entry(
 	depr_schedule_name,
 	date=None,
 	sch_start_idx=None,
 	sch_end_idx=None,
 	accounting_dimensions=None,
+	selected_rows=None,
 ):
+	from erpnext.assets.asset_departments import policy_enabled
+
+	if policy_enabled() and date and getdate(date) > getdate():
+		frappe.throw(_("Only due depreciation can be posted."))
 	depr_schedule_doc = frappe.get_doc("Asset Depreciation Schedule", depr_schedule_name)
 	frappe.has_permission("Asset Depreciation Schedule", "write", depr_schedule_doc, throw=True)
 	frappe.has_permission("Asset", "write", depr_schedule_doc.asset, throw=True)
+	if policy_enabled():
+		# Client-side filters and indices never authorize posting a replacement schedule row.
+		accounting_dimensions = None
+		if selected_rows is not None:
+			selected = frappe.parse_json(selected_rows)
+			if not isinstance(selected, list) or not selected or not all(isinstance(n, str) for n in selected):
+				frappe.throw(_("Select depreciation schedule rows."))
+			return _make_department_depreciation_entries(
+				depr_schedule_name, date, None, None, None, selected=set(selected)
+			)
 
 	return _make_depreciation_entry(
 		depr_schedule_name, date, sch_start_idx, sch_end_idx, accounting_dimensions
@@ -187,6 +210,13 @@ def _make_depreciation_entry(
 	sch_end_idx: int | None = None,
 	accounting_dimensions: list[dict] | None = None,
 ):
+	from erpnext.assets.asset_departments import policy_enabled
+
+	if policy_enabled():
+		return _make_department_depreciation_entries(
+			depr_schedule_name, date, sch_start_idx, sch_end_idx, accounting_dimensions
+		)
+
 	frappe.has_permission("Journal Entry", throw=True)
 	date = date or today()
 
@@ -229,6 +259,102 @@ def _make_depreciation_entry(
 	raise depr_posting_error
 
 
+def _make_department_depreciation_entries(name, date, start, end, dimensions, *, selected=None):
+	"""Post independent due rows, retaining failed rows for the review/retry flow."""
+	from erpnext.assets.asset_departments import (
+		POSTABLE_STATUSES,
+		existing_depreciation_journal,
+		get_department_review,
+		get_review_context,
+	)
+
+	frappe.has_permission("Journal Entry", "create", throw=True)
+	date = getdate(date or today())
+	asset_name = frappe.db.get_value("Asset Depreciation Schedule", name, "asset")
+	frappe.db.sql("select name from `tabAsset` where name=%s for update", asset_name)
+	frappe.db.sql("select name from `tabAsset Depreciation Schedule` where name=%s for update", name)
+	schedule = frappe.get_doc("Asset Depreciation Schedule", name, for_update=True)
+	asset = frappe.get_doc("Asset", asset_name, for_update=True)
+	if (
+		schedule.docstatus != 1
+		or schedule.status != "Active"
+		or asset.docstatus != 1
+		or schedule.asset != asset_name
+		or not asset.calculate_depreciation
+		or asset.status in ("Cancelled", "Sold", "Scrapped", "Capitalized")
+	):
+		frappe.throw(_("Only submitted Assets with an active depreciation schedule can be depreciated."))
+	credit, debit = get_credit_debit_accounts_for_asset(asset.asset_category, asset.company)
+	cost_center, series = get_depreciation_cost_center_and_series(asset)
+	dimensions = dimensions or get_checks_for_pl_and_bs_accounts()
+	reviews = []
+	attempted = set()
+	context = get_review_context(asset, for_update=True)
+	for row in schedule.depreciation_schedule[
+		(cint(start) if start is not None else 0) : (cint(end) if end is not None else None)
+	]:
+		# Min/max scheduler ranges may contain already posted gaps.
+		if (
+			row.journal_entry
+			or getdate(row.schedule_date) > date
+			or (selected is not None and row.name not in selected)
+		):
+			continue
+		review = get_department_review(asset, row.schedule_date, context)
+		review.update(schedule_row=row.name, schedule_date=row.schedule_date)
+		existing = existing_depreciation_journal(
+			asset.name, row.schedule_date, schedule.finance_book, for_update=True
+		)
+		if existing:
+			review.update(
+				status="Pending Journal",
+				reason=_("Review existing Journal Entry {0} before retrying.").format(existing.name),
+			)
+		if review["status"] not in POSTABLE_STATUSES:
+			reviews.append(review)
+			continue
+		attempted.add(row.name)
+		_make_journal_entry_for_depreciation(
+			schedule,
+			asset,
+			date,
+			row,
+			None,
+			None,
+			cost_center,
+			series,
+			credit,
+			debit,
+			dimensions,
+			department=review.get("department"),
+		)
+		frappe.clear_document_cache("Asset", asset.name)
+		asset = frappe.get_doc("Asset", asset.name)
+	schedule.reload()
+	unposted_due = [
+		row
+		for row in schedule.depreciation_schedule
+		if not row.journal_entry and getdate(row.schedule_date) <= date
+	]
+	posted = {
+		row.name for row in schedule.depreciation_schedule if row.journal_entry and row.name in attempted
+	}
+	if attempted:
+		asset.set_status()
+	if reviews or attempted - posted:
+		asset.db_set("depr_entry_posting_status", "Failed")
+		if selected is None:
+			frappe.msgprint(
+				_("Asset {0} has periods on hold. See Depreciation Review.").format(asset.name),
+				indicator="orange",
+			)
+	elif attempted and not unposted_due:
+		asset.db_set("depr_entry_posting_status", "Successful")
+	schedule.flags.depreciation_review = reviews
+	schedule.flags.posted_rows = len(posted)
+	return schedule
+
+
 def _make_journal_entry_for_depreciation(
 	depr_schedule_doc,
 	asset,
@@ -241,6 +367,7 @@ def _make_journal_entry_for_depreciation(
 	credit_account,
 	debit_account,
 	accounting_dimensions,
+	department=None,
 ):
 	if not (sch_start_idx and sch_end_idx) and not (
 		not depr_schedule.journal_entry and getdate(depr_schedule.schedule_date) <= getdate(date)
@@ -254,8 +381,21 @@ def _make_journal_entry_for_depreciation(
 		credit_account, depr_schedule, asset, depr_cost_center, debit_account, accounting_dimensions
 	)
 
+	from erpnext.assets.asset_departments import policy_enabled
+
+	if policy_enabled():
+		je.flags.from_asset_schedule = True
+		for entry in (credit_entry, debit_entry):
+			if frappe.get_cached_value("Account", entry["account"], "root_type") in ("Expense", "Income"):
+				entry["department"] = department
+			else:
+				entry.pop("department", None)
+
 	je.append("accounts", credit_entry)
 	je.append("accounts", debit_entry)
+
+	if policy_enabled() and not je.meta.get_workflow():
+		frappe.has_permission("Journal Entry", "submit", je, throw=True)
 
 	je.flags.ignore_permissions = True
 	je.save()
@@ -384,7 +524,7 @@ def get_message_for_depr_entry_posting_error(asset_links, error_log_links):
 @frappe.whitelist()
 def scrap_asset(asset_name: str, scrap_date: DateTimeLikeObject | None = None):
 	frappe.has_permission("Asset", "write", asset_name, throw=True)
-	asset = frappe.get_doc("Asset", asset_name)
+	asset = frappe.get_doc("Asset", asset_name, for_update=True)
 	scrap_date = getdate(scrap_date) or getdate(today())
 	asset.db_set("disposal_date", scrap_date)
 	validate_asset_for_scrap(asset, scrap_date)
@@ -474,7 +614,7 @@ def create_journal_entry_for_scrap(asset, scrap_date):
 @frappe.whitelist()
 def restore_asset(asset_name: str):
 	frappe.has_permission("Asset", "write", asset_name, throw=True)
-	asset = frappe.get_doc("Asset", asset_name)
+	asset = frappe.get_doc("Asset", asset_name, for_update=True)
 	reverse_depreciation_entry_made_on_disposal(asset)
 	reset_depreciation_schedule(asset, get_note_for_restore(asset))
 	cancel_journal_entry_for_scrap(asset)
@@ -718,13 +858,12 @@ def get_asset_details(asset, finance_book=None):
 	fixed_asset_account, accumulated_depr_account, _ = get_depreciation_accounts(
 		asset.asset_category, asset.company
 	)
-	disposal_account, depreciation_cost_center = get_disposal_account_and_cost_center(asset.company)
-	depreciation_cost_center = asset.cost_center or depreciation_cost_center
+	disposal_account, _cost_center = get_disposal_account_and_cost_center(asset.company)
 
 	return (
 		fixed_asset_account,
 		asset,
-		depreciation_cost_center,
+		asset.cost_center,
 		accumulated_depr_account,
 		accumulated_depr_amount,
 		disposal_account,
@@ -807,9 +946,6 @@ def get_disposal_account_and_cost_center(company):
 
 	if not disposal_account:
 		frappe.throw(_("Please set 'Gain/Loss Account on Asset Disposal' in Company {0}").format(company))
-	if not depreciation_cost_center:
-		frappe.throw(_("Please set 'Asset Depreciation Cost Center' in Company {0}").format(company))
-
 	return disposal_account, depreciation_cost_center
 
 

@@ -160,6 +160,7 @@ before_migrate = [
 ]
 
 boot_session = "erpnext.startup.boot.boot_session"
+manual_entry_link_doctypes = ["Cost Center"]
 notification_config = "erpnext.startup.notifications.get_notification_config"
 get_help_messages = "erpnext.utilities.activation.get_help_messages"
 filters_config = "erpnext.startup.filters.get_filters_config"

@@ -34,8 +34,6 @@ from erpnext.manufacturing.doctype.production_plan.production_plan import (
 	get_sales_orders,
 )
 from erpnext.selling.doctype.customer.customer import check_credit_limit
-from erpnext.setup.doctype.item_group.item_group import get_item_group_defaults
-from erpnext.stock.doctype.item.item import get_item_defaults
 from erpnext.stock.doctype.stock_reservation_entry.stock_reservation_entry import (
 	get_sre_reserved_qty_details_for_voucher,
 	has_reserved_stock,
@@ -1334,16 +1332,6 @@ def make_delivery_note(source_name, target_doc=None, kwargs=None):
 		target.amount = remaining_qty(source) * flt(source.rate)
 		target.qty = flt(source.qty) if is_unit_price_row(source) else remaining_qty(source)
 
-		item = get_item_defaults(target.item_code, source_parent.company)
-		item_group = get_item_group_defaults(target.item_code, source_parent.company)
-
-		if item:
-			target.cost_center = (
-				frappe.db.get_value("Project", source_parent.project, "cost_center")
-				or item.get("buying_cost_center")
-				or item_group.get("buying_cost_center")
-			)
-
 	if not kwargs.skip_item_mapping:
 		mapper["Sales Order Item"] = {
 			"doctype": "Delivery Note Item",
@@ -1546,16 +1534,6 @@ def make_sales_invoice(
 
 		target.base_amount = target.amount * flt(source_parent.conversion_rate)
 		target.qty = source.qty if is_unit_price_row(source) else get_pending_qty(source)
-
-		if source_parent.project:
-			target.cost_center = frappe.db.get_value("Project", source_parent.project, "cost_center")
-		if target.item_code:
-			item = get_item_defaults(target.item_code, source_parent.company)
-			item_group = get_item_group_defaults(target.item_code, source_parent.company)
-			cost_center = item.get("selling_cost_center") or item_group.get("selling_cost_center")
-
-			if cost_center:
-				target.cost_center = cost_center
 
 	def select_item(d):
 		filtered_items = args.get("filtered_children", [])

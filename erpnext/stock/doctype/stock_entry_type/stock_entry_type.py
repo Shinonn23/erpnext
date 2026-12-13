@@ -331,7 +331,6 @@ class ManufactureEntry:
 			"description": item.description,
 			"stock_uom": item.stock_uom,
 			"expense_account": item.get("expense_account"),
-			"cost_center": item.get("buying_cost_center"),
 			"is_finished_item": 1,
 		}
 

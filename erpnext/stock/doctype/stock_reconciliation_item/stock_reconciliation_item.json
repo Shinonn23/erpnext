@@ -133,6 +133,7 @@
    "fieldtype": "Column Break"
   },
   {
+   "depends_on": "eval:parent.purpose !== 'Opening Stock'",
    "fieldname": "section_break_3",
    "fieldtype": "Section Break",
    "label": "Before reconciliation"
@@ -171,6 +172,7 @@
    "read_only": 1
   },
   {
+   "depends_on": "eval:parent.purpose !== 'Opening Stock'",
    "fieldname": "section_break_14",
    "fieldtype": "Section Break"
   },

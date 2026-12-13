@@ -1633,12 +1633,6 @@ class PurchaseInvoice(BuyingController):
 				and flt(base_amount)
 				and not self.is_internal_transfer()
 			):
-				if self.auto_accounting_for_stock and not tax.cost_center:
-					frappe.throw(
-						_("Cost Center is required in row {0} in Taxes table for type {1}").format(
-							tax.idx, _(tax.category)
-						)
-					)
 				valuation_tax[tax.name] = capitalized_valuation_tax.get(tax.name, 0.0)
 
 		if self.is_opening == "No" and self.negative_expense_to_be_booked and valuation_tax:
@@ -1843,7 +1837,7 @@ class PurchaseInvoice(BuyingController):
 				round_off_cost_center,
 				round_off_for_opening,
 			) = get_round_off_account_and_cost_center(
-				self.company, "Purchase Invoice", self.name, self.use_company_roundoff_cost_center
+				self.company, "Purchase Invoice", self.name
 			)
 
 			if self.is_opening == "Yes" and self.rounding_adjustment:
@@ -1868,9 +1862,7 @@ class PurchaseInvoice(BuyingController):
 						"against": self.supplier,
 						"debit_in_account_currency": self.rounding_adjustment,
 						"debit": self.base_rounding_adjustment,
-						"cost_center": round_off_cost_center
-						if self.use_company_roundoff_cost_center
-						else (self.cost_center or round_off_cost_center),
+						"cost_center": self.cost_center or round_off_cost_center,
 					},
 					item=self,
 				)
