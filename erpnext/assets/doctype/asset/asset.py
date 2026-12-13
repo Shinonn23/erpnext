@@ -31,13 +31,13 @@ from erpnext.assets.doctype.asset.depreciation import (
 )
 from erpnext.assets.doctype.asset_activity.asset_activity import add_asset_activity
 from erpnext.assets.doctype.asset_category.asset_category import get_asset_category_account
-from erpnext.assets.doctype.location.location import validate_asset_location
 from erpnext.assets.doctype.asset_depreciation_schedule.asset_depreciation_schedule import (
 	cancel_asset_depr_schedules,
 	convert_draft_asset_depr_schedules_into_active,
 	get_asset_depr_schedule_doc,
 	get_depr_schedule,
 )
+from erpnext.assets.doctype.location.location import validate_asset_location
 from erpnext.controllers.accounts_controller import AccountsController
 
 _ASSET_RECEIPT_TOKEN = object()
@@ -52,6 +52,15 @@ def get_native_asset_receipt_source(movement):
 def get_native_asset_split_source(asset):
 	if asset.flags.get("native_asset_split_token") is _ASSET_SPLIT_TOKEN:
 		return asset.flags.get("native_asset_split_source")
+
+
+def is_expensed_asset(asset):
+	"""Older tracked units only carry the original stock conversion reference."""
+	from erpnext.assets.doctype.stock_to_asset_conversion.stock_to_asset_conversion import (
+		is_expensed_conversion_asset,
+	)
+
+	return asset.get("register_treatment") == "Expensed" or is_expensed_conversion_asset(asset)
 
 
 class Asset(AccountsController):
@@ -314,13 +323,15 @@ class Asset(AccountsController):
 
 	def on_cancel(self):
 		self.validate_cancellation()
+		tracking_only = is_expensed_asset(self.get_doc_before_save() or self)
 		self.cancel_movement_entries()
 		self.reload()
-		self.delete_depreciation_entries()
-		cancel_asset_depr_schedules(self)
+		if not tracking_only:
+			self.delete_depreciation_entries()
+			cancel_asset_depr_schedules(self)
 		self.set_status()
 		self.ignore_linked_doctypes = ("GL Entry", "Stock Ledger Entry")
-		if self.asset_type != "Composite Component":
+		if not tracking_only and self.asset_type != "Composite Component":
 			make_reverse_gl_entries(voucher_type="Asset", voucher_no=self.name)
 			self.db_set("booked_fixed_asset", 0)
 		add_asset_activity(self.name, _("Asset cancelled"))
@@ -444,12 +455,12 @@ class Asset(AccountsController):
 			self.asset_category = frappe.get_cached_value("Item", self.item_code, "asset_category")
 
 		if self.docstatus == 0 and self.asset_category:
-			# Demo equipment is grouped by Asset Category; a submitted Asset keeps the value it was created with.
+			# The category supplies the draft default. An explicit usage decision can override it.
 			self.is_demo_asset = cint(
 				frappe.get_cached_value("Asset Category", self.asset_category, "is_demo_category")
 			)
 
-		if self.item_code and not self.get("finance_books"):
+		if self.item_code and not self.get("finance_books") and self.get("register_treatment") != "Expensed":
 			finance_books = get_item_details(self.item_code, self.asset_category, self.net_purchase_amount)
 			self.set("finance_books", finance_books)
 
@@ -515,6 +526,14 @@ class Asset(AccountsController):
 				frappe.throw(
 					_("An immediately expensed Demo Asset must have zero value and no depreciation.")
 				)
+			return
+
+		if self.get("register_treatment") == "Expensed":
+			validators = frappe.get_hooks("asset_expense_validators")
+			if not validators:
+				frappe.throw(_("Configure the expensed asset policy before registering an expensed item."))
+			for validate in validators:
+				frappe.get_attr(validate)(self)
 			return
 
 		if not flt(self.net_purchase_amount) and self.asset_type != "Composite Asset":
@@ -867,7 +886,7 @@ class Asset(AccountsController):
 		elif self.docstatus == 1:
 			status = "Submitted"
 
-			if self.journal_entry_for_scrap:
+			if self.journal_entry_for_scrap or (self.disposal_date and is_expensed_asset(self)):
 				status = "Scrapped"
 			else:
 				expected_value_after_useful_life = 0
@@ -936,6 +955,8 @@ class Asset(AccountsController):
 		return records
 
 	def validate_make_gl_entry(self):
+		if self.get("register_treatment") == "Expensed":
+			return False
 		if self.asset_type == "Composite Asset":
 			return True
 
@@ -1015,7 +1036,7 @@ class Asset(AccountsController):
 		)
 
 	def make_gl_entries(self):
-		if self.check_asset_capitalization_gl_entries():
+		if self.get("register_treatment") == "Expensed" or self.check_asset_capitalization_gl_entries():
 			return
 
 		gl_entries = []
@@ -1346,6 +1367,15 @@ def get_asset_account(account_name, asset=None, asset_category=None, company=Non
 @frappe.whitelist()
 def make_journal_entry(asset_name):
 	asset = frappe.get_doc("Asset", asset_name)
+	asset.check_permission("read")
+	from erpnext.assets.asset_departments import POSTABLE_STATUSES, get_department_review, policy_enabled
+
+	department = asset.department
+	if policy_enabled():
+		review = get_department_review(asset, today())
+		if review["status"] not in POSTABLE_STATUSES:
+			frappe.throw(review["reason"])
+		department = review["department"]
 	(
 		_fixed_asset_account,
 		accumulated_depreciation_account,
@@ -1370,7 +1400,7 @@ def make_journal_entry(asset_name):
 			"reference_type": "Asset",
 			"reference_name": asset.name,
 			"cost_center": depreciation_cost_center,
-			"department": asset.department,
+			"department": department,
 		},
 	)
 
@@ -1380,7 +1410,7 @@ def make_journal_entry(asset_name):
 			"account": accumulated_depreciation_account,
 			"reference_type": "Asset",
 			"reference_name": asset.name,
-			"department": asset.department,
+			"department": None if policy_enabled() else department,
 		},
 	)
 

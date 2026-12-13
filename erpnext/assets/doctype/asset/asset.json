@@ -10,7 +10,6 @@
  "documentation": "https://docs.frappe.io/erpnext/user/manual/en/asset",
  "engine": "InnoDB",
  "field_order": [
-  "workflow_state",
   "asset_details_section",
   "naming_series",
   "item_code",
@@ -20,29 +19,43 @@
   "asset_category",
   "asset_type",
   "asset_owner",
+  "column_break_3",
+  "company",
   "asset_owner_company",
   "supplier",
   "customer",
+  "asset_usage",
+  "registered_usage",
   "image",
-  "column_break_3",
-  "company",
+  "workflow_state",
+  "status",
+  "custody_section",
   "location",
   "custodian",
+  "department",
+  "custody_column",
+  "initial_department",
+  "department_from_date",
   "maintenance_required",
-  "is_demo_asset",
-  "demo_loan_status",
-  "demo_reserved_request",
-  "demo_reserved_request_item",
+  "depreciation_tab",
+  "accounting_policy_section",
+  "register_treatment",
+  "registered_treatment",
+  "registered_depreciation",
+  "accounting_policy_column",
+  "tax_register_status",
+  "registered_tax_status",
   "calculate_depreciation",
-  "tracking_details_section",
-  "source_serial_no",
-  "material_request",
-  "stock_to_asset_conversion",
-  "stock_to_asset_conversion_item",
-  "stock_to_asset_conversion_unit",
-  "column_break_ocrc",
-  "source_batch_no",
-  "source_warehouse",
+  "expense_evidence_section",
+  "expense_purchase_amount",
+  "registered_expense_amount",
+  "expense_tag",
+  "expense_tracking_key",
+  "expense_evidence_column",
+  "expense_reference_type",
+  "expense_reference",
+  "register_note_section",
+  "register_note",
   "purchase_details_section",
   "purchase_receipt",
   "purchase_receipt_item",
@@ -52,13 +65,16 @@
   "available_for_use_date",
   "disposal_date",
   "column_break_23",
+  "asset_quantity",
   "net_purchase_amount",
   "purchase_amount",
-  "asset_quantity",
   "additional_asset_cost",
   "total_asset_cost",
-  "depreciation_tab",
-  "column_break_wqzi",
+  "accounting_dimensions_section",
+  "cost_center",
+  "dimension_col_break",
+  "territory",
+  "opening_section",
   "opening_accumulated_depreciation",
   "is_fully_depreciated",
   "column_break_33",
@@ -75,11 +91,21 @@
   "depreciation_schedule_sb",
   "depreciation_schedule_view",
   "other_info_tab",
-  "accounting_dimensions_section",
-  "cost_center",
-  "department",
-  "dimension_col_break",
-  "territory",
+  "demo_section",
+  "is_demo_asset",
+  "demo_loan_status",
+  "availability",
+  "reservation_status",
+  "demo_reserved_request",
+  "demo_reserved_request_item",
+  "demo_column",
+  "current_customer",
+  "active_borrowing",
+  "return_due_date",
+  "inspection_hold_section",
+  "awaiting_inspection",
+  "inspection_hold_column",
+  "inspection_hold_reference",
   "insurance_section",
   "policy_number",
   "insurer",
@@ -88,36 +114,53 @@
   "insurance_start_date",
   "insurance_end_date",
   "comprehensive_insurance",
+  "connections_tab",
+  "tracking_details_section",
+  "source_serial_no",
+  "material_request",
+  "stock_to_asset_conversion",
+  "stock_to_asset_conversion_item",
+  "stock_to_asset_conversion_unit",
+  "column_break_ocrc",
+  "source_batch_no",
+  "source_warehouse",
   "section_break_jtou",
-  "status",
   "default_finance_book",
   "depr_entry_posting_status",
   "column_break_51",
   "journal_entry_for_scrap",
   "split_from",
   "amended_from",
-  "booked_fixed_asset",
-  "inspection_hold_section",
-  "awaiting_inspection",
-  "inspection_hold_column",
-  "inspection_hold_reference",
-  "connections_tab"
+  "booked_fixed_asset"
  ],
  "fields": [
   {
-   "allow_on_submit": 1,
-   "fieldname": "workflow_state",
-   "fieldtype": "Link",
-   "label": "Workflow State",
-   "no_copy": 1,
-   "options": "Workflow State",
-   "read_only": 1
+   "fieldname": "asset_details_section",
+   "fieldtype": "Section Break",
+   "label": "Asset Details"
   },
   {
    "fieldname": "naming_series",
    "fieldtype": "Select",
    "label": "Series",
    "options": "ACC-ASS-.YYYY.-"
+  },
+  {
+   "fieldname": "item_code",
+   "fieldtype": "Link",
+   "in_global_search": 1,
+   "in_standard_filter": 1,
+   "label": "Item Code",
+   "options": "Item",
+   "reqd": 1
+  },
+  {
+   "fetch_from": "item_code.item_name",
+   "fetch_if_empty": 1,
+   "fieldname": "item_name",
+   "fieldtype": "Read Only",
+   "hidden": 1,
+   "label": "Item Name"
   },
   {
    "allow_on_submit": 1,
@@ -132,13 +175,9 @@
    "reqd": 1
   },
   {
-   "fieldname": "item_code",
-   "fieldtype": "Link",
-   "in_global_search": 1,
-   "in_standard_filter": 1,
-   "label": "Item Code",
-   "options": "Item",
-   "reqd": 1
+   "fieldname": "asset_serial_number",
+   "fieldtype": "Data",
+   "label": "Asset Serial Number"
   },
   {
    "depends_on": "item_code",
@@ -154,13 +193,34 @@
    "read_only_depends_on": "eval:doc.docstatus != 0"
   },
   {
+   "fieldname": "asset_type",
+   "fieldtype": "Select",
+   "in_import_template": 1,
+   "label": "Asset Type",
+   "options": "\nExisting Asset\nComposite Asset\nComposite Component"
+  },
+  {
    "default": "Company",
    "fieldname": "asset_owner",
    "fieldtype": "Select",
-   "in_list_view": 1,
+   "in_list_view": 0,
    "in_standard_filter": 1,
    "label": "Asset Owner",
    "options": "\nCompany\nSupplier\nCustomer"
+  },
+  {
+   "fieldname": "column_break_3",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "company",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "Company",
+   "options": "Company",
+   "remember_last_selected_value": 1,
+   "reqd": 1
   },
   {
    "fieldname": "asset_owner_company",
@@ -184,6 +244,26 @@
    "options": "Customer"
   },
   {
+   "depends_on": "eval:doc.docstatus == 0",
+   "description": "Leave blank to use the Asset Category default.",
+   "fieldname": "asset_usage",
+   "fieldtype": "Select",
+   "in_import_template": 1,
+   "label": "Usage",
+   "no_copy": 1,
+   "options": "\nInternal Use\nCustomer Demo",
+   "in_standard_filter": 0
+  },
+  {
+   "depends_on": "eval:doc.docstatus == 1",
+   "fieldname": "registered_usage",
+   "fieldtype": "Data",
+   "is_virtual": 1,
+   "label": "Usage",
+   "read_only": 1,
+   "description": "Change the usage from the Register menu."
+  },
+  {
    "allow_on_submit": 1,
    "fetch_from": "item_code.image",
    "fetch_if_empty": 1,
@@ -195,18 +275,30 @@
    "print_hide": 1
   },
   {
-   "fieldname": "column_break_3",
-   "fieldtype": "Column Break"
+   "allow_on_submit": 1,
+   "fieldname": "workflow_state",
+   "fieldtype": "Link",
+   "label": "Workflow State",
+   "no_copy": 1,
+   "options": "Workflow State",
+   "read_only": 1,
+   "depends_on": "workflow_state"
   },
   {
-   "fieldname": "company",
-   "fieldtype": "Link",
+   "default": "Draft",
+   "fieldname": "status",
+   "fieldtype": "Select",
    "in_list_view": 1,
    "in_standard_filter": 1,
-   "label": "Company",
-   "options": "Company",
-   "remember_last_selected_value": 1,
-   "reqd": 1
+   "label": "Status",
+   "no_copy": 1,
+   "options": "Draft\nSubmitted\nCancelled\nPartially Depreciated\nFully Depreciated\nSold\nScrapped\nIn Maintenance\nOut of Order\nIssue\nReceipt\nCapitalized\nWork In Progress",
+   "read_only": 1
+  },
+  {
+   "fieldname": "custody_section",
+   "fieldtype": "Section Break",
+   "label": "Location and Responsibility"
   },
   {
    "fieldname": "location",
@@ -222,20 +314,225 @@
    "ignore_user_permissions": 1,
    "in_standard_filter": 1,
    "label": "Custodian",
-   "options": "Employee"
-  },
-  {
-   "fieldname": "cost_center",
-   "fieldtype": "Link",
-   "label": "Cost Center",
-   "options": "Cost Center"
+   "options": "Employee",
+   "in_list_view": 1
   },
   {
    "fieldname": "department",
    "fieldtype": "Link",
    "in_standard_filter": 1,
    "label": "Department",
-   "options": "Department"
+   "options": "Department",
+   "description": "Optional for registration. Use a Department alone for a shared asset.",
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "custody_column",
+   "fieldtype": "Column Break"
+  },
+  {
+   "depends_on": "initial_department",
+   "fieldname": "initial_department",
+   "fieldtype": "Link",
+   "label": "Initial Department",
+   "no_copy": 1,
+   "options": "Department",
+   "read_only": 1
+  },
+  {
+   "depends_on": "eval:doc.department || doc.initial_department",
+   "fieldname": "department_from_date",
+   "fieldtype": "Date",
+   "in_import_template": 1,
+   "label": "Initial Department From",
+   "no_copy": 1,
+   "description": "Defaults to the available-for-use date. Earlier periods remain on hold."
+  },
+  {
+   "allow_on_submit": 1,
+   "default": "0",
+   "fieldname": "maintenance_required",
+   "fieldtype": "Check",
+   "label": "Maintenance Required"
+  },
+  {
+   "fieldname": "depreciation_tab",
+   "fieldtype": "Tab Break",
+   "label": "Accounting and Depreciation"
+  },
+  {
+   "fieldname": "accounting_policy_section",
+   "fieldtype": "Section Break",
+   "label": "Register Classification"
+  },
+  {
+   "depends_on": "eval:doc.docstatus == 0",
+   "description": "Choose Expensed only for an item already posted to expense.",
+   "fieldname": "register_treatment",
+   "fieldtype": "Select",
+   "in_import_template": 1,
+   "label": "Accounting Treatment",
+   "no_copy": 1,
+   "options": "\nCapitalized\nExpensed\nPending Review"
+  },
+  {
+   "depends_on": "eval:doc.docstatus == 1",
+   "fieldname": "registered_treatment",
+   "fieldtype": "Data",
+   "is_virtual": 1,
+   "label": "Accounting Treatment",
+   "read_only": 1
+  },
+  {
+   "depends_on": "eval:doc.docstatus == 1",
+   "fieldname": "registered_depreciation",
+   "fieldtype": "Data",
+   "is_virtual": 1,
+   "label": "Depreciation Status",
+   "read_only": 1
+  },
+  {
+   "fieldname": "accounting_policy_column",
+   "fieldtype": "Column Break"
+  },
+  {
+   "depends_on": "eval:doc.docstatus == 0",
+   "fieldname": "tax_register_status",
+   "fieldtype": "Select",
+   "in_import_template": 1,
+   "label": "Tax Register",
+   "no_copy": 1,
+   "options": "\nInclude\nExclude\nPending Review"
+  },
+  {
+   "depends_on": "eval:doc.docstatus == 1",
+   "fieldname": "registered_tax_status",
+   "fieldtype": "Data",
+   "is_virtual": 1,
+   "label": "Tax Register",
+   "read_only": 1
+  },
+  {
+   "default": "0",
+   "fieldname": "calculate_depreciation",
+   "fieldtype": "Check",
+   "in_import_template": 1,
+   "label": "Calculate Depreciation",
+   "read_only_depends_on": "eval:(doc.asset_type == \"Composite Asset\" && !doc.net_purchase_amount) || doc.asset_type == \"Composite Component\"",
+   "depends_on": "eval:doc.register_treatment != \"Expensed\" && doc.registered_treatment != \"Expensed\""
+  },
+  {
+   "depends_on": "eval:doc.registered_treatment == \"Expensed\" || (doc.register_treatment == \"Expensed\" && !doc.stock_to_asset_conversion)",
+   "fieldname": "expense_evidence_section",
+   "fieldtype": "Section Break",
+   "label": "Expense Record"
+  },
+  {
+   "description": "For reference only. The book value of an expensed item is zero.",
+   "fieldname": "expense_purchase_amount",
+   "fieldtype": "Currency",
+   "in_import_template": 1,
+   "label": "Original Purchase Amount",
+   "no_copy": 1,
+   "options": "Company:company:default_currency",
+   "depends_on": "eval:doc.docstatus == 0 && !doc.stock_to_asset_conversion"
+  },
+  {
+   "fieldname": "registered_expense_amount",
+   "fieldtype": "Currency",
+   "label": "Original Purchase Amount",
+   "read_only": 1,
+   "is_virtual": 1,
+   "depends_on": "eval:doc.docstatus == 1"
+  },
+  {
+   "description": "Enter a unique tag if there is no serial number.",
+   "fieldname": "expense_tag",
+   "fieldtype": "Data",
+   "in_import_template": 1,
+   "label": "Original Tag",
+   "no_copy": 1,
+   "depends_on": "eval:!doc.stock_to_asset_conversion"
+  },
+  {
+   "fieldname": "expense_tracking_key",
+   "fieldtype": "Data",
+   "hidden": 1,
+   "label": "Expense Tracking Key",
+   "no_copy": 1,
+   "print_hide": 1,
+   "read_only": 1,
+   "unique": 1
+  },
+  {
+   "fieldname": "expense_evidence_column",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "expense_reference_type",
+   "fieldtype": "Select",
+   "in_import_template": 1,
+   "label": "Expense Document Type",
+   "no_copy": 1,
+   "options": "\nPurchase Invoice\nJournal Entry",
+   "depends_on": "eval:!doc.stock_to_asset_conversion"
+  },
+  {
+   "depends_on": "expense_reference_type",
+   "fieldname": "expense_reference",
+   "fieldtype": "Dynamic Link",
+   "in_import_template": 1,
+   "label": "Expense Document",
+   "no_copy": 1,
+   "options": "expense_reference_type"
+  },
+  {
+   "depends_on": "eval:doc.register_note || doc.register_treatment == \"Expensed\" || doc.tax_register_status == \"Exclude\"",
+   "fieldname": "register_note_section",
+   "fieldtype": "Section Break"
+  },
+  {
+   "description": "If the original expense document is unavailable, enter the accounting reason here.",
+   "fieldname": "register_note",
+   "fieldtype": "Small Text",
+   "in_import_template": 1,
+   "label": "Accounting Note",
+   "no_copy": 1
+  },
+  {
+   "collapsible_depends_on": "eval:doc.asset_type == \"Existing Asset\"",
+   "fieldname": "purchase_details_section",
+   "fieldtype": "Section Break",
+   "label": "Purchase Details"
+  },
+  {
+   "depends_on": "eval:doc.asset_type != \"Composite Asset\" && doc.asset_type != \"Existing Asset\"",
+   "fieldname": "purchase_receipt",
+   "fieldtype": "Link",
+   "label": "Purchase Receipt",
+   "no_copy": 1,
+   "options": "Purchase Receipt",
+   "print_hide": 1
+  },
+  {
+   "fieldname": "purchase_receipt_item",
+   "fieldtype": "Data",
+   "hidden": 1,
+   "label": "Purchase Receipt Item"
+  },
+  {
+   "depends_on": "eval:doc.asset_type != \"Composite Asset\" && doc.asset_type != \"Existing Asset\"",
+   "fieldname": "purchase_invoice",
+   "fieldtype": "Link",
+   "label": "Purchase Invoice",
+   "no_copy": 1,
+   "options": "Purchase Invoice"
+  },
+  {
+   "fieldname": "purchase_invoice_item",
+   "fieldtype": "Data",
+   "hidden": 1,
+   "label": "Purchase Invoice Item"
   },
   {
    "fieldname": "purchase_date",
@@ -245,22 +542,6 @@
    "reqd": 1
   },
   {
-   "fieldname": "disposal_date",
-   "fieldtype": "Date",
-   "label": "Disposal Date",
-   "no_copy": 1,
-   "read_only": 1
-  },
-  {
-   "fieldname": "journal_entry_for_scrap",
-   "fieldtype": "Link",
-   "label": "Journal Entry for Scrap",
-   "no_copy": 1,
-   "options": "Journal Entry",
-   "print_hide": 1,
-   "read_only": 1
-  },
-  {
    "fieldname": "available_for_use_date",
    "fieldtype": "Date",
    "in_import_template": 1,
@@ -268,109 +549,86 @@
    "mandatory_depends_on": "eval:(!(doc.asset_type == \"Composite Component\" || doc.asset_type == \"Composite Asset\") || doc.docstatus==1)"
   },
   {
-   "default": "0",
-   "fieldname": "calculate_depreciation",
-   "fieldtype": "Check",
-   "in_import_template": 1,
-   "label": "Calculate Depreciation",
-   "read_only_depends_on": "eval:(doc.asset_type == \"Composite Asset\" && !doc.net_purchase_amount) || doc.asset_type == \"Composite Component\""
-  },
-  {
-   "fieldname": "tracking_details_section",
-   "fieldtype": "Section Break",
-   "label": "Source & Traceability"
-  },
-  {
-   "fieldname": "asset_serial_number",
-   "fieldtype": "Data",
-   "label": "Asset Serial Number"
-  },
-  {
-   "fieldname": "source_serial_no",
-   "fieldtype": "Link",
-   "label": "Source Serial No",
-   "options": "Serial No",
-   "read_only": 1
-  },
-  {
-   "fieldname": "source_batch_no",
-   "fieldtype": "Link",
-   "label": "Source Batch No",
-   "options": "Batch",
-   "read_only": 1
-  },
-  {
-   "fieldname": "source_warehouse",
-   "fieldtype": "Link",
-   "label": "Source Warehouse",
-   "options": "Warehouse",
-   "read_only": 1
-  },
-  {
-   "default": "0",
-   "fetch_from": "asset_category.is_demo_category",
-   "fieldname": "is_demo_asset",
-   "fieldtype": "Check",
-   "hidden": 1,
-   "label": "Is Demo Asset",
-   "read_only": 1
-  },
-  {
-   "default": "Available",
-   "fieldname": "demo_loan_status",
-   "fieldtype": "Select",
-   "in_list_view": 1,
-   "label": "Demo / Borrowing Status",
-   "options": "Available\nWith Customer",
-   "read_only": 1
-  },
-  {
-   "fieldname": "demo_reserved_request",
-   "label": "Future Demo Reservation",
-   "fieldtype": "Data",
-   "hidden": 1,
-   "read_only": 1,
+   "fieldname": "disposal_date",
+   "fieldtype": "Date",
+   "label": "Disposal Date",
    "no_copy": 1,
-   "search_index": 1
-  },
-  {
-   "fieldname": "demo_reserved_request_item",
-   "label": "Future Demo Reservation Item",
-   "fieldtype": "Data",
-   "hidden": 1,
-   "read_only": 1,
-   "no_copy": 1,
-   "search_index": 1
-  },
-  {
-   "fieldname": "material_request",
-   "fieldtype": "Link",
-   "label": "Material Request",
-   "options": "Material Request",
    "read_only": 1
   },
   {
-   "fieldname": "stock_to_asset_conversion",
-   "fieldtype": "Link",
-   "label": "Stock to Asset Conversion",
-   "options": "Stock to Asset Conversion",
-   "read_only": 1
+   "fieldname": "column_break_23",
+   "fieldtype": "Column Break"
   },
   {
-   "fieldname": "stock_to_asset_conversion_item",
-   "fieldtype": "Link",
-   "hidden": 1,
-   "label": "Conversion Stock Item Row",
-   "options": "Stock to Asset Conversion Item",
-   "read_only": 1
-  },
-  {
-   "default": "0",
-   "fieldname": "stock_to_asset_conversion_unit",
+   "default": "1",
+   "fieldname": "asset_quantity",
    "fieldtype": "Int",
+   "label": "Asset Quantity"
+  },
+  {
+   "fieldname": "net_purchase_amount",
+   "fieldtype": "Currency",
+   "in_import_template": 1,
+   "label": "Net Purchase Amount",
+   "mandatory_depends_on": "eval:doc.register_treatment != \"Expensed\" && (doc.asset_type != \"Composite Asset\" || doc.docstatus == 1)",
+   "options": "currency",
+   "read_only_depends_on": "eval:doc.asset_type == \"Composite Asset\" || doc.register_treatment == \"Expensed\""
+  },
+  {
+   "fieldname": "purchase_amount",
+   "fieldtype": "Currency",
    "hidden": 1,
-   "label": "Conversion Unit",
+   "label": "Purchase Amount",
+   "no_copy": 1,
+   "print_hide": 1,
    "read_only": 1
+  },
+  {
+   "default": "0",
+   "depends_on": "eval:doc.docstatus > 0",
+   "fieldname": "additional_asset_cost",
+   "fieldtype": "Currency",
+   "label": "Additional Asset Cost",
+   "no_copy": 1,
+   "options": "Company:company:default_currency",
+   "read_only": 1
+  },
+  {
+   "depends_on": "eval:doc.docstatus > 0",
+   "fieldname": "total_asset_cost",
+   "fieldtype": "Currency",
+   "label": "Total Asset Cost",
+   "no_copy": 1,
+   "options": "Company:company:default_currency",
+   "read_only": 1
+  },
+  {
+   "fieldname": "accounting_dimensions_section",
+   "fieldtype": "Section Break",
+   "label": "Other Accounting Dimensions"
+  },
+  {
+   "fieldname": "cost_center",
+   "fieldtype": "Link",
+   "label": "Cost Center",
+   "options": "Cost Center"
+  },
+  {
+   "fieldname": "dimension_col_break",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "territory",
+   "fieldtype": "Link",
+   "label": "Territory",
+   "options": "Territory",
+   "print_hide": 1
+  },
+  {
+   "depends_on": "eval:doc.register_treatment != \"Expensed\" && doc.registered_treatment != \"Expensed\" && (doc.calculate_depreciation || doc.asset_type == \"Existing Asset\")",
+   "fieldname": "opening_section",
+   "fieldtype": "Section Break",
+   "label": "Depreciation Basis"
   },
   {
    "depends_on": "eval:(doc.asset_type == \"Existing Asset\")",
@@ -379,6 +637,30 @@
    "in_import_template": 1,
    "label": "Opening Accumulated Depreciation",
    "options": "Company:company:default_currency"
+  },
+  {
+   "default": "0",
+   "depends_on": "eval:(doc.asset_type == \"Existing Asset\" && !doc.calculate_depreciation) || doc.calculate_depreciation",
+   "fieldname": "is_fully_depreciated",
+   "fieldtype": "Check",
+   "label": "Is Fully Depreciated",
+   "read_only_depends_on": "eval:doc.calculate_depreciation"
+  },
+  {
+   "fieldname": "column_break_33",
+   "fieldtype": "Column Break"
+  },
+  {
+   "depends_on": "eval:(doc.asset_type == \"Existing Asset\")",
+   "fieldname": "opening_number_of_booked_depreciations",
+   "fieldtype": "Int",
+   "in_import_template": 1,
+   "label": "Opening Number of Booked Depreciations"
+  },
+  {
+   "depends_on": "eval: doc.calculate_depreciation",
+   "fieldname": "section_break_36",
+   "fieldtype": "Section Break"
   },
   {
    "columns": 10,
@@ -409,20 +691,14 @@
    "read_only": 1
   },
   {
-   "fieldname": "total_number_of_depreciations",
-   "fieldtype": "Int",
-   "in_import_template": 1,
-   "label": "Total Number of Depreciations"
-  },
-  {
-   "fieldname": "column_break_24",
-   "fieldtype": "Column Break"
-  },
-  {
    "fieldname": "frequency_of_depreciation",
    "fieldtype": "Int",
    "in_import_template": 1,
    "label": "Frequency of Depreciation (Months)"
+  },
+  {
+   "fieldname": "column_break_24",
+   "fieldtype": "Column Break"
   },
   {
    "fieldname": "next_depreciation_date",
@@ -430,6 +706,152 @@
    "hidden": 1,
    "label": "Next Depreciation Date",
    "no_copy": 1
+  },
+  {
+   "fieldname": "total_number_of_depreciations",
+   "fieldtype": "Int",
+   "in_import_template": 1,
+   "label": "Total Number of Depreciations"
+  },
+  {
+   "fieldname": "depreciation_schedule_sb",
+   "fieldtype": "Section Break",
+   "label": "Depreciation Schedule",
+   "depends_on": "eval:doc.calculate_depreciation"
+  },
+  {
+   "fieldname": "depreciation_schedule_view",
+   "fieldtype": "HTML",
+   "hidden": 1,
+   "label": "Depreciation Schedule View"
+  },
+  {
+   "fieldname": "other_info_tab",
+   "fieldtype": "Tab Break",
+   "label": "Demo and Insurance"
+  },
+  {
+   "depends_on": "eval:doc.is_demo_asset || doc.asset_usage == \"Customer Demo\" || doc.demo_loan_status == \"With Customer\" || doc.active_borrowing",
+   "fieldname": "demo_section",
+   "fieldtype": "Section Break",
+   "label": "Demo and Borrowing"
+  },
+  {
+   "default": "0",
+   "fetch_from": "asset_category.is_demo_category",
+   "fieldname": "is_demo_asset",
+   "fieldtype": "Check",
+   "hidden": 1,
+   "label": "Is Demo Asset",
+   "read_only": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "default": "Available",
+   "fieldname": "demo_loan_status",
+   "fieldtype": "Select",
+   "in_list_view": 0,
+   "label": "Demo / Borrowing Status",
+   "options": "Available\nWith Customer",
+   "read_only": 1,
+   "depends_on": "eval:!doc.availability && (doc.is_demo_asset || doc.demo_loan_status == \"With Customer\")"
+  },
+  {
+   "depends_on": "availability",
+   "fieldname": "availability",
+   "fieldtype": "Data",
+   "is_virtual": 1,
+   "label": "Availability",
+   "read_only": 1
+  },
+  {
+   "depends_on": "reservation_status",
+   "fieldname": "reservation_status",
+   "fieldtype": "Data",
+   "is_virtual": 1,
+   "label": "Reservation",
+   "read_only": 1
+  },
+  {
+   "fieldname": "demo_reserved_request",
+   "label": "Future Demo Reservation",
+   "fieldtype": "Data",
+   "hidden": 1,
+   "read_only": 1,
+   "no_copy": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "demo_reserved_request_item",
+   "label": "Future Demo Reservation Item",
+   "fieldtype": "Data",
+   "hidden": 1,
+   "read_only": 1,
+   "no_copy": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "demo_column",
+   "fieldtype": "Column Break"
+  },
+  {
+   "depends_on": "current_customer",
+   "fieldname": "current_customer",
+   "fieldtype": "Data",
+   "is_virtual": 1,
+   "label": "Current Customer",
+   "read_only": 1
+  },
+  {
+   "depends_on": "active_borrowing",
+   "fieldname": "active_borrowing",
+   "fieldtype": "Data",
+   "is_virtual": 1,
+   "label": "Borrowing",
+   "read_only": 1
+  },
+  {
+   "depends_on": "return_due_date",
+   "fieldname": "return_due_date",
+   "fieldtype": "Date",
+   "is_virtual": 1,
+   "label": "Expected Return",
+   "read_only": 1
+  },
+  {
+   "fieldname": "inspection_hold_section",
+   "label": "Inspection",
+   "fieldtype": "Section Break",
+   "depends_on": "eval:doc.awaiting_inspection"
+  },
+  {
+   "fieldname": "awaiting_inspection",
+   "label": "Awaiting Inspection",
+   "fieldtype": "Check",
+   "read_only": 1,
+   "no_copy": 1,
+   "allow_on_submit": 1,
+   "depends_on": "eval:doc.awaiting_inspection",
+   "description": "Received back from a borrowing: the QI team inspects it before it is lent again."
+  },
+  {
+   "fieldname": "inspection_hold_column",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "inspection_hold_reference",
+   "label": "Return Movement",
+   "fieldtype": "Link",
+   "options": "Asset Movement",
+   "read_only": 1,
+   "no_copy": 1,
+   "allow_on_submit": 1,
+   "depends_on": "eval:doc.awaiting_inspection"
+  },
+  {
+   "fieldname": "insurance_section",
+   "fieldtype": "Section Break",
+   "label": "Insurance"
   },
   {
    "fieldname": "policy_number",
@@ -466,82 +888,75 @@
    "label": "Comprehensive Insurance"
   },
   {
-   "allow_on_submit": 1,
-   "default": "0",
-   "fieldname": "maintenance_required",
-   "fieldtype": "Check",
-   "label": "Maintenance Required"
+   "fieldname": "connections_tab",
+   "fieldtype": "Tab Break",
+   "label": "History and References",
+   "show_dashboard": 1
   },
   {
-   "default": "Draft",
-   "fieldname": "status",
-   "fieldtype": "Select",
-   "in_list_view": 1,
-   "in_standard_filter": 1,
-   "label": "Status",
-   "no_copy": 1,
-   "options": "Draft\nSubmitted\nCancelled\nPartially Depreciated\nFully Depreciated\nSold\nScrapped\nIn Maintenance\nOut of Order\nIssue\nReceipt\nCapitalized\nWork In Progress",
-   "read_only": 1
-  },
-  {
-   "default": "0",
-   "fieldname": "booked_fixed_asset",
-   "fieldtype": "Check",
-   "hidden": 1,
-   "label": "Booked Fixed Asset",
-   "no_copy": 1,
-   "read_only": 1
-  },
-  {
-   "fieldname": "inspection_hold_section",
-   "label": "Inspection",
+   "fieldname": "tracking_details_section",
    "fieldtype": "Section Break",
-   "depends_on": "eval:doc.awaiting_inspection"
+   "label": "Source and Traceability"
   },
   {
-   "fieldname": "awaiting_inspection",
-   "label": "Awaiting Inspection",
-   "fieldtype": "Check",
-   "read_only": 1,
-   "no_copy": 1,
-   "allow_on_submit": 1,
-   "depends_on": "eval:doc.awaiting_inspection",
-   "description": "Received back from a borrowing: the QI team inspects it before it is lent again."
+   "fieldname": "source_serial_no",
+   "fieldtype": "Link",
+   "label": "Source Serial No",
+   "options": "Serial No",
+   "read_only": 1
   },
   {
-   "fieldname": "inspection_hold_column",
+   "fieldname": "material_request",
+   "fieldtype": "Link",
+   "label": "Material Request",
+   "options": "Material Request",
+   "read_only": 1
+  },
+  {
+   "fieldname": "stock_to_asset_conversion",
+   "fieldtype": "Link",
+   "label": "Stock to Asset Conversion",
+   "options": "Stock to Asset Conversion",
+   "read_only": 1
+  },
+  {
+   "fieldname": "stock_to_asset_conversion_item",
+   "fieldtype": "Link",
+   "hidden": 1,
+   "label": "Conversion Stock Item Row",
+   "options": "Stock to Asset Conversion Item",
+   "read_only": 1
+  },
+  {
+   "default": "0",
+   "fieldname": "stock_to_asset_conversion_unit",
+   "fieldtype": "Int",
+   "hidden": 1,
+   "label": "Conversion Unit",
+   "read_only": 1
+  },
+  {
+   "fieldname": "column_break_ocrc",
    "fieldtype": "Column Break"
   },
   {
-   "fieldname": "inspection_hold_reference",
-   "label": "Return Movement",
+   "fieldname": "source_batch_no",
    "fieldtype": "Link",
-   "options": "Asset Movement",
-   "read_only": 1,
-   "no_copy": 1,
-   "allow_on_submit": 1,
-   "depends_on": "eval:doc.awaiting_inspection"
+   "label": "Source Batch No",
+   "options": "Batch",
+   "read_only": 1
   },
   {
-   "fieldname": "column_break_51",
-   "fieldtype": "Column Break"
+   "fieldname": "source_warehouse",
+   "fieldtype": "Link",
+   "label": "Source Warehouse",
+   "options": "Warehouse",
+   "read_only": 1
   },
   {
-   "depends_on": "eval:doc.asset_type != \"Composite Asset\" && doc.asset_type != \"Existing Asset\"",
-   "fieldname": "purchase_receipt",
-   "fieldtype": "Link",
-   "label": "Purchase Receipt",
-   "no_copy": 1,
-   "options": "Purchase Receipt",
-   "print_hide": 1
-  },
-  {
-   "depends_on": "eval:doc.asset_type != \"Composite Asset\" && doc.asset_type != \"Existing Asset\"",
-   "fieldname": "purchase_invoice",
-   "fieldtype": "Link",
-   "label": "Purchase Invoice",
-   "no_copy": 1,
-   "options": "Purchase Invoice"
+   "fieldname": "section_break_jtou",
+   "fieldtype": "Section Break",
+   "label": "Additional Info"
   },
   {
    "fetch_from": "company.default_finance_book",
@@ -551,48 +966,6 @@
    "label": "Default Finance Book",
    "options": "Finance Book",
    "read_only": 1
-  },
-  {
-   "fieldname": "amended_from",
-   "fieldtype": "Link",
-   "label": "Amended From",
-   "no_copy": 1,
-   "options": "Asset",
-   "print_hide": 1,
-   "read_only": 1
-  },
-  {
-   "collapsible_depends_on": "eval:doc.asset_type == \"Existing Asset\"",
-   "fieldname": "purchase_details_section",
-   "fieldtype": "Section Break",
-   "label": "Purchase Details"
-  },
-  {
-   "fieldname": "column_break_23",
-   "fieldtype": "Column Break"
-  },
-  {
-   "fieldname": "column_break_33",
-   "fieldtype": "Column Break"
-  },
-  {
-   "depends_on": "eval: doc.calculate_depreciation",
-   "fieldname": "section_break_36",
-   "fieldtype": "Section Break"
-  },
-  {
-   "fieldname": "split_from",
-   "fieldtype": "Link",
-   "label": "Split From",
-   "no_copy": 1,
-   "options": "Asset",
-   "read_only": 1
-  },
-  {
-   "default": "1",
-   "fieldname": "asset_quantity",
-   "fieldtype": "Int",
-   "label": "Asset Quantity"
   },
   {
    "fieldname": "depr_entry_posting_status",
@@ -605,150 +978,43 @@
    "read_only": 1
   },
   {
-   "fieldname": "depreciation_schedule_sb",
-   "fieldtype": "Section Break",
-   "label": "Depreciation Schedule"
+   "fieldname": "column_break_51",
+   "fieldtype": "Column Break"
   },
   {
-   "fieldname": "depreciation_schedule_view",
-   "fieldtype": "HTML",
-   "hidden": 1,
-   "label": "Depreciation Schedule View"
-  },
-  {
-   "default": "0",
-   "depends_on": "eval:(doc.asset_type == \"Existing Asset\" && !doc.calculate_depreciation) || doc.calculate_depreciation",
-   "fieldname": "is_fully_depreciated",
-   "fieldtype": "Check",
-   "label": "Is Fully Depreciated",
-   "read_only_depends_on": "eval:doc.calculate_depreciation"
-  },
-  {
-   "depends_on": "eval:doc.docstatus > 0",
-   "fieldname": "total_asset_cost",
-   "fieldtype": "Currency",
-   "label": "Total Asset Cost",
+   "fieldname": "journal_entry_for_scrap",
+   "fieldtype": "Link",
+   "label": "Journal Entry for Scrap",
    "no_copy": 1,
-   "options": "Company:company:default_currency",
-   "read_only": 1
-  },
-  {
-   "default": "0",
-   "depends_on": "eval:doc.docstatus > 0",
-   "fieldname": "additional_asset_cost",
-   "fieldtype": "Currency",
-   "label": "Additional Asset Cost",
-   "no_copy": 1,
-   "options": "Company:company:default_currency",
-   "read_only": 1
-  },
-  {
-   "fieldname": "purchase_amount",
-   "fieldtype": "Currency",
-   "hidden": 1,
-   "label": "Purchase Amount",
-   "no_copy": 1,
+   "options": "Journal Entry",
    "print_hide": 1,
    "read_only": 1
   },
   {
-   "depends_on": "eval:(doc.asset_type == \"Existing Asset\")",
-   "fieldname": "opening_number_of_booked_depreciations",
-   "fieldtype": "Int",
-   "in_import_template": 1,
-   "label": "Opening Number of Booked Depreciations"
-  },
-  {
-   "fieldname": "purchase_receipt_item",
-   "fieldtype": "Data",
-   "hidden": 1,
-   "label": "Purchase Receipt Item"
-  },
-  {
-   "fieldname": "purchase_invoice_item",
-   "fieldtype": "Data",
-   "hidden": 1,
-   "label": "Purchase Invoice Item"
-  },
-  {
-   "fieldname": "other_info_tab",
-   "fieldtype": "Tab Break",
-   "label": "More Info"
-  },
-  {
-   "fieldname": "connections_tab",
-   "fieldtype": "Tab Break",
-   "label": "Connections",
-   "show_dashboard": 1
-  },
-  {
-   "depends_on": "eval: doc.calculate_depreciation || doc.asset_type == \"Existing Asset\"",
-   "fieldname": "depreciation_tab",
-   "fieldtype": "Tab Break",
-   "label": "Depreciation"
-  },
-  {
-   "fieldname": "accounting_dimensions_section",
-   "fieldtype": "Section Break",
-   "label": "Accounting Dimensions"
-  },
-  {
-   "fieldname": "section_break_jtou",
-   "fieldtype": "Section Break",
-   "label": "Additional Info"
-  },
-  {
-   "fieldname": "net_purchase_amount",
-   "fieldtype": "Currency",
-   "in_import_template": 1,
-   "label": "Net Purchase Amount",
-   "mandatory_depends_on": "eval:(doc.asset_type != \"Composite Asset\" || doc.docstatus==1)",
-   "options": "currency",
-   "read_only_depends_on": "eval: doc.asset_type == \"Composite Asset\""
-  },
-  {
-   "fieldname": "asset_type",
-   "fieldtype": "Select",
-   "in_import_template": 1,
-   "label": "Asset Type",
-   "options": "\nExisting Asset\nComposite Asset\nComposite Component"
-  },
-  {
-   "fieldname": "column_break_wqzi",
-   "fieldtype": "Column Break"
-  },
-  {
-   "fieldname": "dimension_col_break",
-   "fieldtype": "Column Break"
-  },
-  {
-   "fieldname": "insurance_section",
-   "fieldtype": "Section Break",
-   "label": "Insurance"
-  },
-  {
-   "fetch_from": "item_code.item_name",
-   "fetch_if_empty": 1,
-   "fieldname": "item_name",
-   "fieldtype": "Read Only",
-   "hidden": 1,
-   "label": "Item Name"
-  },
-  {
-   "fieldname": "asset_details_section",
-   "fieldtype": "Section Break",
-   "label": "Asset Details"
-  },
-  {
-   "fieldname": "column_break_ocrc",
-   "fieldtype": "Column Break"
-  },
-  {
-   "fieldname": "territory",
+   "fieldname": "split_from",
    "fieldtype": "Link",
-   "label": "Territory",
-   "options": "Territory",
-   "print_hide": 1
+   "label": "Split From",
+   "no_copy": 1,
+   "options": "Asset",
+   "read_only": 1
+  },
+  {
+   "fieldname": "amended_from",
+   "fieldtype": "Link",
+   "label": "Amended From",
+   "no_copy": 1,
+   "options": "Asset",
+   "print_hide": 1,
+   "read_only": 1
+  },
+  {
+   "default": "0",
+   "fieldname": "booked_fixed_asset",
+   "fieldtype": "Check",
+   "hidden": 1,
+   "label": "Booked Fixed Asset",
+   "no_copy": 1,
+   "read_only": 1
   }
  ],
  "icon": "building",
@@ -801,7 +1067,7 @@
    "table_fieldname": "assets"
   }
  ],
- "modified": "2026-11-20 23:48:19.662469",
+ "modified": "2026-12-14 01:44:00.000000",
  "modified_by": "Administrator",
  "module": "Assets",
  "name": "Asset",
