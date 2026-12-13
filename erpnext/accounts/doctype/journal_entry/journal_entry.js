@@ -23,6 +23,7 @@ frappe.ui.form.on("Journal Entry", {
 		];
 
 		frm.trigger("set_queries");
+		erpnext.journal_entry.mark_action_required_fields(frm);
 	},
 
 	set_queries(frm) {
@@ -61,12 +62,31 @@ frappe.ui.form.on("Journal Entry", {
 	},
 
 	get_balance_for_periodic_accounting(frm) {
-		frm.call({
+		const fields = [
+			"company",
+			"posting_date",
+			"periodic_entry_difference_account",
+			...(!frm.doc.for_all_stock_asset_accounts ? ["stock_asset_account"] : []),
+		];
+		if (!erpnext.journal_entry.check_action_fields(frm, fields)) return;
+
+		return frm.call({
 			method: "get_balance_for_periodic_accounting",
 			doc: frm.doc,
 			callback: function (r) {
 				refresh_field("accounts");
 			},
+		});
+	},
+
+	get_outstanding_invoices(frm) {
+		if (!erpnext.journal_entry.check_action_fields(frm, ["company", "write_off_based_on"])) return;
+
+		return frm.call({
+			method: "get_outstanding_invoices",
+			doc: frm.doc,
+			btn: frm.fields_dict.get_outstanding_invoices.$input,
+			callback: () => frm.refresh_field("accounts"),
 		});
 	},
 
@@ -531,6 +551,35 @@ frappe.ui.form.on("Journal Entry Account", "accounts_remove", function (frm) {
 });
 
 $.extend(erpnext.journal_entry, {
+	mark_action_required_fields(frm) {
+		const conditions = {
+			stock_asset_account: (doc) =>
+				doc.voucher_type === "Periodic Accounting Entry" && !doc.for_all_stock_asset_accounts,
+			write_off_based_on: (doc) => doc.voucher_type === "Write Off Entry",
+		};
+		for (const [fieldname, required] of Object.entries(conditions)) {
+			const field = frm.fields_dict[fieldname];
+			if (!field) continue;
+
+			// These fields are required by their buttons. Manual entries can still be saved.
+			field.set_required = function () {
+				$(this.label_area).toggleClass("reqd", Boolean(this.df.reqd || required(frm.doc)));
+			};
+		}
+	},
+
+	check_action_fields(frm, fieldnames) {
+		const missing = fieldnames.find((fieldname) => !frm.doc[fieldname]);
+		if (!missing) return true;
+
+		frm.scroll_to_field(missing);
+		frappe.show_alert({
+			message: __("{0} is required.", [__(frm.fields_dict[missing].df.label)]),
+			indicator: "red",
+		});
+		return false;
+	},
+
 	toggle_fields_based_on_currency: function (frm) {
 		var fields = ["currency_section", "account_currency", "exchange_rate", "debit", "credit"];
 
@@ -737,13 +786,15 @@ $.extend(erpnext.journal_entry, {
 	set_account_details: function (frm, dt, dn) {
 		var d = locals[dt][dn];
 		if (d.account) {
+			const account = d.account;
 			if (!frm.doc.company) frappe.throw(__("Please select Company first"));
 			if (!frm.doc.posting_date) frappe.throw(__("Please select Posting Date first"));
 
+			d.account_type = null;
 			return frappe.call({
 				method: "erpnext.accounts.doctype.journal_entry.journal_entry.get_account_details_and_party_type",
 				args: {
-					account: d.account,
+					account,
 					date: frm.doc.posting_date,
 					company: frm.doc.company,
 					debit: flt(d.debit_in_account_currency),
@@ -751,7 +802,7 @@ $.extend(erpnext.journal_entry, {
 					exchange_rate: d.exchange_rate,
 				},
 				callback: function (r) {
-					if (r.message) {
+					if (r.message && d.account === account && d.parent === frm.doc.name) {
 						$.extend(d, r.message);
 						erpnext.journal_entry.set_amount_on_last_row(frm, dt, dn);
 						erpnext.journal_entry.set_debit_credit_in_company_currency(frm, dt, dn);
@@ -788,6 +839,7 @@ $.extend(erpnext.journal_entry, {
 	clear_fields: function (frm, dt, dn) {
 		let row = locals[dt][dn];
 
+		row.account_type = null;
 		row.party_type = null;
 		row.party = null;
 		row.bank_account = null;

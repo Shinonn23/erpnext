@@ -105,6 +105,7 @@
    "in_import_template": 1,
    "in_list_view": 1,
    "label": "Party Type",
+   "mandatory_depends_on": "eval:!parent.party_not_required && ['Receivable', 'Payable'].includes(doc.account_type)",
    "options": "DocType",
    "search_index": 1
   },
@@ -115,6 +116,7 @@
    "in_import_template": 1,
    "in_list_view": 1,
    "label": "Party",
+   "mandatory_depends_on": "eval:!parent.party_not_required && ['Receivable', 'Payable'].includes(doc.account_type)",
    "options": "party_type"
   },
   {
