@@ -15,7 +15,14 @@ function setup(rows, scanned, location, resolved) {
   const displays = {};
   const properties = {};
   const frm = {
-    fields_dict: { items: { grid: { df: {} } } },
+    fields_dict: {
+      items: { grid: { df: {} } },
+      scan_storage_location: {
+        df: { description: "Choose a location from the list." },
+        get_input_value: () => location,
+        set_new_description(description) { this.description = description; },
+      },
+    },
     doc: {
       items: rows,
       scan_barcode: "barcode",
@@ -36,6 +43,7 @@ function setup(rows, scanned, location, resolved) {
     add_custom_button(label) {
       (this.buttons = this.buttons || []).push(label);
     },
+    has_perm: () => true,
     is_new: () => false,
     is_dirty: () => false,
     dirty() {},
@@ -56,6 +64,14 @@ function setup(rows, scanned, location, resolved) {
     flt: (value) => Number(value) || 0,
     frappe: {
       ui: {
+        Dialog: class {
+          constructor(options) {
+            this.options = options;
+          }
+          show() {
+            messages.push(this.options);
+          }
+        },
         form: {
           on: (doctype, events) => {
             handlers[doctype] = events;
@@ -69,18 +85,12 @@ function setup(rows, scanned, location, resolved) {
           message: { counted_by: "first@example.com" },
         }),
       },
-      call: (args) =>
-        Promise.resolve({
-          message:
-            args &&
-            args.method &&
-            args.method.endsWith("resolve_storage_location")
-              ? resolved
-              : scanned,
-        }),
+      call: () => Promise.resolve({ message: scanned }),
+      xcall: async () => resolved,
       show_alert: (message) => messages.push(message),
       msgprint: (message) => messages.push(message),
       model: {
+        can_create: () => true,
         set_value: (doctype, name, fieldname, value) => {
           rows.find((row) => row.name === name)[fieldname] = value;
         },
@@ -110,8 +120,7 @@ function row(location, values = {}) {
 }
 
 async function scan(fixture) {
-  fixture.handlers.scan_barcode(fixture.frm);
-  await Promise.resolve();
+  await fixture.handlers.scan_barcode(fixture.frm);
 }
 
 test("item barcode increments only the selected location", async () => {
@@ -134,7 +143,15 @@ test("ambiguous item barcode requires a location without counting any row", asyn
     rows.map((r) => r.counted_qty),
     [0, 0]
   );
-  assert.match(fixture.messages[0], /Select a Scan Storage Location/);
+  const field = fixture.frm.fields_dict.scan_storage_location;
+  assert.equal(field.scan_location_required, true);
+  assert.match(field.description, /Choose a storage location, then scan again/);
+  assert.equal(fixture.messages.length, 0);
+
+  fixture.frm.doc.scan_storage_location = "SHELF";
+  fixture.handlers.scan_storage_location(fixture.frm);
+  assert.equal(field.scan_location_required, false);
+  assert.equal(field.description, field.df.description);
 });
 
 test("unique row can be scanned without selecting a location", async () => {
@@ -148,7 +165,8 @@ test("selected location never falls back to another location", async () => {
   const fixture = setup(rows, { item_code: "Count Item" }, "SHELF");
   await scan(fixture);
   assert.equal(rows[0].counted_qty, 0);
-  assert.equal(fixture.messages[0].indicator, "orange");
+  assert.equal(fixture.messages[0].title, "Add Found Item");
+  assert.equal(fixture.messages[0].fields.find((field) => field.fieldname === "storage_location").default, "SHELF");
 });
 
 test("distinct batches require batch barcode even in a selected location", async () => {
@@ -183,7 +201,7 @@ test("batch barcode also requires a location when the batch has multiple locatio
     rows.map((r) => r.counted_qty),
     [0, 0]
   );
-  assert.match(fixture.messages[0], /Multiple count rows/);
+  assert.match(fixture.frm.fields_dict.scan_storage_location.description, /Multiple count rows/);
 });
 
 test("serial scans locate the serial globally and cannot count it twice", async () => {
@@ -253,6 +271,7 @@ test("preparing a count opens the counting tab only after the snapshot reloads",
   const events = [];
   let prepare;
   Object.assign(fixture.frm, {
+    has_perm: () => true,
     is_new: () => false,
     is_dirty: () => false,
     add_custom_button: (label, callback) => {
@@ -371,14 +390,40 @@ test("native layout keeps counting controls outside Monthly Count Setup", () => 
   }
 });
 
+test("the location picker only searches active locations in the counted warehouse", () => {
+  const fixture = setup([], {});
+  fixture.handlers.setup(fixture.frm);
+  assert.equal(fixture.queries.scan_storage_location().filters.warehouse, "Count Warehouse");
+  assert.equal(fixture.queries.scan_storage_location().filters.disabled, 0);
+});
+
 test("a scanned location label is resolved to the location name", async () => {
   const fixture = setup([], {}, "C001-01-01", "Count Warehouse / C001-01-01");
-  fixture.handlers.scan_storage_location(fixture.frm);
-  await new Promise((resolve) => setTimeout(resolve, 0));
+  fixture.handlers.setup(fixture.frm);
   assert.equal(
-    fixture.frm.doc.scan_storage_location,
+    await fixture.frm.fields_dict.scan_storage_location.validate(" C001-01-01 "),
     "Count Warehouse / C001-01-01"
   );
+});
+
+test("an item scan waits for the shelf being confirmed", async () => {
+  const rows = [row("STAGING"), row("SHELF")];
+  const fixture = setup(rows, { item_code: "Count Item" }, "STAGING", "SHELF");
+  fixture.handlers.setup(fixture.frm);
+  const location = fixture.frm.fields_dict.scan_storage_location;
+  location.inside_change_event = true;
+  location.validate("SHELF");
+  await scan(fixture);
+  assert.deepEqual(rows.map((row) => row.counted_qty), [0, 1]);
+});
+
+test("a partially typed shelf cannot count items at the previously confirmed shelf", async () => {
+  const rows = [row("STAGING"), row("SHELF")];
+  const fixture = setup(rows, { item_code: "Count Item" }, "STAGING");
+  fixture.frm.fields_dict.scan_storage_location.get_input_value = () => "SHE";
+  await scan(fixture);
+  assert.deepEqual(rows.map((row) => row.counted_qty), [0, 0]);
+  assert.match(fixture.messages[0], /press Enter to confirm/);
 });
 
 test("Set uncounted rows to 0 is an explicit button that completes only the uncounted rows", () => {

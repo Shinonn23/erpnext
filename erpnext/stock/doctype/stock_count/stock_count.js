@@ -46,6 +46,21 @@ frappe.ui.form.on("Stock Count", {
 				disabled: 0,
 			},
 		}));
+		frm.set_query("scan_storage_location", () => ({
+			filters: { warehouse: frm.doc.warehouse, disabled: 0 },
+		}));
+		const scan_location = frm.fields_dict.scan_storage_location;
+		scan_location.validate = (value) => {
+			value = (value || "").trim();
+			if (!value) return "";
+			scan_location.resolving_location = frappe
+				.xcall("erpnext.stock.doctype.stock_count.stock_count.resolve_storage_location", {
+					warehouse: frm.doc.warehouse,
+					value,
+				})
+				.catch(() => null);
+			return scan_location.resolving_location;
+		};
 		frm.set_query("count_template", () => ({
 			filters: {
 				company: frm.doc.company,
@@ -94,6 +109,16 @@ frappe.ui.form.on("Stock Count", {
 		frm.trigger("count_type");
 		frm.toggle_display("scan_barcode", can_count);
 		frm.toggle_display("scan_storage_location", can_count);
+		const scan_location = frm.fields_dict.scan_storage_location;
+		if (can_count && scan_location.$input) {
+			erpnext.stock_count.setup_location_dropdown(scan_location);
+		}
+		scan_location.$input?.off("keydown.stock_count").on("keydown.stock_count", (event) => {
+			if (event.key !== "Enter" || event.isComposing || scan_location.inside_change_event) return;
+			event.preventDefault();
+			scan_location.awesomplete.close();
+			scan_location.parse_validate_and_set_in_model(scan_location.get_input_value());
+		});
 		frm.set_df_property("items", "read_only", !can_count);
 		// set_df_property redraws only when the stored value changes: after Prepare Count reloads the form the
 		// table kept its read-only drawing until the page was reloaded, so the counter could not type counts.
@@ -252,23 +277,6 @@ frappe.ui.form.on("Stock Count", {
 		erpnext.stock_count.fill_loss_warehouses?.(frm);
 	},
 
-	scan_storage_location(frm) {
-		const value = (frm.doc.scan_storage_location || "").trim();
-		if (!value || !frm.doc.warehouse) return;
-		// a scanned label may be the location's code as well as its full name
-		frappe
-			.call({
-				method: "erpnext.stock.doctype.stock_count.stock_count.resolve_storage_location",
-				args: { warehouse: frm.doc.warehouse, value },
-			})
-			.then((r) => {
-				if (r.message && r.message !== frm.doc.scan_storage_location) {
-					frm.set_value("scan_storage_location", r.message);
-				}
-			})
-			.catch(() => frm.set_value("scan_storage_location", ""));
-	},
-
 	item_selection(frm) {
 		frm.trigger("count_type");
 	},
@@ -307,18 +315,35 @@ frappe.ui.form.on("Stock Count", {
 		}
 	},
 
-	scan_barcode(frm) {
+	scan_storage_location(frm) {
+		if (frm.doc.scan_storage_location) {
+			erpnext.stock_count.set_location_prompt(frm, false);
+		}
+	},
+
+	async scan_barcode(frm) {
 		const value = (frm.doc.scan_barcode || "").trim();
 		if (!value) return;
-		const location = frm.doc.scan_storage_location;
-
+		const scan_location = frm.fields_dict.scan_storage_location;
+		let location = frm.doc.scan_storage_location;
 		frm.set_value("scan_barcode", "");
-		frappe
+		if (scan_location.inside_change_event) {
+			location = await scan_location.resolving_location;
+			if (!location) return;
+		} else {
+			const typed_location = scan_location.get_input_value();
+			if (typed_location && typed_location.trim() !== location) {
+				frappe.msgprint(__("Select a Scan Storage Location or press Enter to confirm the location code."));
+				return;
+			}
+		}
+		return frappe
 			.call({
 				method: "erpnext.stock.utils.scan_barcode",
 				args: { search_value: value, ctx: { company: frm.doc.company } },
 			})
 			.then((r) => {
+				erpnext.stock_count.set_location_prompt(frm, false);
 				const scanned = r.message;
 				if (!scanned || !scanned.item_code) {
 					// say which scan failed and where, and stay long enough to be read
@@ -346,6 +371,15 @@ frappe.ui.form.on("Stock Count", {
 							  (!location || d.storage_location === location))
 				);
 				if (matches.length > 1) {
+					if (
+						!scanned.serial_no &&
+						!location &&
+						new Set(matches.map((row) => row.storage_location || "")).size > 1
+					) {
+						erpnext.stock_count.set_location_prompt(frm, true);
+						scan_location.$input?.trigger("focus");
+						return;
+					}
 					frappe.msgprint(
 						__(
 							"Multiple count rows match this scan. Select a Scan Storage Location and scan the Batch No if needed, or enter the count in the matching row."
@@ -562,6 +596,44 @@ erpnext.stock_count.show_movements = (frm) => {
 	}, { capture: true });
 	dialog.show();
 	dialog.fields_dict.movements.grid.toggle_checkboxes(false);
+};
+
+erpnext.stock_count.setup_location_dropdown = (field) => {
+	const container = $(field.input_area);
+	if (container.find(".stock-count-location-dropdown").length) return;
+
+	container.addClass("d-flex align-items-stretch");
+	field.$input.closest(".link-field").addClass("flex-grow-1");
+	const button = $(`<button type="button" class="btn btn-default ml-2 flex-shrink-0 stock-count-location-dropdown"
+		aria-expanded="false">${frappe.utils.icon("chevron-down", "sm")}</button>`)
+		.attr({ "aria-label": __("Show storage locations"), title: __("Show storage locations") })
+		.appendTo(container);
+	field.$wrapper.find(".help-box").attr("aria-live", "polite");
+	field.$input.on("awesomplete-open.stock_count awesomplete-close.stock_count", (event) => {
+		button.attr("aria-expanded", event.type === "awesomplete-open");
+	});
+	button.on("mousedown", (event) => event.preventDefault()).on("click", () => {
+		if (field.awesomplete.opened) {
+			field.awesomplete.close();
+			return;
+		}
+		const search_on_focus = !field.$input.is(":focus") && !field.get_input_value();
+		field.$input.trigger("focus");
+		if (!search_on_focus) field.on_input({ target: { value: "" } });
+	});
+};
+
+erpnext.stock_count.set_location_prompt = (frm, required) => {
+	const field = frm.fields_dict.scan_storage_location;
+	if (!required && !field.scan_location_required) return;
+	field.scan_location_required = required;
+	field.$wrapper?.find(".control-label").toggleClass("reqd", required);
+	field.$input?.attr("aria-required", required);
+	field.set_new_description(
+		required
+			? __("Multiple count rows match this scan. Choose a storage location, then scan again.")
+			: __(field.df.description)
+	);
 };
 
 erpnext.stock_count.add_found_item = (frm, defaults = {}) => {
