@@ -914,8 +914,6 @@ class StocktoAssetConversion(StockController):
 		perpetual = erpnext.is_perpetual_inventory_enabled(self.company)
 		if not perpetual and any(row.accounting_treatment == "Expense Immediately" for row in self.assets):
 			frappe.throw(_("Immediate Demo expense currently requires perpetual inventory accounting."))
-		# the conversion has no Cost Center of its own: book it on the company's default
-		cost_center = erpnext.get_default_cost_center(self.company)
 		inventory_map = self.get_inventory_account_map()
 		if self.use_item_inventory_account:
 			inventory_map = get_item_wise_inventory_account_map(self.stock_items, self.company)
@@ -962,7 +960,6 @@ class StocktoAssetConversion(StockController):
 							"account": credit_account,
 							"credit": stock_value,
 							"against": "Stock Conversion",
-							"cost_center": cost_center,
 						},
 						inventory.get("account_currency"),
 						item=row,
@@ -988,7 +985,6 @@ class StocktoAssetConversion(StockController):
 						"debit": value,
 						"against": "Stock Conversion",
 						"remarks": self.name,
-						"cost_center": cost_center,
 					},
 					item=output,
 				)

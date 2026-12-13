@@ -151,11 +151,10 @@ def get_credit_debit_accounts_for_asset(asset_category, company):
 
 
 def get_depreciation_cost_center_and_series(asset):
-	depreciation_cost_center, depreciation_series = frappe.get_cached_value(
-		"Company", asset.company, ["depreciation_cost_center", "series_for_depreciation_entry"]
+	depreciation_series = frappe.get_cached_value(
+		"Company", asset.company, "series_for_depreciation_entry"
 	)
-	depreciation_cost_center = asset.cost_center or depreciation_cost_center
-	return depreciation_cost_center, depreciation_series
+	return asset.cost_center, depreciation_series
 
 
 def get_depr_cost_center_and_series():
@@ -859,13 +858,12 @@ def get_asset_details(asset, finance_book=None):
 	fixed_asset_account, accumulated_depr_account, _ = get_depreciation_accounts(
 		asset.asset_category, asset.company
 	)
-	disposal_account, depreciation_cost_center = get_disposal_account_and_cost_center(asset.company)
-	depreciation_cost_center = asset.cost_center or depreciation_cost_center
+	disposal_account, _cost_center = get_disposal_account_and_cost_center(asset.company)
 
 	return (
 		fixed_asset_account,
 		asset,
-		depreciation_cost_center,
+		asset.cost_center,
 		accumulated_depr_account,
 		accumulated_depr_amount,
 		disposal_account,
@@ -948,9 +946,6 @@ def get_disposal_account_and_cost_center(company):
 
 	if not disposal_account:
 		frappe.throw(_("Please set 'Gain/Loss Account on Asset Disposal' in Company {0}").format(company))
-	if not depreciation_cost_center:
-		frappe.throw(_("Please set 'Asset Depreciation Cost Center' in Company {0}").format(company))
-
 	return disposal_account, depreciation_cost_center
 
 

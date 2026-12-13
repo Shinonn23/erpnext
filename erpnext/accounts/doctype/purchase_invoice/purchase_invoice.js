@@ -449,7 +449,7 @@ erpnext.accounts.PurchaseInvoice = class PurchaseInvoice extends erpnext.buying.
 
 	items_add(doc, cdt, cdn) {
 		const row = frappe.get_doc(cdt, cdn);
-		const field_copy = ["expense_account", "discount_account", "cost_center"];
+		const field_copy = ["expense_account", "discount_account"];
 		if (doc.project) {
 			frappe.model.set_value(cdt, cdn, "project", doc.project);
 		} else {

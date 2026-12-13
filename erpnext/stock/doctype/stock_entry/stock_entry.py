@@ -40,7 +40,6 @@ from erpnext.manufacturing.doctype.bom.bom import (
 from erpnext.manufacturing.doctype.production_plan.work_order_quantities import (
 	ProductionPlanWorkOrderQuantities,
 )
-from erpnext.setup.doctype.brand.brand import get_brand_defaults
 from erpnext.setup.doctype.item_group.item_group import get_item_group_defaults
 from erpnext.stock.doctype.batch.batch import get_batch_qty
 from erpnext.stock.doctype.item.item import get_item_defaults, get_uom_conv_factor
@@ -53,7 +52,6 @@ from erpnext.stock.get_item_details import (
 	get_barcode_data,
 	get_bin_details,
 	get_conversion_factor,
-	get_default_cost_center,
 )
 from erpnext.stock.serial_batch_bundle import (
 	SerialBatchCreation,
@@ -2994,7 +2992,6 @@ class StockEntry(StockController, SubcontractingInwardController):
 				item.has_serial_no,
 				item.allow_alternative_item,
 				item_default.expense_account,
-				item_default.buying_cost_center,
 			)
 			.where(
 				(item.name == args.get("item_code"))
@@ -3015,7 +3012,6 @@ class StockEntry(StockController, SubcontractingInwardController):
 
 		item = item[0]
 		item_group_defaults = get_item_group_defaults(item.name, self.company)
-		brand_defaults = get_brand_defaults(item.name, self.company)
 
 		ret = frappe._dict(
 			{
@@ -3024,9 +3020,6 @@ class StockEntry(StockController, SubcontractingInwardController):
 				"description": item.description,
 				"image": item.image,
 				"item_name": item.item_name,
-				"cost_center": get_default_cost_center(
-					args, item, item_group_defaults, brand_defaults, self.company
-				),
 				"qty": args.get("qty"),
 				"transfer_qty": args.get("qty"),
 				"conversion_factor": 1,
@@ -3058,13 +3051,6 @@ class StockEntry(StockController, SubcontractingInwardController):
 			ret["expense_account"] = frappe.get_cached_value(
 				"Company", self.company, "stock_adjustment_account"
 			)
-
-		for company_field, field in {
-			"stock_adjustment_account": "expense_account",
-			"cost_center": "cost_center",
-		}.items():
-			if not ret.get(field):
-				ret[field] = frappe.get_cached_value("Company", self.company, company_field)
 
 		args["posting_date"] = self.posting_date
 		args["posting_time"] = self.posting_time
@@ -3804,7 +3790,6 @@ class StockEntry(StockController, SubcontractingInwardController):
 			"description": item.description,
 			"stock_uom": item.stock_uom,
 			"expense_account": expense_account,
-			"cost_center": item.get("buying_cost_center"),
 			"is_finished_item": 1,
 			"sample_quantity": item.get("sample_quantity"),
 		}
@@ -4237,7 +4222,6 @@ class StockEntry(StockController, SubcontractingInwardController):
 					"description": item.description,
 					"stock_uom": item_account_details.stock_uom,
 					"expense_account": item_account_details.get("expense_account"),
-					"cost_center": item_account_details.get("buying_cost_center"),
 				}
 
 				materials = alternative_items.get(item.item_code)
@@ -4264,7 +4248,6 @@ class StockEntry(StockController, SubcontractingInwardController):
 								"original_item": item.item_code,
 								"allow_alternative_item": 1,
 								"expense_account": None,
-								"cost_center": None,
 							}
 						}
 					)
@@ -4395,7 +4378,6 @@ class StockEntry(StockController, SubcontractingInwardController):
 			"description": item.description,
 			"stock_uom": item.stock_uom,
 			"expense_account": item.expense_account,
-			"cost_center": item.buying_cost_center,
 			"original_item": item.original_item,
 			"serial_no": "\n".join(row.serial_nos)
 			if row.serial_nos and not row.batches_to_be_consume
@@ -4406,6 +4388,10 @@ class StockEntry(StockController, SubcontractingInwardController):
 		if self.is_return:
 			ste_item_details["to_warehouse"] = item.s_warehouse
 			ste_item_details["to_storage_location"] = item.storage_location
+			# Work Order returns are grouped by item and location. Carry the original
+			# Cost Center only when all transfers into that group used the same one.
+			if len(row.source_cost_centers) == 1:
+				ste_item_details["cost_center"] = next(iter(row.source_cost_centers))
 
 		if use_serial_batch_fields and not row.serial_no and row.batches_to_be_consume:
 			for batch_no, batch_qty in row.batches_to_be_consume.items():
@@ -4624,9 +4610,7 @@ class StockEntry(StockController, SubcontractingInwardController):
 			se_child.qty = child_qty if child_qty > 0 else 0
 			se_child.allow_alternative_item = item_row.get("allow_alternative_item", 0)
 			se_child.subcontracted_item = item_row.get("main_item_code")
-			se_child.cost_center = item_row.get("cost_center") or get_default_cost_center(
-				item_row, company=self.company
-			)
+			se_child.cost_center = item_row.get("cost_center")
 			se_child.is_finished_item = item_row.get("is_finished_item", 0)
 			se_child.po_detail = item_row.get("po_detail")
 			se_child.sco_rm_detail = item_row.get("sco_rm_detail")
@@ -5606,7 +5590,11 @@ def get_available_materials(work_order, stock_entry_doc=None) -> dict:
 			available_materials.setdefault(
 				key,
 				frappe._dict(
-					{"item_details": row, "batch_details": defaultdict(float), "qty": 0, "serial_nos": []}
+					item_details=row,
+					batch_details=defaultdict(float),
+					qty=0,
+					serial_nos=[],
+					source_cost_centers=set(),
 				),
 			)
 
@@ -5615,6 +5603,7 @@ def get_available_materials(work_order, stock_entry_doc=None) -> dict:
 		if (row.purpose == "Material Transfer for Manufacture" and not row.is_return) or (
 			stock_entry_doc and stock_entry_doc.purpose == "Disassemble" and row.purpose == "Manufacture"
 		):
+			item_data.source_cost_centers.add(row.cost_center or None)
 			item_data.qty += row.qty
 			if row.batch_no:
 				item_data.batch_details[row.batch_no] += row.qty

@@ -512,13 +512,6 @@ def withholding_rows(doc):
 	return [row for row in doc.get(table) or [] if row.get(ROW_CATEGORY)]
 
 
-def default_cost_center(company, row_doctype):
-	"""The company's default cost center, when the row has the field (the fork brings Cost Center back)."""
-	if not (has_field(row_doctype, "cost_center") and has_field("Company", "cost_center")):
-		return None
-	return frappe.get_cached_value("Company", company, "cost_center")
-
-
 def check_receive_entry(doc):
 	"""Withhold Tax adds rows on a receipt from a customer, or on a journal that credits a customer and does not
 	withhold from a supplier itself."""
@@ -568,7 +561,6 @@ def apply_to_payment_entry(payment, rows):
 	gross = allocated > 0 and abs(flt(payment.paid_amount) - allocated) < TOLERANCE
 	if gross and withheld / exchange_rate >= flt(payment.paid_amount):
 		frappe.throw(_("The tax withheld is more than the customer pays."), title=_("Withhold Tax"))
-	cost_center = default_cost_center(payment.company, "Payment Entry Deduction")
 	for row in rows:
 		payment.append(
 			"deductions",
@@ -579,7 +571,6 @@ def apply_to_payment_entry(payment, rows):
 				ROW_CATEGORY: row.name,
 				ROW_BASE: row.base,
 				ROW_OFFSET: row.amount if gross else 0,
-				**({"cost_center": cost_center} if cost_center else {}),
 			},
 		)
 	if gross:
@@ -641,7 +632,6 @@ def apply_to_journal_entry(journal, rows):
 		and abs(flt(journal.total_debit) - flt(journal.total_credit)) < TOLERANCE
 		and flt(bank.debit) > withheld
 	)
-	cost_center = default_cost_center(journal.company, "Journal Entry Account")
 	department = customer_lines[0].get("department")
 	for row in rows:
 		journal.append(
@@ -659,7 +649,6 @@ def apply_to_journal_entry(journal, rows):
 				ROW_BASE: row.base,
 				ROW_OFFSET: row.amount if gross else 0,
 				**({"department": department} if department else {}),
-				**({"cost_center": cost_center} if cost_center else {}),
 			},
 		)
 	if gross:

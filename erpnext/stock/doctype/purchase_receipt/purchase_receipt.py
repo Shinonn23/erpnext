@@ -770,14 +770,11 @@ class PurchaseReceipt(BuyingController):
 				if self.is_return and item.expense_account:
 					loss_account = item.expense_account
 
-				cost_center = item.cost_center or frappe.get_cached_value(
-					"Company", self.company, "cost_center"
-				)
 				account_currency = get_account_currency(loss_account)
 				self.add_gl_entry(
 					gl_entries=gl_entries,
 					account=loss_account,
-					cost_center=cost_center,
+					cost_center=item.cost_center,
 					debit=divisional_loss,
 					credit=0.0,
 					remarks=remarks,
@@ -963,13 +960,6 @@ class PurchaseReceipt(BuyingController):
 			if tax.category in ("Valuation", "Valuation and Total") and flt(
 				tax.base_tax_amount_after_discount_amount
 			):
-				if not tax.cost_center:
-					frappe.throw(
-						_("Cost Center is required in row {0} in Taxes table for type {1}").format(
-							tax.idx, _(tax.category)
-						)
-					)
-
 				valuation_tax[tax.name] = capitalized_valuation_tax.get(tax.name, 0.0)
 
 		if negative_expense_to_be_booked and valuation_tax:

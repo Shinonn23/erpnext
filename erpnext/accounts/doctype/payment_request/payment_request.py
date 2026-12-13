@@ -398,7 +398,6 @@ class PaymentRequest(Document):
 		# Update dimensions
 		payment_entry.update(
 			{
-				"cost_center": self.get("cost_center"),
 				"project": self.get("project"),
 			}
 		)
@@ -764,7 +763,6 @@ def make_payment_request(**args):
 		# Dimensions
 		pr.update(
 			{
-				"cost_center": ref_doc.get("cost_center"),
 				"project": ref_doc.get("project"),
 			}
 		)

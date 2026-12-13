@@ -563,7 +563,6 @@
   },
   {
    "allow_on_submit": 1,
-   "default": ":Company",
    "depends_on": "eval:!doc.is_fixed_asset",
    "fieldname": "cost_center",
    "fieldtype": "Link",

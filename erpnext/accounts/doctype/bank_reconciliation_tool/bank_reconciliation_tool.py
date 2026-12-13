@@ -15,7 +15,6 @@ from frappe.utils import cint, create_batch, cstr, flt, getdate
 from erpnext import (
 	_is_permitted,
 	_refuse,
-	get_default_cost_center,
 	require_party_permission,
 )
 from erpnext.accounts.doctype.accounting_dimension.accounting_dimension import get_dimensions
@@ -222,7 +221,6 @@ def create_journal_entry_bts(
 		"debit_in_account_currency": bank_transaction.withdrawal,
 		"party_type": party_type,
 		"party": party,
-		"cost_center": get_default_cost_center(company),
 	}
 
 	company_account_dict = {
@@ -231,7 +229,6 @@ def create_journal_entry_bts(
 		"bank_account": bank_transaction.bank_account,
 		"credit_in_account_currency": bank_transaction.withdrawal,
 		"debit_in_account_currency": bank_transaction.deposit,
-		"cost_center": get_default_cost_center(company),
 	}
 
 	# convert transaction amount to company currency
@@ -787,8 +784,6 @@ def create_bank_entry_and_reconcile(
 	bank_account = frappe.get_cached_value("Bank Account", bank_transaction.bank_account, "account")
 	company = frappe.get_cached_value("Account", bank_account, "company")
 
-	default_cost_center = get_default_cost_center(company)
-
 	bank_entry = frappe.get_doc(
 		{
 			"doctype": "Journal Entry",
@@ -805,16 +800,6 @@ def create_bank_entry_and_reconcile(
 		dimensions = {}
 
 	for entry in entries:
-		# Check if this account is a Income or Expense Account
-		# If it is, and no cost center is added, select the company default cost center
-		cost_center = entry.get("cost_center")
-
-		if not cost_center:
-			report_type = frappe.get_cached_value("Account", entry["account"], "report_type")
-			if report_type == "Profit and Loss":
-				# Cost center is required
-				cost_center = default_cost_center
-
 		bank_entry.append(
 			"accounts",
 			{
@@ -828,7 +813,6 @@ def create_bank_entry_and_reconcile(
 				"party": entry.get("party"),
 				"user_remark": entry.get("user_remark"),
 				**entry,
-				"cost_center": cost_center,
 			},
 		)
 
