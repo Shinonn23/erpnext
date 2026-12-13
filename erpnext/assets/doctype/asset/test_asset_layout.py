@@ -35,16 +35,19 @@ class TestAssetLayout(TestCase):
 			self.assertTrue(fields[fieldname]["hidden"], fieldname)
 
 	def test_main_section_ends_before_the_source_references(self):
-		# Other apps anchor their sections after the last field of this section.
+		# References follow the final tab so that they remain separate from custody and accounting.
 		data, fields = self.layout()
 		order = data["field_order"]
-		self.assertEqual(order[order.index("calculate_depreciation") + 1], "tracking_details_section")
+		self.assertEqual(order[order.index("connections_tab") + 1], "tracking_details_section")
+		self.assertGreater(order.index("connections_tab"), order.index("calculate_depreciation"))
+		self.assertEqual(fields["connections_tab"]["fieldtype"], "Tab Break")
 		self.assertEqual(fields["tracking_details_section"]["fieldtype"], "Section Break")
 
 	def test_total_cost_sits_with_the_purchase_details(self):
 		data, fields = self.layout()
 		order = data["field_order"]
-		self.assertEqual(order[order.index("total_asset_cost") + 1], "depreciation_tab")
+		self.assertLess(order.index("depreciation_tab"), order.index("purchase_details_section"))
+		self.assertEqual(order[order.index("total_asset_cost") + 1], "accounting_dimensions_section")
 		self.assertGreater(order.index("total_asset_cost"), order.index("purchase_details_section"))
 		self.assertEqual(fields["total_asset_cost"]["fieldtype"], "Currency")
 
@@ -95,9 +98,24 @@ class TestAssetLayout(TestCase):
 			asset_module.Asset.set_missing_values(asset)
 		self.assertEqual(asset.is_demo_asset, 1)
 
-	def test_demo_status_is_visible_for_all_assets(self):
+	def test_demo_status_prefers_live_availability_and_keeps_legacy_customer_loans_visible(self):
 		_data, fields = self.layout()
-		self.assertFalse(fields["demo_loan_status"].get("depends_on"))
+		self.assertEqual(fields["demo_loan_status"]["depends_on"],
+			'eval:!doc.availability && (doc.is_demo_asset || doc.demo_loan_status == "With Customer")')
+		self.assertTrue(fields["availability"]["is_virtual"])
+		self.assertTrue(fields["availability"]["read_only"])
+		self.assertIn("doc.active_borrowing", fields["demo_section"]["depends_on"])
+
+	def test_shared_assets_have_optional_responsibility_before_accounting(self):
+		data, fields = self.layout()
+		order = data["field_order"]
+		for name in ("department","custodian","department_from_date"):
+			self.assertFalse(fields[name].get("reqd"))
+			self.assertGreater(order.index(name),order.index("custody_section"))
+			self.assertLess(order.index(name),order.index("depreciation_tab"))
+		for name in ("asset_usage","register_treatment","tax_register_status"):
+			self.assertEqual(fields[name]["depends_on"],"eval:doc.docstatus == 0")
+			self.assertEqual(fields[name]["fieldtype"],"Select")
 
 	def test_owner_can_filter_the_asset_list(self):
 		_data, fields = self.layout()

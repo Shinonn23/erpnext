@@ -182,6 +182,11 @@ class TestExpenseConversion(TestCase):
 		):
 			self.assertTrue(conversion.is_expensed_conversion_asset(asset))
 			asset_module.Asset.validate_asset_values(asset)
+			asset.docstatus = 1
+			asset.disposal_date = "2026-12-01"
+			self.assertEqual(asset_module.Asset.get_status(asset), "Scrapped")
+			asset.disposal_date = None
+			self.assertEqual(asset_module.Asset.get_status(asset), "Submitted")
 			for field in (
 				"calculate_depreciation",
 				"opening_accumulated_depreciation",
