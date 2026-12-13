@@ -8,29 +8,27 @@
  "documentation": "https://docs.frappe.io/erpnext/user/manual/en/stock-reconciliation",
  "engine": "InnoDB",
  "field_order": [
-  "naming_series",
-  "company",
   "purpose",
+  "company",
+  "naming_series",
+  "stock_count",
   "col1",
   "posting_date",
   "posting_time",
   "set_posting_time",
-  "section_break_8",
-  "set_warehouse",
-  "stock_count_column",
-  "stock_count",
+  "amended_from",
   "connect_count_review_section",
   "stock_adjustment_reason",
+  "connect_count_review_column",
   "stock_counted_by",
   "stock_posted_by",
-  "connect_count_review_column",
   "requires_finance_review",
-  "approval_adjustment_value",
   "section_break_22",
+  "set_warehouse",
   "scan_barcode",
-  "last_scanned_warehouse",
   "column_break_12",
   "scan_mode",
+  "last_scanned_warehouse",
   "sb9",
   "items",
   "section_break_9",
@@ -38,7 +36,7 @@
   "count_variance_applied",
   "column_break_13",
   "difference_amount",
-  "amended_from",
+  "approval_adjustment_value",
   "accounting_dimensions_section",
   "cost_center",
   "department",
@@ -112,6 +110,7 @@
    "label": "Edit Posting Date and Time"
   },
   {
+   "depends_on": "purpose",
    "fieldname": "sb9",
    "fieldtype": "Section Break"
   },
@@ -124,8 +123,10 @@
    "reqd": 1
   },
   {
+   "depends_on": "purpose",
    "fieldname": "section_break_9",
-   "fieldtype": "Section Break"
+   "fieldtype": "Section Break",
+   "label": "Accounting Impact"
   },
   {
    "fieldname": "expense_account",
@@ -153,6 +154,7 @@
    "read_only": 1
   },
   {
+   "depends_on": "amended_from",
    "fieldname": "amended_from",
    "fieldtype": "Link",
    "ignore_user_permissions": 1,
@@ -163,6 +165,7 @@
    "read_only": 1
   },
   {
+   "depends_on": "purpose",
    "fieldname": "accounting_dimensions_section",
    "fieldtype": "Section Break",
    "label": "Accounting Dimensions"
@@ -172,11 +175,7 @@
    "fieldtype": "Column Break"
   },
   {
-   "fieldname": "section_break_8",
-   "fieldtype": "Section Break",
-   "label": "Warehouse and Stock Count"
-  },
-  {
+   "depends_on": "eval:!doc.accounting_valuation_only",
    "fieldname": "scan_barcode",
    "fieldtype": "Data",
    "label": "Scan Barcode",
@@ -184,6 +183,7 @@
   },
   {
    "default": "0",
+   "depends_on": "eval:!doc.accounting_valuation_only",
    "description": "Disables auto-fetching of existing quantity",
    "fieldname": "scan_mode",
    "fieldtype": "Check",
@@ -196,6 +196,7 @@
    "options": "Warehouse"
   },
   {
+   "depends_on": "stock_count",
    "fieldname": "stock_count",
    "fieldtype": "Link",
    "label": "Stock Count",
@@ -204,16 +205,17 @@
    "read_only": 1
   },
   {
-   "depends_on": "eval:!doc.docstatus",
+   "depends_on": "eval:!doc.docstatus && !doc.stock_count && ['Opening Stock', 'Stock Reconciliation'].includes(doc.purpose)",
    "fieldname": "section_break_22",
-   "fieldtype": "Section Break"
+   "fieldtype": "Section Break",
+   "label": "Warehouse and Barcode"
   },
   {
    "fieldname": "column_break_12",
    "fieldtype": "Column Break"
   },
   {
-   "depends_on": "eval: doc.last_scanned_warehouse",
+   "depends_on": "eval:!doc.accounting_valuation_only && doc.last_scanned_warehouse",
    "fieldname": "last_scanned_warehouse",
    "fieldtype": "Data",
    "is_virtual": 1,
@@ -221,6 +223,8 @@
   },
   {
    "default": "__user",
+   "depends_on": "eval:doc.purpose && doc.purpose !== 'Opening Stock' && !doc.accounting_valuation_only",
+   "description": "Required to request stock review.",
    "fieldname": "stock_counted_by",
    "fieldtype": "Link",
    "label": "Physical Counted By",
@@ -229,6 +233,7 @@
   },
   {
    "allow_on_submit": 1,
+   "depends_on": "stock_posted_by",
    "fieldname": "stock_posted_by",
    "fieldtype": "Link",
    "label": "Adjustment Posted By",
@@ -284,9 +289,10 @@
    "read_only": 1
   },
   {
+   "depends_on": "purpose",
    "fieldname": "connect_count_review_section",
    "fieldtype": "Section Break",
-   "label": "Count and Adjustment Review"
+   "label": "Reconciliation Details"
   },
   {
    "fieldname": "connect_count_review_column",
@@ -307,10 +313,6 @@
    "label": "Territory",
    "options": "Territory",
    "print_hide": 1
-  },
-  {
-   "fieldname": "stock_count_column",
-   "fieldtype": "Column Break"
   }
  ],
  "icon": "scale",

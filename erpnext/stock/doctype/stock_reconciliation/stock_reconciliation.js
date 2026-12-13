@@ -69,27 +69,34 @@ frappe.ui.form.on("Stock Reconciliation", {
 
 		// an Adjustment Entry's rows are the stock its items are reset to, made from the
 		// Stock Valuation Comparison report, so they are not edited here
-		const is_adjustment_entry = frm.doc.purpose === "Adjustment Entry";
-		// the rows, the difference account and the department of a reconciliation made by a Stock Count are
-		// the result its approvers decided: shown, not edited (the server refuses a changed row)
-		const from_stock_count = !!frm.doc.stock_count;
-		frm.set_df_property("items", "read_only", is_adjustment_entry || from_stock_count ? 1 : 0);
-		frm.set_df_property("purpose", "read_only", is_adjustment_entry ? 1 : 0);
-		for (const fieldname of ["expense_account", "department"]) {
-			if (from_stock_count) frm.set_df_property(fieldname, "read_only", 1);
-		}
-
-		if (frm.has_perm("write") && frm.doc.docstatus < 1 && !is_adjustment_entry && !from_stock_count) {
-			frm.add_custom_button(__("Fetch Items from Warehouse"), function () {
-				frm.events.get_items(frm);
-			});
-		}
-
+		frm.set_df_property("purpose", "read_only", frm.doc.purpose === "Adjustment Entry" ? 1 : 0);
 		if (frm.doc.company) {
 			frm.trigger("toggle_display_account_head");
 		}
 
 		frm.events.set_fields_onload_for_line_item(frm);
+		return frm.trigger("update_item_controls");
+	},
+
+	update_item_controls(frm) {
+		const is_adjustment_entry = frm.doc.purpose === "Adjustment Entry";
+		// the rows, the difference account and the department of a reconciliation made by a Stock Count are
+		// the result its approvers decided: shown, not edited (the server refuses a changed row)
+		const from_stock_count = !!frm.doc.stock_count;
+		frm.set_df_property("items", "read_only", is_adjustment_entry || from_stock_count ? 1 : 0);
+		for (const fieldname of ["expense_account", "department"]) {
+			if (from_stock_count) frm.set_df_property(fieldname, "read_only", 1);
+		}
+
+		const fetch_items = __("Fetch Items from Warehouse");
+		const manual_items = ["Opening Stock", "Stock Reconciliation"].includes(frm.doc.purpose);
+		if (manual_items && frm.has_perm("write") && frm.doc.docstatus === 0 && !from_stock_count) {
+			frm.add_custom_button(fetch_items, function () {
+				frm.events.get_items(frm);
+			});
+		} else {
+			frm.remove_custom_button(fetch_items);
+		}
 	},
 
 	set_fields_onload_for_line_item(frm) {
@@ -250,24 +257,28 @@ frappe.ui.form.on("Stock Reconciliation", {
 		}
 	},
 	toggle_display_account_head: function (frm) {
-		frm.toggle_display(
-			["expense_account", "cost_center"],
-			erpnext.is_perpetual_inventory_enabled(frm.doc.company)
-		);
+		const perpetual_inventory = erpnext.is_perpetual_inventory_enabled(frm.doc.company);
+		frm.toggle_display(["expense_account", "cost_center"], perpetual_inventory);
+		frm.toggle_reqd("expense_account", Boolean(frm.doc.purpose && perpetual_inventory));
 	},
 	purpose: function (frm) {
-		frm.trigger("set_expense_account");
+		frm.fields_dict.items.grid.open_grid_row?.layout.refresh_dependency();
+		frm.events.toggle_display_account_head(frm);
+		return frm.trigger("update_item_controls").then(() => frm.trigger("set_expense_account"));
 	},
 	set_expense_account: function (frm) {
-		if (frm.doc.company && erpnext.is_perpetual_inventory_enabled(frm.doc.company)) {
+		const { name, purpose, company } = frm.doc;
+		if (purpose && company && erpnext.is_perpetual_inventory_enabled(company)) {
 			return frm.call({
 				method: "erpnext.stock.doctype.stock_reconciliation.stock_reconciliation.get_difference_account",
-				args: {
-					purpose: frm.doc.purpose,
-					company: frm.doc.company,
-				},
+				args: { purpose, company },
 				callback: function (r) {
-					if (!r.exc) {
+					if (
+						!r.exc &&
+						frm.doc.name === name &&
+						frm.doc.purpose === purpose &&
+						frm.doc.company === company
+					) {
 						frm.set_value("expense_account", r.message);
 					}
 				},

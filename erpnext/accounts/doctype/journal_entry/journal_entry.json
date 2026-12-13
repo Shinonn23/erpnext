@@ -13,28 +13,38 @@
   "workflow_state",
   "entry_type_and_date",
   "company",
+  "voucher_type",
+  "journal_entry_purpose",
+  "column_break1",
+  "posting_date",
+  "from_template",
+  "naming_series",
+  "is_opening",
+  "amended_from",
+  "is_system_generated",
+  "journal_context_section",
+  "journal_entry_reason",
+  "section_break99",
+  "mode_of_payment",
+  "cheque_no",
+  "cheque_date",
+  "column_break_oizh",
   "bank_transaction_to_reconcile",
   "advance_refund_of",
-  "voucher_type",
-  "create_tax_invoice",
-  "journal_entry_purpose",
-  "journal_entry_reason",
-  "column_break1",
-  "naming_series",
-  "posting_date",
-  "multi_currency",
-  "apply_tds",
-  "tax_withholding_category",
-  "thai_withholding_base",
-  "is_system_generated",
-  "amended_from",
+  "clearance_date",
   "section_break_tcvw",
   "for_all_stock_asset_accounts",
   "column_break_wpau",
   "stock_asset_account",
   "periodic_entry_difference_account",
   "get_balance_for_periodic_accounting",
+  "write_off",
+  "write_off_based_on",
+  "get_outstanding_invoices",
+  "column_break_30",
+  "write_off_amount",
   "2_add_edit_gl_entries",
+  "multi_currency",
   "accounts",
   "section_break_ouaq",
   "total_debit",
@@ -42,14 +52,12 @@
   "total_credit",
   "difference",
   "get_balance",
-  "section_break99",
-  "cheque_no",
-  "cheque_date",
-  "clearance_date",
-  "column_break_oizh",
-  "user_remark",
-  "auto_repeat_section",
-  "auto_repeat",
+  "journal_tax_options",
+  "create_tax_invoice",
+  "journal_tax_column",
+  "apply_tds",
+  "tax_withholding_category",
+  "thai_withholding_base",
   "tax_invoice",
   "company_tax_address",
   "column_break_3djv9",
@@ -74,6 +82,14 @@
   "reversal_of",
   "payment_order",
   "stock_entry",
+  "addtional_info",
+  "finance_book",
+  "title",
+  "column_break3",
+  "custom_remark",
+  "remark",
+  "user_remark",
+  "party_not_required",
   "printing_settings",
   "pay_to_recd_from",
   "letter_head",
@@ -82,21 +98,8 @@
   "total_amount_currency",
   "total_amount",
   "total_amount_in_words",
-  "write_off",
-  "write_off_based_on",
-  "get_outstanding_invoices",
-  "column_break_30",
-  "write_off_amount",
-  "addtional_info",
-  "is_opening",
-  "finance_book",
-  "from_template",
-  "title",
-  "column_break3",
-  "custom_remark",
-  "remark",
-  "mode_of_payment",
-  "party_not_required",
+  "auto_repeat_section",
+  "auto_repeat",
   "connect_operations_tab",
   "connect_journal_evidence_section",
   "tax_suspense_clearance",
@@ -115,6 +118,7 @@
   {
    "fieldname": "entry_type_and_date",
    "fieldtype": "Section Break",
+   "label": "Journal Details",
    "options": "fa fa-flag"
   },
   {
@@ -191,6 +195,7 @@
    "fieldname": "2_add_edit_gl_entries",
    "fieldtype": "Section Break",
    "hide_border": 1,
+   "label": "Accounting Lines",
    "oldfieldtype": "Section Break",
    "options": "fa fa-table"
   },
@@ -204,8 +209,10 @@
    "reqd": 1
   },
   {
+   "depends_on": "eval:['Bank Entry', 'Cash Entry', 'Credit Card Entry'].includes(doc.voucher_type) || doc.cheque_no || doc.cheque_date || doc.clearance_date || doc.bank_transaction_to_reconcile || doc.advance_refund_of || doc.mode_of_payment",
    "fieldname": "section_break99",
-   "fieldtype": "Section Break"
+   "fieldtype": "Section Break",
+   "label": "Payment and Bank Reference"
   },
   {
    "fieldname": "cheque_no",
@@ -213,7 +220,7 @@
    "in_global_search": 1,
    "in_import_template": 1,
    "label": "Reference Number",
-   "mandatory_depends_on": "eval:doc.voucher_type == \"Bank Entry\"",
+   "mandatory_depends_on": "eval:doc.voucher_type === 'Bank Entry' || !!doc.cheque_date",
    "no_copy": 1,
    "oldfieldname": "cheque_no",
    "oldfieldtype": "Data",
@@ -224,7 +231,7 @@
    "fieldtype": "Date",
    "in_import_template": 1,
    "label": "Reference Date",
-   "mandatory_depends_on": "eval:doc.voucher_type == \"Bank Entry\"",
+   "mandatory_depends_on": "eval:doc.voucher_type === 'Bank Entry' || (!!doc.cheque_no && !doc.custom_remark)",
    "no_copy": 1,
    "oldfieldname": "cheque_date",
    "oldfieldtype": "Date",
@@ -324,12 +331,14 @@
   },
   {
    "collapsible": 1,
+   "depends_on": "eval:doc.journal_entry_purpose !== 'Doubtful Debt Provision' || doc.bill_no || doc.bill_date || doc.due_date || doc.inter_company_journal_entry_reference || doc.process_deferred_accounting || doc.reversal_of || doc.payment_order || doc.stock_entry",
    "fieldname": "reference",
    "fieldtype": "Section Break",
    "label": "Reference",
    "options": "fa fa-pushpin"
   },
   {
+   "depends_on": "clearance_date",
    "fieldname": "clearance_date",
    "fieldtype": "Date",
    "label": "Clearance Date",
@@ -340,6 +349,7 @@
    "search_index": 1
   },
   {
+   "depends_on": "eval:doc.custom_remark || doc.remark",
    "fieldname": "remark",
    "fieldtype": "Small Text",
    "in_global_search": 1,
@@ -351,7 +361,7 @@
    "read_only_depends_on": "eval: !doc.custom_remark"
   },
   {
-   "depends_on": "eval:doc.voucher_type== \"Inter Company Journal Entry\"",
+   "depends_on": "eval:doc.inter_company_journal_entry_reference || doc.voucher_type === 'Inter Company Journal Entry'",
    "fieldname": "inter_company_journal_entry_reference",
    "fieldtype": "Link",
    "label": "Inter Company Journal Entry Reference",
@@ -394,6 +404,7 @@
   },
   {
    "default": "Accounts Receivable",
+   "description": "Required to get outstanding invoices.",
    "depends_on": "eval:doc.voucher_type == 'Write Off Entry'",
    "fieldname": "write_off_based_on",
    "fieldtype": "Select",
@@ -464,17 +475,19 @@
    "collapsible": 1,
    "fieldname": "addtional_info",
    "fieldtype": "Section Break",
-   "label": "Additional Info",
+   "label": "Accounting Settings",
    "oldfieldtype": "Section Break",
    "options": "fa fa-file-text"
   },
   {
+   "depends_on": "eval:['Bank Entry', 'Cash Entry'].includes(doc.voucher_type) || doc.mode_of_payment",
    "fieldname": "mode_of_payment",
    "fieldtype": "Link",
    "label": "Mode of Payment",
    "options": "Mode of Payment"
   },
   {
+   "depends_on": "payment_order",
    "fieldname": "payment_order",
    "fieldtype": "Link",
    "label": "Payment Order",
@@ -491,6 +504,7 @@
   },
   {
    "default": "No",
+   "depends_on": "eval:doc.voucher_type === 'Opening Entry' || doc.is_opening === 'Yes'",
    "fieldname": "is_opening",
    "fieldtype": "Select",
    "in_import_template": 1,
@@ -502,7 +516,7 @@
    "search_index": 1
   },
   {
-   "depends_on": "eval:in_list([\"Credit Note\", \"Debit Note\"], doc.voucher_type)",
+   "depends_on": "stock_entry",
    "fieldname": "stock_entry",
    "fieldtype": "Link",
    "label": "Stock Entry",
@@ -511,6 +525,7 @@
   },
   {
    "allow_on_submit": 1,
+   "depends_on": "auto_repeat",
    "fieldname": "auto_repeat",
    "fieldtype": "Link",
    "label": "Auto Repeat",
@@ -520,6 +535,7 @@
    "read_only": 1
   },
   {
+   "depends_on": "amended_from",
    "fieldname": "amended_from",
    "fieldtype": "Link",
    "ignore_user_permissions": 1,
@@ -532,6 +548,7 @@
    "read_only": 1
   },
   {
+   "depends_on": "eval:!doc.docstatus || doc.from_template",
    "fieldname": "from_template",
    "fieldtype": "Link",
    "label": "From Template",
@@ -559,13 +576,13 @@
   },
   {
    "default": "0",
-   "depends_on": "eval:['Credit Note', 'Debit Note', 'Journal Entry'].includes(doc.voucher_type)",
+   "depends_on": "eval:(doc.journal_entry_purpose !== 'Doubtful Debt Provision' && ['Credit Note', 'Debit Note', 'Journal Entry'].includes(doc.voucher_type)) || (doc.apply_tds || (doc.tax_withholding_entries || []).length)",
    "fieldname": "apply_tds",
    "fieldtype": "Check",
    "label": "Consider for Tax Withholding "
   },
   {
-   "depends_on": "eval:doc.docstatus",
+   "depends_on": "reversal_of",
    "fieldname": "reversal_of",
    "fieldtype": "Link",
    "label": "Reversal Of",
@@ -573,6 +590,7 @@
    "read_only": 1
   },
   {
+   "depends_on": "process_deferred_accounting",
    "fieldname": "process_deferred_accounting",
    "fieldtype": "Link",
    "label": "Process Deferred Accounting",
@@ -609,7 +627,8 @@
    "label": "For All Stock Asset Accounts"
   },
   {
-   "depends_on": "eval:doc.for_all_stock_asset_accounts === 0",
+   "depends_on": "eval:!doc.for_all_stock_asset_accounts",
+   "description": "Required to get the balance for a single stock asset account.",
    "fieldname": "stock_asset_account",
    "fieldtype": "Link",
    "label": "Stock Asset Account",
@@ -634,7 +653,7 @@
   },
   {
    "collapsible_depends_on": "eval: doc.apply_tds && doc.docstatus == 0",
-   "depends_on": "eval: doc.apply_tds",
+   "depends_on": "eval:(doc.apply_tds || (doc.tax_withholding_entries || []).length)",
    "fieldname": "section_tax_withholding_entry",
    "fieldtype": "Section Break"
   },
@@ -666,11 +685,12 @@
   {
    "fieldname": "more_info_tab",
    "fieldtype": "Tab Break",
-   "label": "More Info"
+   "label": "References and Settings"
   },
   {
    "fieldname": "section_break_ouaq",
-   "fieldtype": "Section Break"
+   "fieldtype": "Section Break",
+   "label": "Journal Totals"
   },
   {
    "fieldname": "column_break_cixu",
@@ -685,7 +705,7 @@
    "fieldtype": "Column Break"
   },
   {
-   "depends_on": "eval: doc.apply_tds",
+   "depends_on": "eval:(doc.apply_tds || (doc.tax_withholding_entries || []).length)",
    "fieldname": "tax_withholding_tab",
    "fieldtype": "Tab Break",
    "label": "Tax Withholding"
@@ -697,11 +717,13 @@
   },
   {
    "default": "0",
+   "depends_on": "eval:['Bank Entry', 'Cash Entry'].includes(doc.voucher_type) || doc.custom_remark",
    "fieldname": "custom_remark",
    "fieldtype": "Check",
    "label": "Custom Remark"
   },
   {
+   "depends_on": "bank_transaction_to_reconcile",
    "fieldname": "bank_transaction_to_reconcile",
    "fieldtype": "Link",
    "label": "Bank Transaction to Reconcile",
@@ -709,6 +731,7 @@
    "read_only": 1
   },
   {
+   "depends_on": "eval:['Bank Entry', 'Cash Entry'].includes(doc.voucher_type) || doc.advance_refund_of",
    "description": "The customer deposit or supplier advance (Payment Entry) this entry pays back.",
    "fieldname": "advance_refund_of",
    "fieldtype": "Link",
@@ -718,6 +741,7 @@
   },
   {
    "default": "General Entry",
+   "depends_on": "eval:doc.voucher_type === 'Journal Entry' || doc.journal_entry_purpose === 'Doubtful Debt Provision'",
    "fieldname": "journal_entry_purpose",
    "fieldtype": "Select",
    "label": "Journal Entry Purpose",
@@ -744,17 +768,18 @@
    "read_only": 1
   },
   {
+   "depends_on": "eval:doc.tax_suspense_clearance",
    "fieldname": "connect_operations_tab",
    "fieldtype": "Tab Break",
-   "label": "Operations"
+   "label": "Tax Clearance"
   },
   {
    "fieldname": "connect_journal_evidence_section",
    "fieldtype": "Section Break",
-   "label": "Journal Purpose"
+   "label": "Tax Suspense Clearance"
   },
   {
-   "depends_on": "eval:doc.create_tax_invoice==1",
+   "depends_on": "eval:(doc.create_tax_invoice || doc.for_payment || (doc.tax_invoice_details || []).length)",
    "fieldname": "tax_invoice",
    "fieldtype": "Tab Break",
    "label": "Tax Invoice"
@@ -766,6 +791,7 @@
    "options": "Address"
   },
   {
+   "depends_on": "eval:(doc.journal_entry_purpose !== 'Doubtful Debt Provision' && doc.voucher_type !== 'VAT Closing') || (doc.create_tax_invoice || doc.for_payment || (doc.tax_invoice_details || []).length)",
    "description": "If checked, system will create Tax Invoice record for tax entry",
    "fieldname": "create_tax_invoice",
    "fieldtype": "Check",
@@ -776,6 +802,7 @@
    "fieldtype": "Column Break"
   },
   {
+   "depends_on": "eval:doc.for_payment || (doc.create_tax_invoice && doc.journal_entry_purpose !== 'Doubtful Debt Provision')",
    "fieldname": "for_payment",
    "fieldtype": "Link",
    "label": "For Payment",
@@ -791,6 +818,22 @@
    "label": "Tax Invoice Details",
    "no_copy": 1,
    "options": "Journal Entry Tax Invoice Detail"
+  },
+  {
+   "fieldname": "journal_context_section",
+   "fieldtype": "Section Break",
+   "label": "Reason and Source"
+  },
+  {
+   "collapsible": 1,
+   "depends_on": "eval:(doc.journal_entry_purpose !== 'Doubtful Debt Provision' && doc.voucher_type !== 'VAT Closing') || (doc.create_tax_invoice || doc.for_payment || (doc.tax_invoice_details || []).length) || (doc.apply_tds || (doc.tax_withholding_entries || []).length)",
+   "fieldname": "journal_tax_options",
+   "fieldtype": "Section Break",
+   "label": "Tax Options"
+  },
+  {
+   "fieldname": "journal_tax_column",
+   "fieldtype": "Column Break"
   }
  ],
  "icon": "notebook-pen",
