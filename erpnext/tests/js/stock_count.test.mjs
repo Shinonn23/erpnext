@@ -105,6 +105,7 @@ function setup(rows, scanned, location, resolved) {
     queries,
     displays,
     properties,
+    stock_count: context.erpnext.stock_count,
   };
 }
 
@@ -412,10 +413,66 @@ test("an item scan waits for the shelf being confirmed", async () => {
   fixture.handlers.setup(fixture.frm);
   const location = fixture.frm.fields_dict.scan_storage_location;
   location.inside_change_event = true;
+  location.get_input_value = () => "SHELF";
   location.validate("SHELF");
   await scan(fixture);
   assert.deepEqual(rows.map((row) => row.counted_qty), [0, 1]);
 });
+
+test("an item scan cannot use a pending result for a different location", async () => {
+  const rows = [row("SHELF-A"), row("SHELF-B")];
+  const fixture = setup(rows, { item_code: "Count Item" }, "", "SHELF-A");
+  fixture.handlers.setup(fixture.frm);
+  const location = fixture.frm.fields_dict.scan_storage_location;
+  location.inside_change_event = true;
+  location.validate("SHELF-A");
+  location.get_input_value = () => "SHELF-B";
+
+  await scan(fixture);
+
+  assert.deepEqual(rows.map((row) => row.counted_qty), [0, 0]);
+  assert.match(fixture.messages[0], /press Enter to confirm/);
+});
+
+for (const [change, event] of [
+  ["Typing a new shelf", "input.stock_count"],
+  ["Selecting a different shelf", "awesomplete-selectcomplete.stock_count"],
+]) {
+  test(`${change} while an item scan waits discards the outdated location`, async () => {
+    const rows = [row("SHELF-A"), row("SHELF-B")];
+    let resolveLocation;
+    const response = new Promise((resolve) => {
+      resolveLocation = resolve;
+    });
+    const fixture = setup(rows, { item_code: "Count Item" }, "", response);
+    fixture.handlers.setup(fixture.frm);
+    const location = fixture.frm.fields_dict.scan_storage_location;
+    const events = {};
+    location.$input = {
+      off() { return this; },
+      on(event, handler) {
+        events[event] = handler;
+        return this;
+      },
+    };
+    fixture.stock_count.setup_location_dropdown = () => {};
+    fixture.handlers.refresh(fixture.frm);
+
+    location.inside_change_event = true;
+    location.get_input_value = () => "SHELF-A";
+    const validation = location.validate("SHELF-A");
+    const itemScan = scan(fixture);
+
+    location.get_input_value = () => "SHELF-B";
+    events[event]?.({ originalEvent: { text: { value: "SHELF-B" } } });
+    resolveLocation("SHELF-A");
+
+    assert.equal(await validation, null);
+    await itemScan;
+    assert.deepEqual(rows.map((row) => row.counted_qty), [0, 0]);
+    assert.match(fixture.messages[0], /press Enter to confirm/);
+  });
+}
 
 test("a partially typed shelf cannot count items at the previously confirmed shelf", async () => {
   const rows = [row("STAGING"), row("SHELF")];

@@ -53,13 +53,16 @@ frappe.ui.form.on("Stock Count", {
 		scan_location.validate = (value) => {
 			value = (value || "").trim();
 			if (!value) return "";
-			scan_location.resolving_location = frappe
+			const pending = { value };
+			scan_location.pending_location = pending;
+			pending.result = frappe
 				.xcall("erpnext.stock.doctype.stock_count.stock_count.resolve_storage_location", {
 					warehouse: frm.doc.warehouse,
 					value,
 				})
+				.then((location) => (scan_location.pending_location === pending ? location : null))
 				.catch(() => null);
-			return scan_location.resolving_location;
+			return pending.result;
 		};
 		frm.set_query("count_template", () => ({
 			filters: {
@@ -113,12 +116,24 @@ frappe.ui.form.on("Stock Count", {
 		if (can_count && scan_location.$input) {
 			erpnext.stock_count.setup_location_dropdown(scan_location);
 		}
-		scan_location.$input?.off("keydown.stock_count").on("keydown.stock_count", (event) => {
-			if (event.key !== "Enter" || event.isComposing || scan_location.inside_change_event) return;
-			event.preventDefault();
-			scan_location.awesomplete.close();
-			scan_location.parse_validate_and_set_in_model(scan_location.get_input_value());
-		});
+		scan_location.$input
+			?.off("input.stock_count awesomplete-selectcomplete.stock_count keydown.stock_count")
+			.on("input.stock_count", () => {
+				// Editing the location invalidates any lookup that started for the previous input.
+				scan_location.pending_location = null;
+			})
+			.on("awesomplete-selectcomplete.stock_count", (event) => {
+				const selected = event.originalEvent.text.value;
+				if (scan_location.pending_location?.value !== selected) {
+					scan_location.pending_location = null;
+				}
+			})
+			.on("keydown.stock_count", (event) => {
+				if (event.key !== "Enter" || event.isComposing || scan_location.inside_change_event) return;
+				event.preventDefault();
+				scan_location.awesomplete.close();
+				scan_location.parse_validate_and_set_in_model(scan_location.get_input_value());
+			});
 		frm.set_df_property("items", "read_only", !can_count);
 		// set_df_property redraws only when the stored value changes: after Prepare Count reloads the form the
 		// table kept its read-only drawing until the page was reloaded, so the counter could not type counts.
@@ -325,18 +340,21 @@ frappe.ui.form.on("Stock Count", {
 		const value = (frm.doc.scan_barcode || "").trim();
 		if (!value) return;
 		const scan_location = frm.fields_dict.scan_storage_location;
+		const typed_location = (scan_location.get_input_value() || "").trim();
+		const is_resolving = scan_location.inside_change_event;
+		const pending = is_resolving ? scan_location.pending_location : null;
 		let location = frm.doc.scan_storage_location;
+		const expected_location = is_resolving ? pending?.value : location || "";
 		frm.set_value("scan_barcode", "");
-		if (scan_location.inside_change_event) {
-			location = await scan_location.resolving_location;
-			if (!location) return;
-		} else {
-			const typed_location = scan_location.get_input_value();
-			if (typed_location && typed_location.trim() !== location) {
-				frappe.msgprint(__("Select a Scan Storage Location or press Enter to confirm the location code."));
-				return;
-			}
+		const input_matches = typed_location === expected_location;
+		if (input_matches && pending) {
+			location = await pending.result;
 		}
+		if (!input_matches || (pending && scan_location.pending_location !== pending)) {
+			frappe.msgprint(__("Select a Scan Storage Location or press Enter to confirm the location code."));
+			return;
+		}
+		if (pending && !location) return;
 		return frappe
 			.call({
 				method: "erpnext.stock.utils.scan_barcode",
