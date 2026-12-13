@@ -71,6 +71,14 @@ class TestHiddenMovementFields(unittest.TestCase):
 		doc.clear_hidden_fields()
 		self.assertEqual(doc.assets[0].target_location, "Typed Earlier")
 
+	def test_an_asset_cannot_keep_hidden_changes_by_supplying_a_service_reference(self):
+		doc = movement("Issue", [{**TYPED, "service_equipment": "EQ-1"}])
+		doc.clear_hidden_fields()
+		row = doc.assets[0]
+		self.assertIsNone(row.target_location)
+		self.assertIsNone(row.target_department)
+		self.assertEqual(row.change_department, 0)
+
 	def test_an_issue_does_not_move_the_asset(self):
 		"""The latest movement's target becomes the Asset's location; a cleared Issue has none, so Asset.location stays."""
 		doc = movement("Issue", [TYPED])

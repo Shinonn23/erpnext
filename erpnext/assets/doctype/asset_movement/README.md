@@ -20,4 +20,13 @@ What a purpose shows is what it stores (`asset_movement.js` `MOVEMENT_FIELDS_BY_
 - From Employee is the custodian the system writes from the Asset on every purpose, so it is shown on every purpose
   (read only except Transfer and Issue); a Receipt keeps its Source Location (the employee return of the app reads
   both).
-- Service Equipment rows and the rows of a borrowing (written by `borrowing_core`) are left as the system wrote them.
+- A legacy Service Equipment row with no Asset and the rows of a borrowing (written by `borrowing_core`) keep their
+  original fields. Adding a service reference to an Asset row cannot bypass the purpose checks.
+
+## Department history
+
+When the Asset register policy is enabled, a submitted Reassignment with Change Department is the dated transfer
+record used for depreciation. A change of custodian alone does not transfer the Department. An explicit clear leaves
+later periods on hold. Cancelling the first transfer restores its source or the recorded initial Department if the
+source was blank. The initial effective date still applies to earlier periods. Posted ledger entries retain the
+Department recorded when they were submitted.
