@@ -203,14 +203,6 @@ class OpeningInvoiceCreationTool(Document):
 
 	def get_invoice_dict(self, row=None):
 		def get_item_dict():
-			cost_center = row.get("cost_center") or frappe.get_cached_value(
-				"Company", self.company, "cost_center"
-			)
-			if not cost_center:
-				frappe.throw(
-					_("Please set the Default Cost Center in {0} company.").format(frappe.bold(self.company))
-				)
-
 			income_expense_account_field = (
 				"income_account" if row.party_type == "Customer" else "expense_account"
 			)
@@ -226,7 +218,7 @@ class OpeningInvoiceCreationTool(Document):
 					"item_name": row.item_name or "Opening Invoice Item",
 					"description": row.item_name or "Opening Invoice Item",
 					income_expense_account_field: row.temporary_opening_account,
-					"cost_center": cost_center,
+					"cost_center": row.get("cost_center") or self.cost_center,
 					"project": row.get("project") or self.get("project"),
 				}
 			)

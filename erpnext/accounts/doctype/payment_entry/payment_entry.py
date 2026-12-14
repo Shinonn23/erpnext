@@ -1319,15 +1319,9 @@ class PaymentEntry(AccountsController):
 			return
 
 		if not exchange_gain_loss_row:
-			values = frappe.get_cached_value(
-				"Company", self.company, ("exchange_gain_loss_account", "cost_center"), as_dict=True
-			)
-
-			for fieldname, value in values.items():
-				if value:
-					continue
-
-				label = _(frappe.get_meta("Company").get_label(fieldname))
+			account = frappe.get_cached_value("Company", self.company, "exchange_gain_loss_account")
+			if not account:
+				label = _(frappe.get_meta("Company").get_label("exchange_gain_loss_account"))
 				return frappe.msgprint(
 					_("Please set {0} in Company {1} to account for Exchange Gain / Loss").format(
 						label, get_link_to_form("Company", self.company)
@@ -1340,8 +1334,7 @@ class PaymentEntry(AccountsController):
 			exchange_gain_loss_row = self.append(
 				"deductions",
 				{
-					"account": values.exchange_gain_loss_account,
-					"cost_center": values.cost_center,
+					"account": account,
 					"is_exchange_gain_loss": 1,
 				},
 			)
@@ -1542,9 +1535,6 @@ class PaymentEntry(AccountsController):
 		for d in self.get("references"):
 			# re-defining dr_or_cr for every reference in order to avoid the last value affecting calculation of reverse
 			dr_or_cr = "credit" if self.payment_type == "Receive" else "debit"
-			cost_center = self.cost_center
-			if d.reference_doctype == "Sales Invoice" and not cost_center:
-				cost_center = frappe.db.get_value(d.reference_doctype, d.reference_name, "cost_center")
 
 			gle = party_gl_dict.copy()
 
@@ -1569,7 +1559,7 @@ class PaymentEntry(AccountsController):
 						"party": self.party,
 						"against": against_account,
 						"account_currency": self.party_account_currency,
-						"cost_center": cost_center,
+						"cost_center": self.cost_center,
 						dr_or_cr + "_in_account_currency": d.allocated_amount,
 						dr_or_cr: allocated_amount_in_company_currency,
 						dr_or_cr + "_in_transaction_currency": d.allocated_amount
@@ -1915,7 +1905,6 @@ class PaymentEntry(AccountsController):
 	def calculate_deductions(self, tax_details):
 		return {
 			"account": tax_details["tax"]["account_head"],
-			"cost_center": frappe.get_cached_value("Company", self.company, "cost_center"),
 			"amount": self.total_allocated_amount * (tax_details["tax"]["rate"] / 100),
 		}
 
@@ -2933,7 +2922,7 @@ def get_account_details(account, date, cost_center=None):
 @frappe.whitelist()
 def get_company_defaults(company):
 	frappe.has_permission("Company", doc=company, throw=True)
-	fields = ["write_off_account", "exchange_gain_loss_account", "cost_center"]
+	fields = ["write_off_account", "exchange_gain_loss_account"]
 	return frappe.get_cached_value("Company", company, fields, as_dict=1)
 
 
@@ -3186,7 +3175,6 @@ def get_payment_entry(
 	pe = frappe.new_doc("Payment Entry")
 	pe.payment_type = payment_type
 	pe.company = doc.company
-	pe.cost_center = doc.get("cost_center")
 	pe.posting_date = nowdate()
 	pe.reference_date = reference_date
 	pe.mode_of_payment = doc.get("mode_of_payment")
@@ -3262,7 +3250,6 @@ def get_payment_entry(
 						"deductions",
 						{
 							"account": doc.income_account,
-							"cost_center": doc.cost_center,
 							"amount": -1 * unpaid_dunning_amount,
 							"description": _("Interest and/or dunning fee"),
 							"dunning": doc.name,
@@ -3653,8 +3640,6 @@ def set_pending_discount_loss(pe, doc, discount_amount, base_total_discount_loss
 			"deductions",
 			{
 				"account": frappe.get_cached_value("Company", pe.company, account_type),
-				"cost_center": pe.cost_center
-				or frappe.get_cached_value("Company", pe.company, "cost_center"),
 				"amount": discount_amount * positive_negative,
 			},
 		)
@@ -3705,7 +3690,6 @@ def add_income_discount_loss(pe, doc, total_discount_percent) -> float:
 		"deductions",
 		{
 			"account": frappe.get_cached_value("Company", pe.company, "default_discount_account"),
-			"cost_center": pe.cost_center or frappe.get_cached_value("Company", pe.company, "cost_center"),
 			"amount": flt(base_loss_on_income, precision) * positive_negative,
 		},
 	)
@@ -3739,8 +3723,6 @@ def add_tax_discount_loss(pe, doc, total_discount_percentage) -> float:
 			"deductions",
 			{
 				"account": account,
-				"cost_center": pe.cost_center
-				or frappe.get_cached_value("Company", pe.company, "cost_center"),
 				"amount": flt(loss, precision) * positive_negative,
 			},
 		)

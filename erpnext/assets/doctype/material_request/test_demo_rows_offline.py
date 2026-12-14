@@ -97,7 +97,9 @@ class TestDemoRows(TestCase):
 			"set_responsible_employee",
 		):
 			setattr(doc, name, lambda: None)
-		doc.before_validate()
+		with patch.object(frappe, "get_hooks", return_value=[]) as hooks:
+			doc.before_validate()
+		hooks.assert_any_call("borrowing_request_policies")
 		row = doc.items[0]
 		self.assertEqual(row.item_type, "Fixed Asset")
 		self.assertEqual(row.asset, "ASSET-A")

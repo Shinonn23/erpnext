@@ -33,6 +33,8 @@ frappe.ui.form.on("Asset", {
 			return {
 				filters: {
 					company: frm.doc.company,
+					is_group: 0,
+					disabled: 0,
 				},
 			};
 		});
@@ -41,6 +43,7 @@ frappe.ui.form.on("Asset", {
 			return {
 				filters: {
 					company: frm.doc.company,
+					status: "Active",
 				},
 			};
 		});
@@ -114,14 +117,20 @@ frappe.ui.form.on("Asset", {
 
 		let has_create_buttons = false;
 		if (frm.doc.docstatus == 1) {
+			const treatment = frm.doc.registered_treatment || frm.doc.register_treatment;
+			const can_value =
+				frappe.boot.can_read_asset_values !== false &&
+				(!treatment || treatment === "Capitalized");
 			if (["Submitted", "Partially Depreciated"].includes(frm.doc.status)) {
-				frm.add_custom_button(
-					__("Asset Value Adjustment"),
-					function () {
-						frm.trigger("create_asset_value_adjustment");
-					},
-					__("Create")
-				);
+				if (can_value) {
+					frm.add_custom_button(
+						__("Asset Value Adjustment"),
+						function () {
+							frm.trigger("create_asset_value_adjustment");
+						},
+						__("Create")
+					);
+				}
 
 				frm.add_custom_button(
 					__("Asset Repair"),
@@ -134,8 +143,9 @@ frappe.ui.form.on("Asset", {
 			}
 
 			if (
+				can_value &&
 				!frm.doc.calculate_depreciation &&
-				["Submitted", "Partially Depreciated", "Fully Depreciated"].includes(frm.doc.status)
+				["Submitted", "Partially Depreciated"].includes(frm.doc.status)
 			) {
 				frm.add_custom_button(
 					__("Depreciation Entry"),
@@ -173,14 +183,16 @@ frappe.ui.form.on("Asset", {
 						"Asset Repair"
 					);
 				}
-				frm.add_custom_button(
-					__("Split Asset"),
-					function () {
-						frm.trigger("split_asset");
-					},
-					__("Actions"),
-					"Asset"
-				);
+				if (can_value) {
+					frm.add_custom_button(
+						__("Split Asset"),
+						function () {
+							frm.trigger("split_asset");
+						},
+						__("Actions"),
+						"Asset"
+					);
+				}
 
 				frm.add_custom_button(
 					__("Transfer Asset"),
@@ -199,21 +211,23 @@ frappe.ui.form.on("Asset", {
 					__("Actions")
 				);
 
-				frm.add_custom_button(
-					__("Sell Asset"),
-					function () {
-						frm.trigger("sell_asset");
-					},
-					__("Actions"),
-					"Sales Invoice"
-				);
+				if (can_value) {
+					frm.add_custom_button(
+						__("Sell Asset"),
+						function () {
+							frm.trigger("sell_asset");
+						},
+						__("Actions"),
+						"Sales Invoice"
+					);
+				}
 			} else if (frm.doc.status == "Scrapped") {
 				frm.add_custom_button(__("Restore Asset"), function () {
 					erpnext.asset.restore_asset(frm);
 				}).addClass("btn-primary");
 			}
 
-			if (await frm.events.should_show_accounting_ledger(frm)) {
+			if (can_value && (await frm.events.should_show_accounting_ledger(frm))) {
 				frm.add_custom_button(
 					__("Accounting Ledger"),
 					function () {
@@ -233,7 +247,7 @@ frappe.ui.form.on("Asset", {
 				frm.trigger("set_depr_posting_failure_alert");
 			}
 
-			frm.trigger("setup_chart_and_depr_schedule_view");
+			if (can_value) frm.trigger("setup_chart_and_depr_schedule_view");
 		}
 
 		frm.trigger("toggle_reference_doc");
@@ -294,16 +308,11 @@ frappe.ui.form.on("Asset", {
 	},
 
 	set_depr_posting_failure_alert: function (frm) {
-		const alert = `
-			<div class="row">
-				<div class="col-xs-12 col-sm-6">
-					<span class="indicator whitespace-nowrap red">
-						<span>${__("Failed to post depreciation entries")}</span>
-					</span>
-				</div>
-			</div>`;
-
-		frm.dashboard.set_headline_alert(alert);
+		frm.dashboard.set_headline_alert(
+			frappe.boot.can_read_asset_values
+				? __("Some periods are unposted. Open Depreciation Review to check this Asset.")
+				: __("Failed to post depreciation entries")
+		);
 	},
 
 	toggle_reference_doc: function (frm) {
@@ -471,7 +480,11 @@ frappe.ui.form.on("Asset", {
 		}
 
 		// Without an Asset Category there are no depreciation accounts to chart (e.g. supplier-owned equipment).
-		if (!frm.doc.asset_category || frm.doc.finance_books.length > 1) {
+		if (
+			!frm.doc.asset_category ||
+			frm.doc.finance_books?.length > 1 ||
+			(frm.doc.calculate_depreciation && !frm.doc.finance_books?.length)
+		) {
 			return;
 		}
 
@@ -612,7 +625,7 @@ frappe.ui.form.on("Asset", {
 				if (!frm.doc.net_purchase_amount) {
 					frm.set_value("net_purchase_amount", 0);
 				}
-			} else {
+			} else if (frm.doc.register_treatment !== "Expensed") {
 				frm.set_df_property("net_purchase_amount", "read_only", 0);
 			}
 		}
@@ -852,7 +865,6 @@ frappe.ui.form.on("Asset", {
 					frm.set_value("net_purchase_amount", data.net_purchase_amount);
 					frm.set_value("purchase_amount", data.net_purchase_amount);
 					frm.set_value("asset_quantity", data.asset_quantity);
-					frm.set_value("cost_center", data.cost_center);
 					if (data.asset_location) {
 						frm.set_value("location", data.asset_location);
 					}

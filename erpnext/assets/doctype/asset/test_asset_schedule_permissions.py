@@ -16,6 +16,10 @@ class TestAssetSchedulePermissions(TestCase):
 				with self.subTest(existing=existing, ignore_permissions=permission_flag):
 					asset = Mock(spec=asset_module.Asset)
 					asset.name = "ASSET-1"
+					asset.asset_type = "Existing Asset"
+					asset._is_zero_value_composite_draft.side_effect = (
+						lambda: asset_module.Asset._is_zero_value_composite_draft(asset)
+					)
 					asset.flags = frappe._dict()
 					if permission_flag is not None:
 						asset.flags.ignore_permissions = permission_flag

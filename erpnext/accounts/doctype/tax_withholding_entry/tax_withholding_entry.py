@@ -10,7 +10,6 @@ from frappe.model.document import Document
 from frappe.query_builder.functions import IfNull, Sum
 from frappe.utils import flt
 
-import erpnext
 from erpnext.accounts.utils import get_advance_payment_doctypes
 
 DOCTYPE = "Tax Withholding Entry"
@@ -743,7 +742,7 @@ class TaxWithholdingController:
 		self.calculate_taxes_and_totals()
 
 	def _create_tax_row(self, account_head, tax_amount):
-		cost_center = self.doc.cost_center or erpnext.get_default_cost_center(self.doc.company)
+		cost_center = self.doc.cost_center
 		return self.doc.append(
 			"taxes",
 			{
@@ -1532,8 +1531,7 @@ class JournalTaxWithholding(TaxWithholdingController):
 					),
 					"account_currency": account_currency,
 					"exchange_rate": exchange_rate,
-					"cost_center": self.doc.get("cost_center")
-					or erpnext.get_default_cost_center(self.doc.company),
+					"cost_center": self.doc.get("cost_center"),
 					"credit": 0,
 					"credit_in_account_currency": 0,
 					"debit": 0,

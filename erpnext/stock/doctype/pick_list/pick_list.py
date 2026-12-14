@@ -2577,8 +2577,6 @@ def map_pl_locations(pick_list, item_mapper, target_doc, sales_order=None):
 				target_doc.items.remove(child_item)
 				continue
 
-			update_child_item(source_doc, child_item, target_doc)
-
 	add_product_bundles_to_target(pick_list, target_doc, item_mapper, sales_order)
 	set_target_missing_values(target_doc)
 
@@ -2612,7 +2610,6 @@ def add_product_bundles_to_target(pick_list, target_doc, item_mapper, sales_orde
 		)
 		target_bundle_item.pick_list_item = value.pick_list_item
 		target_bundle_item.against_pick_list = pick_list.name
-		update_child_item(sales_order_item, target_bundle_item, target_doc)
 
 
 @frappe.whitelist()
@@ -2707,30 +2704,6 @@ def get_actual_qty(item_code, warehouse):
 		"Bin",
 		{"item_code": item_code, "warehouse": warehouse},
 		"actual_qty",
-	)
-
-
-def update_delivery_note_item(source, target, delivery_note):
-	return update_child_item(source, target, delivery_note)
-
-
-def update_child_item(source, target, target_doc):
-	cost_center = frappe.db.get_value("Project", target_doc.project, "cost_center")
-	if not cost_center:
-		cost_center = get_cost_center(source.item_code, "Item", target_doc.company)
-
-	if not cost_center:
-		cost_center = get_cost_center(source.item_group, "Item Group", target_doc.company)
-
-	target.cost_center = cost_center
-
-
-def get_cost_center(for_item, from_doctype, company):
-	"""Returns Cost Center for Item or Item Group"""
-	return frappe.db.get_value(
-		"Item Default",
-		fieldname=["buying_cost_center"],
-		filters={"parent": for_item, "parenttype": from_doctype, "company": company},
 	)
 
 

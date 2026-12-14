@@ -760,7 +760,6 @@ def make_return_doc(doctype: str, source_name: str, target_doc=None, return_agai
 			target_doc.so_detail = source_doc.so_detail
 			target_doc.expense_account = source_doc.expense_account
 			target_doc.dn_detail = source_doc.name
-			target_doc.cost_center = source_doc.cost_center
 			if default_warehouse_for_sales_return:
 				target_doc.warehouse = default_warehouse_for_sales_return
 		elif doctype == "Sales Invoice" or doctype == "POS Invoice":
@@ -872,15 +871,33 @@ def make_return_doc(doctype: str, source_name: str, target_doc=None, return_agai
 		{
 			doctype: {
 				"doctype": doctype,
+				"field_map": {
+					"cost_center": "cost_center",
+					"write_off_cost_center": "write_off_cost_center",
+					"loyalty_redemption_cost_center": "loyalty_redemption_cost_center",
+				},
 				"validation": {
 					"docstatus": ["=", 1],
 				},
 			},
 			doctype + " Item": {
 				"doctype": doctype + " Item",
-				"field_map": {"serial_no": "serial_no", "batch_no": "batch_no", "bom": "bom"},
+				"field_map": {
+					"serial_no": "serial_no",
+					"batch_no": "batch_no",
+					"bom": "bom",
+					"cost_center": "cost_center",
+				},
 				"postprocess": update_item,
 				"condition": item_condition,
+			},
+			"Purchase Taxes and Charges": {
+				"doctype": "Purchase Taxes and Charges",
+				"field_map": {"cost_center": "cost_center"},
+			},
+			"Sales Taxes and Charges": {
+				"doctype": "Sales Taxes and Charges",
+				"field_map": {"cost_center": "cost_center"},
 			},
 			"Payment Schedule": {"doctype": "Payment Schedule", "postprocess": update_terms},
 		},

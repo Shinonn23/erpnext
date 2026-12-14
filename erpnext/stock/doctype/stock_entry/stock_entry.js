@@ -948,9 +948,6 @@ frappe.ui.form.on("Stock Entry", {
 		frm.fields_dict.items.grid.refresh();
 		frm.cscript.toggle_related_fields(frm.doc);
 	},
-	cost_center(frm, cdt, cdn) {
-		erpnext.utils.copy_value_in_all_rows(frm.doc, cdt, cdn, "items", "cost_center");
-	},
 	validate_purpose_consumption: function (frm) {
 		frappe
 			.call({
@@ -1404,7 +1401,6 @@ frappe.ui.form.on("Stock Entry Detail", {
 				batch_no: d.batch_no,
 				bom_no: d.bom_no,
 				expense_account: d.expense_account,
-				cost_center: d.cost_center,
 				company: frm.doc.company,
 				qty: d.qty,
 				voucher_type: frm.doc.doctype,
@@ -1452,10 +1448,6 @@ frappe.ui.form.on("Stock Entry Detail", {
 
 	expense_account(frm, cdt, cdn) {
 		erpnext.utils.copy_value_in_all_rows(frm.doc, cdt, cdn, "items", "expense_account");
-	},
-
-	cost_center(frm, cdt, cdn) {
-		erpnext.utils.copy_value_in_all_rows(frm.doc, cdt, cdn, "items", "cost_center");
 	},
 
 	sample_quantity(frm, cdt, cdn) {
@@ -1756,31 +1748,8 @@ erpnext.stock.StockEntry = class StockEntry extends erpnext.stock.StockControlle
 
 			erpnext.accounts.dimensions.update_dimension(this.frm, this.frm.doctype);
 
-			if (!this.frm.doc.__onload?.load_after_mapping) {
-				this.set_default_account("cost_center", "cost_center");
-			}
-
 			this.frm.refresh_fields("items");
 		}
-	}
-
-	set_default_account(company_fieldname, fieldname) {
-		var me = this;
-
-		return this.frm.call({
-			method: "erpnext.accounts.utils.get_company_default",
-			args: {
-				fieldname: company_fieldname,
-				company: this.frm.doc.company,
-			},
-			callback: function (r) {
-				if (!r.exc) {
-					$.each(me.frm.doc.items || [], function (i, d) {
-						d[fieldname] = r.message;
-					});
-				}
-			},
-		});
 	}
 
 	clean_up() {
@@ -1894,8 +1863,8 @@ erpnext.stock.StockEntry = class StockEntry extends erpnext.stock.StockControlle
 	items_add(doc, cdt, cdn) {
 		var row = frappe.get_doc(cdt, cdn);
 
-		if (!(row.expense_account && row.cost_center)) {
-			this.frm.script_manager.copy_from_first_row("items", row, ["expense_account", "cost_center"]);
+		if (!row.expense_account) {
+			this.frm.script_manager.copy_from_first_row("items", row, ["expense_account"]);
 		}
 
 		if (this.frm.doc.from_warehouse) row.s_warehouse = this.frm.doc.from_warehouse;

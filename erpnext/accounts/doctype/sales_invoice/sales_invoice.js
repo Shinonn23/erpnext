@@ -576,7 +576,7 @@ erpnext.accounts.SalesInvoiceController = class SalesInvoiceController extends (
 
 	items_add(doc, cdt, cdn) {
 		const row = frappe.get_doc(cdt, cdn);
-		const field_copy = ["income_account", "discount_account", "cost_center"];
+		const field_copy = ["income_account", "discount_account"];
 		if (doc.project) {
 			frappe.model.set_value(cdt, cdn, "project", doc.project);
 		} else {
@@ -615,7 +615,6 @@ erpnext.accounts.SalesInvoiceController = class SalesInvoiceController extends (
 				},
 				callback: function (r, rt) {
 					frappe.model.set_value(cdt, cdn, "income_account", r.message[0]);
-					frappe.model.set_value(cdt, cdn, "cost_center", r.message[1]);
 				},
 			});
 		}
@@ -1022,7 +1021,6 @@ frappe.ui.form.on("Sales Invoice", {
 				callback: function (r) {
 					if (r) {
 						frm.set_value("loyalty_redemption_account", r.message.expense_account);
-						frm.set_value("loyalty_redemption_cost_center", r.message.cost_center);
 						frm.redemption_conversion_factor = r.message.conversion_factor;
 					}
 				},

@@ -22,8 +22,7 @@ from erpnext.controllers.mapper import get_qty_already_mapped
 from erpnext.manufacturing.doctype.blanket_order.blanket_order import (
 	validate_against_blanket_order,
 )
-from erpnext.setup.doctype.item_group.item_group import get_item_group_defaults
-from erpnext.stock.doctype.item.item import get_item_defaults, get_last_purchase_details
+from erpnext.stock.doctype.item.item import get_last_purchase_details
 from erpnext.stock.stock_balance import get_ordered_qty, update_bin_qty
 from erpnext.stock.utils import get_bin
 from erpnext.subcontracting.doctype.subcontracting_bom.subcontracting_bom import (
@@ -939,15 +938,6 @@ def get_mapped_purchase_invoice(source_name, target_doc=None, ignore_permissions
 			0
 			if is_unit_price_row(obj, has_unit_price_items)
 			else flt(obj.qty) - get_billed_and_mapped_qty(obj.name)
-		)
-
-		item = get_item_defaults(target.item_code, source_parent.company)
-		item_group = get_item_group_defaults(target.item_code, source_parent.company)
-		target.cost_center = (
-			obj.cost_center
-			or frappe.db.get_value("Project", obj.project, "cost_center")
-			or item.get("buying_cost_center")
-			or item_group.get("buying_cost_center")
 		)
 
 	def select_item(d):

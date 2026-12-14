@@ -2745,12 +2745,12 @@ class TestSalesInvoice(ERPNextTestSuite):
 			self.assertEqual(expected_values[gle.account]["project"], gle.project)
 
 	def test_sales_invoice_without_cost_center(self):
-		cost_center = "_Test Cost Center - _TC"
-		si = create_sales_invoice(debit_to="Debtors - _TC")
+		si = create_sales_invoice(debit_to="Debtors - _TC", cost_center=None)
+		self.assertFalse(si.items[0].cost_center)
 
 		expected_values = {
 			"Debtors - _TC": {"cost_center": None},
-			"Sales - _TC": {"cost_center": cost_center},
+			"Sales - _TC": {"cost_center": None},
 		}
 
 		gl_entries = frappe.db.sql(
@@ -5689,7 +5689,7 @@ def create_sales_invoice(**args):
 			"discount_account": args.discount_account or None,
 			"discount_amount": args.discount_amount or 0,
 			"asset": args.asset or None,
-			"cost_center": args.cost_center or "_Test Cost Center - _TC",
+			"cost_center": args.get("cost_center", "_Test Cost Center - _TC"),
 			"conversion_factor": args.get("conversion_factor", 1),
 			"incoming_rate": args.incoming_rate or 0,
 			"serial_and_batch_bundle": bundle_id,

@@ -91,8 +91,8 @@ class AssetValueAdjustment(Document):
 			depreciation_expense_account,
 		) = get_depreciation_accounts(asset.asset_category, asset.company)
 
-		depreciation_cost_center, depreciation_series = frappe.get_cached_value(
-			"Company", asset.company, ["depreciation_cost_center", "series_for_depreciation_entry"]
+		depreciation_series = frappe.get_cached_value(
+			"Company", asset.company, "series_for_depreciation_entry"
 		)
 
 		je = frappe.new_doc("Journal Entry")
@@ -104,10 +104,10 @@ class AssetValueAdjustment(Document):
 		je.finance_book = self.finance_book
 
 		entry_template = {
-			"cost_center": self.cost_center or depreciation_cost_center,
+			"cost_center": self.cost_center,
 			"reference_type": "Asset",
 			"reference_name": asset.name,
-			"department": asset.department,
+			"department": self.get("department") or asset.department,
 		}
 
 		if self.difference_amount < 0:

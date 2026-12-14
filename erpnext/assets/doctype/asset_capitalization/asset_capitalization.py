@@ -27,7 +27,6 @@ from erpnext.setup.doctype.item_group.item_group import get_item_group_defaults
 from erpnext.stock.doctype.item.item import get_item_defaults
 from erpnext.stock.get_item_details import (
 	ItemDetailsCtx,
-	get_default_cost_center,
 	get_default_expense_account,
 	get_item_warehouse_,
 )
@@ -311,9 +310,6 @@ class AssetCapitalization(StockController):
 					frappe.throw(_("Row #{0}: Amount must be a positive number").format(d.idx))
 
 				self.validate_item(item)
-
-			if not d.cost_center:
-				d.cost_center = frappe.get_cached_value("Company", self.company, "cost_center")
 
 	def validate_source_mandatory(self):
 		if not (self.get("stock_items") or self.get("asset_items") or self.get("service_items")):
@@ -672,17 +668,6 @@ def get_target_item_details(item_code: str | None = None, company: str | None = 
 	# Set Item Details
 	out.target_item_name = item.item_name
 
-	# Cost Center
-	item_defaults = get_item_defaults(item.name, company)
-	item_group_defaults = get_item_group_defaults(item.name, company)
-	brand_defaults = get_brand_defaults(item.name, company)
-	out.cost_center = get_default_cost_center(
-		ItemDetailsCtx({"item_code": item.name, "company": company}),
-		item_defaults,
-		item_group_defaults,
-		brand_defaults,
-	)
-
 	return out
 
 
@@ -735,12 +720,6 @@ def get_consumed_stock_item_details(ctx: ItemDetailsCtx):
 	out.warehouse = get_item_warehouse_(ctx, item, overwrite_warehouse=True) if item else None
 	if out.warehouse:
 		frappe.has_permission("Warehouse", doc=out.warehouse, throw=True)
-
-	# Cost Center
-	item_defaults = get_item_defaults(item.name, ctx.company)
-	item_group_defaults = get_item_group_defaults(item.name, ctx.company)
-	brand_defaults = get_brand_defaults(item.name, ctx.company)
-	out.cost_center = get_default_cost_center(ctx, item_defaults, item_group_defaults, brand_defaults)
 
 	if ctx.item_code and out.warehouse:
 		incoming_rate_args = frappe._dict(
@@ -829,13 +808,6 @@ def get_consumed_asset_details(ctx):
 	else:
 		out.fixed_asset_account = None
 
-	# Cost Center
-	if asset_details.item_code:
-		item = frappe.get_cached_doc("Item", asset_details.item_code)
-		item_defaults = get_item_defaults(item.name, ctx.company)
-		item_group_defaults = get_item_group_defaults(item.name, ctx.company)
-		brand_defaults = get_brand_defaults(item.name, ctx.company)
-		out.cost_center = get_default_cost_center(ctx, item_defaults, item_group_defaults, brand_defaults)
 	return out
 
 
@@ -859,7 +831,6 @@ def get_service_item_details(ctx):
 	brand_defaults = get_brand_defaults(item.name, ctx.company)
 
 	out.expense_account = get_default_expense_account(ctx, item_defaults, item_group_defaults, brand_defaults)
-	out.cost_center = get_default_cost_center(ctx, item_defaults, item_group_defaults, brand_defaults)
 
 	return out
 

@@ -1037,9 +1037,7 @@ class SalesInvoice(SellingController):
 				"select_print_heading",
 				"write_off_account",
 				"taxes_and_charges",
-				"write_off_cost_center",
 				"apply_discount_on",
-				"cost_center",
 			):
 				if (not for_validate) or (for_validate and not self.get(fieldname)):
 					self.set(fieldname, pos.get(fieldname))
@@ -1937,6 +1935,7 @@ class SalesInvoice(SellingController):
 
 		for gle in fixed_asset_gl_entries:
 			gle["against"] = self.customer
+			gle["cost_center"] = item.cost_center or self.cost_center
 			gl_entries.append(self.get_gl_dict(gle, item=item))
 
 	@property
@@ -2089,7 +2088,6 @@ class SalesInvoice(SellingController):
 			and flt(self.write_off_amount, self.precision("write_off_amount"))
 		):
 			write_off_account_currency = get_account_currency(self.write_off_account)
-			default_cost_center = frappe.get_cached_value("Company", self.company, "cost_center")
 
 			gl_entries.append(
 				self.get_gl_dict(
@@ -2130,7 +2128,7 @@ class SalesInvoice(SellingController):
 						"debit_in_transaction_currency": flt(
 							self.write_off_amount, self.precision("write_off_amount")
 						),
-						"cost_center": self.cost_center or self.write_off_cost_center or default_cost_center,
+						"cost_center": self.cost_center or self.write_off_cost_center,
 					},
 					write_off_account_currency,
 					item=self,
@@ -2148,7 +2146,7 @@ class SalesInvoice(SellingController):
 				round_off_cost_center,
 				round_off_for_opening,
 			) = get_round_off_account_and_cost_center(
-				self.company, "Sales Invoice", self.name, self.use_company_roundoff_cost_center
+				self.company, "Sales Invoice", self.name
 			)
 
 			if self.is_opening == "Yes" and self.rounding_adjustment:
@@ -2180,9 +2178,7 @@ class SalesInvoice(SellingController):
 						"credit": flt(
 							self.base_rounding_adjustment, self.precision("base_rounding_adjustment")
 						),
-						"cost_center": round_off_cost_center
-						if self.use_company_roundoff_cost_center
-						else (self.cost_center or round_off_cost_center),
+						"cost_center": self.cost_center or round_off_cost_center,
 					},
 					item=self,
 				)
@@ -2656,7 +2652,6 @@ def make_delivery_note(source_name, target_doc=None):
 					"serial_no": "serial_no",
 					"sales_order": "against_sales_order",
 					"so_detail": "so_detail",
-					"cost_center": "cost_center",
 				},
 				"postprocess": update_item,
 				"condition": lambda doc: doc.delivered_by_supplier != 1
@@ -3320,7 +3315,6 @@ def create_dunning(source_name, target_doc=None, ignore_permissions=False):
 			target.rate_of_interest = dunning_type.rate_of_interest
 			target.dunning_fee = dunning_type.dunning_fee
 			target.income_account = dunning_type.income_account
-			target.cost_center = dunning_type.cost_center
 			target.language = source.language
 			target.get_dunning_letter_text()
 

@@ -314,7 +314,7 @@ def make_adjustment_entry(
 			"posting_time": posting_time,
 			"set_posting_time": 1,
 			"expense_account": expense_account or get_stock_adjustment_account(company),
-			"cost_center": cost_center or frappe.get_cached_value("Company", company, "cost_center"),
+			"cost_center": cost_center,
 		}
 	)
 

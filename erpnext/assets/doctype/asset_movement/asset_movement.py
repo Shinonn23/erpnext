@@ -88,6 +88,10 @@ class AssetMovement(Document):
 		if self.get("is_borrowing_transaction") or self.get("borrowing"):
 			return
 		for row in self.assets:
+			# Legacy service-only handovers carry their own location. An Asset row always
+			# follows the movement purpose, even if a caller also supplies a service field.
+			if not row.get("asset") and row.get("service_equipment"):
+				continue
 			if self.purpose in ("Issue", "Reassignment"):
 				row.source_location = None
 				row.target_location = None
@@ -489,6 +493,8 @@ class AssetMovement(Document):
 			# Legacy movements have no department snapshot. Use the cancelled row's
 			# source value as the baseline when this was the first department change.
 			department = cstr(movement_item.source_department)
+			if not department and frappe.get_meta("Asset").has_field("initial_department"):
+				department = cstr(frappe.db.get_value("Asset", movement_item.asset, "initial_department"))
 		else:
 			return
 

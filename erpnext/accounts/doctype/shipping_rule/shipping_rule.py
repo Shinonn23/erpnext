@@ -152,11 +152,18 @@ class ShippingRule(Document):
 					)
 				)
 
+	def get_shipping_tax_rows(self, doc):
+		return doc.get(
+			"taxes",
+			filters={"charge_type": "Actual", "account_head": self.account, "description": self.label},
+		)
+
 	def add_shipping_rule_to_tax_table(self, doc, shipping_amount):
 		shipping_charge = {
 			"charge_type": "Actual",
 			"account_head": self.account,
-			"cost_center": self.cost_center,
+			"description": self.label,
+			"tax_amount": shipping_amount,
 		}
 		if self.shipping_rule_type == "Selling":
 			# check if not applied on purchase
@@ -174,20 +181,10 @@ class ShippingRule(Document):
 			)
 			shipping_charge["add_deduct_tax"] = "Add"
 
-		shipping_charge_filters = shipping_charge.copy()
-		if not self.cost_center:
-			shipping_charge_filters["cost_center"] = (
-				"in",
-				(None, "", erpnext.get_default_cost_center(doc.company)),
-			)
-
-		existing_shipping_charge = doc.get("taxes", filters=shipping_charge_filters)
+		existing_shipping_charge = self.get_shipping_tax_rows(doc)
 		if existing_shipping_charge:
-			# take the last record found
-			existing_shipping_charge[-1].tax_amount = shipping_amount
+			existing_shipping_charge[-1].update(shipping_charge)
 		else:
-			shipping_charge["tax_amount"] = shipping_amount
-			shipping_charge["description"] = self.label
 			doc.append("taxes", shipping_charge)
 
 	def sort_shipping_rule_conditions(self):
