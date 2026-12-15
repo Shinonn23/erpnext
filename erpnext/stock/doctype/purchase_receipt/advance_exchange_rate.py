@@ -156,7 +156,7 @@ def set_advance_exchange_rate(receipt, plans=None):
 	return True
 
 
-def get_order_advances(receipt, order):
+def get_order_advances(receipt, order, *, preview=False):
 	# Take the same order lock as payment schedule updates before a receipt claims an advance.
 	if receipt.get("_action") == "submit":
 		frappe.db.get_value("Purchase Order", order, "name", for_update=True)
@@ -213,6 +213,9 @@ def get_order_advances(receipt, order):
 		else:
 			rate = ZERO
 		if not rate or not target_rate:
+			# A missing historical rate must not prevent opening the order to investigate it.
+			if preview:
+				return []
 			frappe.throw(
 				_("The posted advance for Purchase Order {0} needs a recorded exchange rate in {1}.").format(
 					order, receipt.currency

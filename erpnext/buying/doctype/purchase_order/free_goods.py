@@ -3,7 +3,10 @@
 
 import frappe
 from frappe import _
-from frappe.utils import cint, flt
+from frappe.utils import cint, flt, getdate
+
+from erpnext.stock.doctype.purchase_receipt import advance_exchange_rate as fx
+from erpnext.stock.doctype.purchase_receipt.free_goods_cost import get_order_cost_plan
 
 FREE_GOODS_FIELDS = ("is_free_item", "allocate_free_goods_cost")
 
@@ -149,3 +152,81 @@ def validate_free_goods_update(order):
 		if not cint(row.is_free_item) and not cint(old.is_free_item):
 			frappe.throw(_("Row {0}: only free items have an allocation option.").format(row.idx))
 	order.flags.free_goods_changed = True
+
+
+def preview_allocated_costs(order):
+	"""Show posted unit costs and the remaining advance rate in the protected, read-only Desk field."""
+	if order.docstatus != 1 or not any(row.get("allocated_unit_cost") for row in order.get("items")):
+		return
+	if not order.get("items")[0].has_permlevel_access_to("allocated_unit_cost"):
+		return
+	if order.currency == order.company_currency or not (plan := get_order_cost_plan(order)):
+		return
+
+	received = {}
+	for item in frappe.get_all(
+		"Purchase Receipt Item",
+		filters={"purchase_order": order.name, "docstatus": 1},
+		fields=["purchase_order_item", "stock_qty", "base_net_amount", "free_goods_cost_adjustment"],
+	):
+		# Include signed returns. Landed costs and other later valuation changes are separate.
+		qty, value = received.get(item.purchase_order_item, (fx.ZERO, fx.ZERO))
+		received[item.purchase_order_item] = (
+			qty + fx.decimal(item.stock_qty),
+			value + fx.decimal(item.base_net_amount) + fx.decimal(item.free_goods_cost_adjustment),
+		)
+
+	rate, basis = remaining_advance_rate(order, plan, received)
+	sources = {}
+	for row in order.get("items"):
+		if row.name not in plan["unit_costs"]:
+			continue
+		qty, value = received.get(row.name, (fx.ZERO, fx.ZERO))
+		if qty > 0:
+			row.allocated_unit_cost = flt(value / qty, 6)
+			sources[row.name] = "received"
+		elif rate:
+			row.allocated_unit_cost = flt(plan["unit_costs"][row.name] * rate, 6)
+			sources[row.name] = basis
+		else:
+			sources[row.name] = "estimate"
+	order.set_onload("allocated_cost_sources", sources)
+
+
+def remaining_advance_rate(order, plan, received):
+	"""Only quote the covered portion until a receipt fixes the exchange rate for the balance."""
+	costs = plan["unit_costs"]
+	if all(received.get(key, (0,))[0] > 0 for key in costs):
+		return None, None
+
+	context = frappe._dict(
+		company=order.company, supplier=order.supplier, currency=order.currency, posting_date=getdate()
+	)
+	advances = fx.get_order_advances(context, order.name, preview=True)
+	spread = sum(a.amount for a in advances) >= plan["grand_total"]
+	if received and any(a.amount > 0 for a in advances):
+		fx.subtract_prior_receipts(context, order.name, advances)
+
+	remaining = sum(
+		costs[row.name] * max(fx.ZERO, fx.decimal(row.stock_qty) - received.get(row.name, (0,))[0])
+		for row in order.get("items")
+		if row.name in costs
+	)
+	if plan["net_total"]:
+		remaining = remaining * plan["grand_total"] / plan["net_total"]
+	_, value, unpaid = fx.consume_advances(remaining, advances, context.posting_date, spread=spread)
+	if remaining <= unpaid:
+		return None, None
+	partial = flt(unpaid, order.precision("grand_total")) > 0
+	return value / (remaining - unpaid), "partial" if partial else "advance"
+
+
+def restore_approved_costs(order):
+	"""Never feed a Desk preview back into the weights used to price subsequent receipts."""
+	previous = order.get_doc_before_save()
+	if not previous:
+		return
+	stored = {row.name: row.allocated_unit_cost for row in previous.get("items")}
+	for row in order.get("items"):
+		if row.name in stored:
+			row.allocated_unit_cost = stored[row.name]

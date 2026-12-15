@@ -25,26 +25,33 @@ def get_order_cost_plans(receipt):
 	for order in orders:
 		# A locking read also returns the latest row allocations after waiting for a concurrent edit.
 		po = frappe.get_doc("Purchase Order", order, for_update=receipt.get("_action") == "submit")
-		items = [row for row in po.items if row.allocated_unit_cost and row.stock_qty > 0]
-		if not any(row.is_free_item and row.allocate_free_goods_cost for row in items):
-			continue
-		if has_legacy_receipt(order):
-			continue
-
-		value = sum(decimal(row.net_amount) for row in items)
-		weights = {row.name: decimal(row.allocated_unit_cost) * decimal(row.stock_qty) for row in items}
-		total_weight = sum(weights.values())
-		if value <= 0 or total_weight <= 0:
-			continue
-
-		plans[order] = {
-			"grand_total": decimal(po.grand_total),
-			"net_total": decimal(po.net_total),
-			"unit_costs": {
-				row.name: value * weights[row.name] / total_weight / decimal(row.stock_qty) for row in items
-			},
-		}
+		plan = get_order_cost_plan(po)
+		if plan:
+			plans[order] = plan
 	return plans
+
+
+def get_order_cost_plan(po):
+	"""Share the approved supplier-currency allocation between the order preview and each receipt."""
+	items = [row for row in po.get("items") if row.allocated_unit_cost and row.stock_qty > 0]
+	if not any(row.is_free_item and row.allocate_free_goods_cost for row in items):
+		return
+	if has_legacy_receipt(po.name):
+		return
+
+	value = sum(decimal(row.net_amount) for row in items)
+	weights = {row.name: decimal(row.allocated_unit_cost) * decimal(row.stock_qty) for row in items}
+	total_weight = sum(weights.values())
+	if value <= 0 or total_weight <= 0:
+		return
+
+	return {
+		"grand_total": decimal(po.grand_total),
+		"net_total": decimal(po.net_total),
+		"unit_costs": {
+			row.name: value * weights[row.name] / total_weight / decimal(row.stock_qty) for row in items
+		},
+	}
 
 
 def has_legacy_receipt(order):
