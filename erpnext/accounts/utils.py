@@ -1162,21 +1162,32 @@ def update_accounting_ledgers_after_reference_removal(
 
 	# Advance Payment
 	adv = qb.DocType("Advance Payment Ledger Entry")
-	adv_ple = (
+	matching_advances = (adv.delinked == 0) & (
+		((adv.against_voucher_type == ref_type) & (adv.against_voucher_no == ref_no))
+		| ((adv.voucher_type == ref_type) & (adv.voucher_no == ref_no))
+	)
+	if payment_name:
+		matching_advances &= adv.voucher_no == payment_name
+
+	affected_orders = (
+		qb.from_(adv)
+		.select(adv.against_voucher_type, adv.against_voucher_no)
+		.distinct()
+		.where(matching_advances & adv.against_voucher_type.isin(get_advance_payment_doctypes()))
+		.orderby(adv.against_voucher_type, adv.against_voucher_no)
+	).run()
+
+	(
 		qb.update(adv)
 		.set(adv.delinked, 1)
 		.set(adv.modified, now())
 		.set(adv.modified_by, frappe.session.user)
-		.where(adv.delinked == 0)
-		.where(
-			((adv.against_voucher_type == ref_type) & (adv.against_voucher_no == ref_no))
-			| ((adv.voucher_type == ref_type) & (adv.voucher_no == ref_no))
-		)
-	)
-	if payment_name:
-		adv_ple = adv_ple.where(adv.voucher_no == payment_name)
+		.where(matching_advances)
+	).run()
 
-	adv_ple.run()
+	# Bulk delinking bypasses the ledger entry hook that refreshes the order total.
+	for voucher_type, voucher_no in affected_orders:
+		update_voucher_outstanding(voucher_type, voucher_no, None, None, None)
 
 
 def remove_ref_from_advance_section(ref_doc: object = None, payment_name: str | None = None):

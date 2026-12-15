@@ -3,6 +3,7 @@
 
 
 import json
+from unittest.mock import patch
 
 import frappe
 from frappe.tests import change_settings
@@ -1056,9 +1057,7 @@ class TestPurchaseOrder(ERPNextTestSuite):
 		company_doc.book_advance_payments_in_separate_party_account = False
 		company_doc.save()
 
-	@ERPNextTestSuite.change_settings(
-		"Accounts Settings", {"unlink_advance_payment_on_cancelation_of_order": 1}
-	)
+	@ERPNextTestSuite.change_settings("Accounts Settings", {"unlink_payment_on_cancellation_of_invoice": 1})
 	def test_advance_paid_upon_payment_entry_cancellation(self):
 		from erpnext.accounts.doctype.payment_entry.test_payment_entry import get_payment_entry
 
@@ -1091,7 +1090,11 @@ class TestPurchaseOrder(ERPNextTestSuite):
 		self.assertEqual(po_doc.party_account_currency, "USD")
 
 		pe_doc = frappe.get_doc("Payment Entry", pe.name)
-		pe_doc.cancel()
+		with patch(
+			"erpnext.accounts.doctype.payment_entry.payment_entry.company_uses_profit_and_loss_dimensions",
+			return_value=True,
+		):
+			pe_doc.cancel()
 
 		po_doc.reload()
 		self.assertEqual(po_doc.advance_paid, 0)
