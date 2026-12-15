@@ -132,6 +132,7 @@
   "stock_adjustment_account",
   "demo_consumable_expense_account",
   "stock_received_but_not_billed",
+  "free_goods_cost_clearing_account",
   "default_provisional_account",
   "manufacturing_section",
   "default_operating_cost_account",
@@ -536,6 +537,13 @@
    "fieldtype": "Link",
    "ignore_user_permissions": 1,
    "label": "Stock Received But Not Billed",
+   "no_copy": 1,
+   "options": "Account"
+  },
+  {
+   "fieldname": "free_goods_cost_clearing_account",
+   "fieldtype": "Link",
+   "label": "Free Goods Cost Clearing Account",
    "no_copy": 1,
    "options": "Account"
   },
