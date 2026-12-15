@@ -168,6 +168,20 @@ frappe.ui.form.on("Purchase Order", {
 });
 
 frappe.ui.form.on("Purchase Order Item", {
+	form_render(frm, cdt, cdn) {
+		const source = frm.doc.__onload?.allocated_cost_sources?.[cdn];
+		if (!source) return;
+
+		const descriptions = {
+			received: __("Average allocated cost of units already received on this row."),
+			advance: __("Based on the exchange rates of the remaining supplier advances."),
+			partial: __("Prepaid portion only. The unpaid balance uses the exchange rate on receipt."),
+			estimate: __("Order estimate until an advance or receipt fixes the exchange rate."),
+		};
+		const row = frm.fields_dict.items.grid.grid_rows_by_docname[cdn];
+		row?.grid_form?.fields_dict.allocated_unit_cost?.set_description(descriptions[source]);
+	},
+
 	schedule_date: function (frm, cdt, cdn) {
 		var row = locals[cdt][cdn];
 		if (row.schedule_date) {
