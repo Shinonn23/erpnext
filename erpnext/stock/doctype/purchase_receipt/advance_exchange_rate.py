@@ -115,17 +115,21 @@ def set_advance_exchange_rate(receipt, plans=None):
 		if any(advance.amount > 0 for advance in advances):
 			subtract_prior_receipts(receipt, order, advances)
 		used, prepaid_value, unpaid = consume_advances(amount, advances, posting_date, spread=spread)
+		# Repeating-decimal unit costs can leave a fraction far below currency precision on the last
+		# fully covered receipt. It does not represent another unpaid tranche.
+		if used and ZERO < unpaid < Decimal("1e-12"):
+			unpaid = ZERO
 		if used:
 			allocations[order] = {payment: str(value) for payment, value in used.items()}
 		if unpaid and spot_rate is None:
 			spot_rate = decimal(
 				get_exchange_rate(receipt.currency, receipt.company_currency, posting_date, "for_buying")
 			)
-		if unpaid and not spot_rate:
+		if unpaid and spot_rate <= 0:
 			frappe.throw(
-				_("Set a buying exchange rate for {0} to {1} on {2} for the unpaid amount.").format(
-					receipt.currency, receipt.company_currency, receipt.posting_date
-				)
+				_(
+					"Ask Accounts to add the buying exchange rate from {0} to {1} on {2} for the unpaid amount."
+				).format(receipt.currency, receipt.company_currency, receipt.posting_date)
 			)
 		value = prepaid_value + unpaid * (spot_rate or ZERO)
 		rates.add(flt(value / amount, receipt.precision("conversion_rate")))

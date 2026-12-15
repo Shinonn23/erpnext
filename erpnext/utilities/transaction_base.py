@@ -176,29 +176,19 @@ class TransactionBase(StatusUpdater):
 					ref_rate = reference_details.get(d.get(ref_link_field))
 
 					if abs(flt(d.rate - ref_rate, d.precision("rate"))) >= 0.01:
+						if self.doctype == "Purchase Receipt" and not d.has_permlevel_access_to("rate"):
+							message = _("Row #{0}: ask Purchasing to check the rate against {1} {2}.").format(
+								d.idx, ref_dt, d.get(ref_dn_field)
+							)
+						else:
+							message = _(
+								"Row #{0}: Rate must be same as {1}: {2} (you entered {3}, it is {4})"
+							).format(d.idx, ref_dt, d.get(ref_dn_field), fmt_rate(d.rate), fmt_rate(ref_rate))
 						if action == "Stop":
 							if role_allowed_to_override not in frappe.get_roles():
-								stop_actions.append(
-									_(
-										"Row #{0}: Rate must be same as {1}: {2} (you entered {3}, it is {4})"
-									).format(
-										d.idx,
-										ref_dt,
-										d.get(ref_dn_field),
-										fmt_rate(d.rate),
-										fmt_rate(ref_rate),
-									)
-								)
+								stop_actions.append(message)
 						else:
-							frappe.msgprint(
-								_(
-									"Row #{0}: Rate must be same as {1}: {2} (you entered {3}, it is {4})"
-								).format(
-									d.idx, ref_dt, d.get(ref_dn_field), fmt_rate(d.rate), fmt_rate(ref_rate)
-								),
-								title=_("Warning"),
-								indicator="orange",
-							)
+							frappe.msgprint(message, title=_("Warning"), indicator="orange")
 		if stop_actions:
 			frappe.throw(stop_actions, as_list=True)
 

@@ -3,6 +3,7 @@
 
 
 import frappe
+from frappe import _
 from frappe.model.document import Document
 
 
@@ -97,7 +98,11 @@ class PurchaseOrderItem(Document):
 		wip_composite_asset: DF.Link | None
 	# end: auto-generated types
 
-	pass
+	def before_update_after_submit(self):
+		from erpnext.buying.doctype.purchase_order.free_goods import flags_changed
+
+		if flags_changed(self, self.get_doc_before_save()):
+			frappe.throw(_("Update free goods from the Purchase Order so all rows are reallocated together."))
 
 
 def on_doctype_update():

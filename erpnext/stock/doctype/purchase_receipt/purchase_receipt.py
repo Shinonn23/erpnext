@@ -266,9 +266,31 @@ class PurchaseReceipt(BuyingController):
 
 	def before_validate(self):
 		from erpnext.stock.doctype.putaway_rule.putaway_rule import _apply_putaway_rule
-		from erpnext.stock.doctype.quality_inspection.purchase_inspection_units import freeze_purchase_inspection_granularity
+		from erpnext.stock.doctype.quality_inspection.purchase_inspection_units import (
+			freeze_purchase_inspection_granularity,
+		)
 
 		freeze_purchase_inspection_granularity(self)
+
+		# Native totals require an initial rate before they can calculate the order-currency total.
+		# A redacted mapped receipt can arrive without one. The final rate is computed below from
+		# the actual advances and the posting-date quote for any uncovered amount.
+		if not self.is_return and (not self.currency or not self.conversion_rate):
+			rows = self.get("items") or []
+			invoice = next((row.purchase_invoice for row in rows if row.purchase_invoice), None)
+			order = next((row.purchase_order for row in rows if row.purchase_order), None)
+			if invoice or order:
+				source = frappe.get_doc("Purchase Invoice" if invoice else "Purchase Order", invoice or order)
+				if not self.flags.ignore_permissions:
+					source.check_permission("read")
+				if (
+					source.docstatus == 1
+					and source.company == self.company
+					and source.supplier == self.supplier
+					and (not self.currency or source.currency == self.currency)
+				):
+					self.currency = source.currency
+					self.conversion_rate = source.conversion_rate
 
 		if self.get("items") and self.apply_putaway_rule and not self.get("is_return"):
 			_apply_putaway_rule(self.doctype, self.get("items"), self.company)
@@ -1237,7 +1259,9 @@ def refuse_duplicate_serial_numbers(doc):
 					if first == idx:
 						message = _("Row {0}: Serial No {1} is entered twice.").format(idx, serial)
 					else:
-						message = _("Row {0}: Serial No {1} is already entered in row {2}.").format(idx, serial, first)
+						message = _("Row {0}: Serial No {1} is already entered in row {2}.").format(
+							idx, serial, first
+						)
 					frappe.throw(message, title=_("Duplicate Serial No"))
 				seen[serial] = idx
 
