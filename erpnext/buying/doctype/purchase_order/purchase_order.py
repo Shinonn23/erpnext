@@ -804,10 +804,17 @@ def close_or_unclose_purchase_orders(names, status):
 
 
 def set_missing_values(source, target):
-	target.set_transaction_date_exchange_rate()
+	is_receipt = target.doctype == "Purchase Receipt"
+	if not is_receipt:
+		target.set_transaction_date_exchange_rate()
 	target.run_method("set_missing_values")
 	target.set_discount_amount_after_mapping(source)
 	target.run_method("calculate_taxes_and_totals")
+	if is_receipt and not target.flags.advance_exchange_rate_applied:
+		rate = target.conversion_rate
+		target.set_transaction_date_exchange_rate()
+		if target.conversion_rate != rate:
+			target.run_method("calculate_taxes_and_totals")
 	target.run_method("set_use_serial_batch_fields")
 
 
