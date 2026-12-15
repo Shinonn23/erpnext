@@ -16,6 +16,10 @@ from erpnext.accounts.doctype.sales_invoice.sales_invoice import (
 	validate_inter_company_party,
 )
 from erpnext.accounts.party import get_party_account, get_party_account_currency
+from erpnext.buying.doctype.purchase_order.free_goods import (
+	editable_free_goods_rows,
+	validate_free_goods_update,
+)
 from erpnext.buying.utils import validate_for_items
 from erpnext.controllers.buying_controller import BuyingController
 from erpnext.controllers.mapper import get_qty_already_mapped
@@ -192,6 +196,11 @@ class PurchaseOrder(BuyingController):
 
 	def onload(self):
 		self.set_onload("can_update_items", self.can_update_items())
+		if self.docstatus == 1:
+			self.set_onload("editable_free_goods_rows", editable_free_goods_rows(self))
+
+	def before_update_after_submit(self):
+		validate_free_goods_update(self)
 
 	def before_validate(self):
 		self.set_has_unit_price_items()

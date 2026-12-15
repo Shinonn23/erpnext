@@ -89,6 +89,33 @@ class TestPurchaseReceiptAdvanceExchangeRate(TestCase):
 		self.assertEqual(self.receipt.advance_exchange_rate_allocations, "{}")
 		self.spot.assert_not_called()
 
+	def test_cancelled_advance_uses_the_receipt_date_rate(self):
+		self.payments.return_value = [self.advance("PE-1", 1, 0, 0)]
+		self.assertTrue(fx.set_advance_exchange_rate(self.receipt))
+		self.assertEqual(self.receipt.conversion_rate, 35)
+		self.assertEqual(self.receipt.advance_exchange_rate_allocations, "{}")
+		self.spot.assert_called_once_with("USD", "THB", self.receipt.posting_date, "for_buying")
+
+	def test_no_order_preserves_native_rate(self):
+		self.receipt.get("items")[0].purchase_order = None
+		self.assertFalse(fx.set_advance_exchange_rate(self.receipt))
+		self.assertEqual(self.receipt.conversion_rate, 32)
+		self.spot.assert_not_called()
+
+	def test_missing_quote_for_unpaid_amount_requires_accounts(self):
+		self.payments.return_value = [self.advance("PE-1", 1, 99, "34.02")]
+		self.spot.return_value = 0
+		with patch.object(frappe, "throw", side_effect=lambda message: self.fail(message)):
+			with self.assertRaisesRegex(AssertionError, "Ask Accounts"):
+				fx.set_advance_exchange_rate(self.receipt)
+
+	def test_last_prepaid_fraction_does_not_request_a_spot_quote(self):
+		self.payments.return_value = [self.advance("PE-1", 1, 100, "34.02")]
+		self.prior.return_value = [frappe._dict(allocations='{"PO-1": {"PE-1": "0.00000000000000001"}}')]
+		self.assertTrue(fx.set_advance_exchange_rate(self.receipt))
+		self.assertEqual(self.receipt.conversion_rate, 34.02)
+		self.spot.assert_not_called()
+
 	def test_purchase_return_preserves_original_rate(self):
 		self.receipt.is_return = 1
 		self.assertFalse(fx.set_advance_exchange_rate(self.receipt))
@@ -102,3 +129,42 @@ class TestPurchaseReceiptAdvanceExchangeRate(TestCase):
 			with self.assertRaisesRegex(AssertionError, "different effective exchange rates"):
 				fx.set_advance_exchange_rate(self.receipt)
 			throw.assert_called_once()
+
+
+class TestReceiptPriceWarning(TestCase):
+	def test_warehouse_warning_and_stop_hide_commercial_rates(self):
+		from erpnext.utilities import transaction_base
+
+		item = frappe._dict(
+			idx=1,
+			purchase_order="PO-1",
+			purchase_order_item="PO-ROW",
+			rate=145.11,
+			precision=lambda field: 2,
+			has_permlevel_access_to=lambda field: False,
+		)
+		receipt = frappe._dict(
+			doctype="Purchase Receipt",
+			items=[item],
+			get_reference_details=lambda *args: {"PO-ROW": 172.22},
+		)
+		with (
+			patch.object(transaction_base, "_", lambda text: text),
+			patch.object(transaction_base, "flt", round),
+			patch.object(frappe, "get_cached_value", return_value=("Warn", "Purchase Manager")) as settings,
+			patch.object(frappe, "get_roles", return_value=["Stock User"]),
+			patch.object(frappe, "msgprint") as warning,
+			patch.object(frappe, "throw") as stop,
+			patch.object(transaction_base, "fmt_rate") as format_rate,
+		):
+			for action in ("Warn", "Stop"):
+				settings.return_value = (action, "Purchase Manager")
+				transaction_base.TransactionBase.validate_rate_with_reference_doc(
+					receipt, [("Purchase Order", "purchase_order", "purchase_order_item")]
+				)
+			warning.assert_called_once()
+			stop.assert_called_once()
+			message = warning.call_args.args[0]
+			self.assertIn("PO-1", message)
+			self.assertEqual(stop.call_args.args[0], [message])
+			format_rate.assert_not_called()

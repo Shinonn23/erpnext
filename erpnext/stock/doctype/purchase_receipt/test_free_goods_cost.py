@@ -112,6 +112,15 @@ class TestSplitFreeGoodsCost(TestCase):
 		self.assertEqual(free.get("items")[0].free_goods_cost_adjustment, 720)
 		spot.assert_called_with("USD", "THB", date(2026, 12, 16), "for_buying")
 
+	def test_draft_drops_stale_adjustment_after_order_opt_out(self):
+		receipt = self.receipt("PO-FREE", 2, 0)
+		cost.apply_order_costs(receipt, self.plan)
+		row = receipt.get("items")[0]
+		self.assertEqual(row.free_goods_cost_adjustment, 640)
+		del self.plan["PO-1"]["unit_costs"]["PO-FREE"]
+		cost.apply_order_costs(receipt, self.plan)
+		self.assertEqual((row.allocated_unit_cost, row.free_goods_cost_adjustment), (0, 0))
+
 	def test_final_receipt_clears_the_temporary_balance_and_posts_remaining_fx(self):
 		free = self.receipt("PO-FREE", 2, 0)
 		free.get("items")[0].free_goods_cost_adjustment = 700

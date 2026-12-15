@@ -23,9 +23,8 @@ def get_order_cost_plans(receipt):
 	plans = {}
 	orders = sorted({row.purchase_order for row in receipt.get("items") if row.purchase_order})
 	for order in orders:
-		if receipt.get("_action") == "submit":
-			frappe.db.get_value("Purchase Order", order, "name", for_update=True)
-		po = frappe.get_doc("Purchase Order", order)
+		# A locking read also returns the latest row allocations after waiting for a concurrent edit.
+		po = frappe.get_doc("Purchase Order", order, for_update=receipt.get("_action") == "submit")
 		items = [row for row in po.items if row.allocated_unit_cost and row.stock_qty > 0]
 		if not any(row.is_free_item and row.allocate_free_goods_cost for row in items):
 			continue
@@ -93,7 +92,12 @@ def apply_order_costs(receipt, plans):
 	rate = decimal(receipt.conversion_rate)
 	for row in receipt.get("items"):
 		plan = plans.get(row.purchase_order)
-		if not plan or row.purchase_order_item not in plan["unit_costs"]:
+		if not plan:
+			continue
+		if row.purchase_order_item not in plan["unit_costs"]:
+			# An order edit may have opted this row out while the receipt was a draft.
+			row.free_goods_cost_adjustment = 0
+			row.allocated_unit_cost = 0
 			continue
 
 		value = get_planned_net_amount(row, plan) * rate
