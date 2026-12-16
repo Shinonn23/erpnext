@@ -1118,6 +1118,7 @@ class BootStrapTestData:
 		records = [
 			{"doctype": "UOM", "must_be_whole_number": 1, "uom_name": "_Test UOM"},
 			{"doctype": "UOM", "uom_name": "_Test UOM 1"},
+			*({"doctype": "UOM", "uom_name": unit} for unit in ("Kg", "Litre", "Pound")),
 		]
 		self.make_records(["uom_name"], records)
 
