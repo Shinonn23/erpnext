@@ -129,6 +129,7 @@ def set_location_ledger_balances(data, filters):
 		show_location_wise_stock=int(show_location_wise_stock(filters)),
 		show_stock_ageing_data=0,
 		include_zero_stock_items=1,
+		display_uom="Stock UOM",
 		include_uom=None,
 		show_alt_uom_balance=0,
 	)
