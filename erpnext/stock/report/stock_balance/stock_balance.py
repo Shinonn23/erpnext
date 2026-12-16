@@ -3,6 +3,7 @@
 
 
 import json
+from math import isfinite
 from operator import itemgetter
 from typing import Any, TypedDict
 
@@ -25,6 +26,8 @@ from erpnext.stock.report.storage_location_utils import get_reconciliation_quant
 from erpnext.stock.utils import add_additional_uom_columns
 from erpnext.stock.valuation_adjustment import AdjustmentNetting
 
+PURCHASE_QTY_PRECISION = 6
+
 
 class StockBalanceFilter(TypedDict):
 	company: str | None
@@ -34,6 +37,7 @@ class StockBalanceFilter(TypedDict):
 	item: list[str] | None
 	warehouse: list[str] | None
 	warehouse_type: str | None
+	display_uom: str | None
 	include_uom: str | None  # include extra info in converted UOM
 	show_stock_ageing_data: bool
 	show_variant_attributes: bool
@@ -48,9 +52,27 @@ def execute(filters: StockBalanceFilter | None = None):
 	return StockBalanceReport(filters).run()
 
 
+def get_xlsx_styles(metadata):
+	"""Keep fractional packs visible when Excel's default Float format has fewer decimals."""
+	from frappe.utils.xlsxutils import XLSXStyleBuilder
+
+	if (frappe.parse_json(metadata.filters) or {}).get("display_uom") != "Purchase UOM":
+		return
+
+	builder = XLSXStyleBuilder(metadata)
+	integer, _, decimals = builder.get_number_format("Float").partition(".")
+	qty_format = f"{integer}.{(decimals or '0').ljust(PURCHASE_QTY_PRECISION, '#')}"
+	style = builder.register_style({"num_format": qty_format})
+	for index, column in metadata.column_map.items():
+		if column.get("convertible") == "qty":
+			builder.style_column(index, style)
+	return builder.result
+
+
 class StockBalanceReport:
 	def __init__(self, filters: StockBalanceFilter | None) -> None:
 		self.filters = filters
+		self.use_purchase_uom = filters.get("display_uom") == "Purchase UOM"
 		self.filters.setdefault("show_location_wise_stock", 1)
 		self.from_date = getdate(filters.get("from_date"))
 		self.to_date = getdate(filters.get("to_date"))
@@ -80,8 +102,14 @@ class StockBalanceReport:
 		if not self.columns:
 			self.columns = self.get_columns()
 
-		self.add_additional_uom_columns()
-		self.add_alt_uom_columns()
+		if self.use_purchase_uom:
+			self.apply_purchase_uom()
+			# Frappe totals all numeric columns, even when rows use different units.
+			if len({row.uom for row in self.data}) > 1:
+				return self.columns, self.data, None, None, None, True
+		else:
+			self.add_additional_uom_columns()
+			self.add_alt_uom_columns()
 
 		return self.columns, self.data
 
@@ -243,7 +271,10 @@ class StockBalanceReport:
 				self.prepare_item_warehouse_map(entry, group_by_key)
 
 		self.item_warehouse_map = filter_items_with_no_transactions(
-			self.item_warehouse_map, self.float_precision, self.inventory_dimensions
+			self.item_warehouse_map,
+			self.float_precision,
+			self.inventory_dimensions,
+			preserve_valuation_rate=self.use_purchase_uom,
 		)
 
 	def prepare_stock_reco_voucher_wise_count(self):
@@ -668,6 +699,73 @@ class StockBalanceReport:
 
 		return columns
 
+	def apply_purchase_uom(self) -> None:
+		"""Convert report rows only, after ledger, closing, ageing and reservation calculations."""
+		conversions = self.get_purchase_uom_map()
+		convertible = []
+		for column in self.columns:
+			if column["fieldname"] == "stock_uom":
+				column.update(fieldname="uom", label=_("UOM"))
+			if column.get("convertible"):
+				convertible.append(column)
+
+		for index, source in enumerate(self.data):
+			row = self.data[index] = source.copy()
+			row.uom = row.pop("stock_uom")
+			if not (conversion := conversions.get(row.item_code)):
+				row.val_rate = flt(row.val_rate, self.float_precision)
+				continue
+
+			row.uom, factor = conversion
+			for column in convertible:
+				field = column["fieldname"]
+				if column["convertible"] == "rate":
+					row[field] = flt(row[field]) * factor
+				else:
+					row[field] = flt(row[field]) / factor
+					# Preserve small remainders such as one piece in a box of 6,000.
+					if round(row[field], self.float_precision) != row[field]:
+						column["precision"] = max(self.float_precision, PURCHASE_QTY_PRECISION)
+
+	def get_purchase_uom_map(self) -> dict[str, tuple[str, float]]:
+		"""Resolve the item's purchase unit in bulk, preferring its own factor over its template's."""
+		item_codes = {row.item_code for row in self.data}
+		if not item_codes:
+			return {}
+
+		item = frappe.qb.DocType("Item")
+		detail = frappe.qb.DocType("UOM Conversion Detail")
+		template = detail.as_("template_uom")
+
+		def matches_purchase_uom(table, parent):
+			return (
+				(table.parenttype == "Item")
+				& (table.parentfield == "uoms")
+				& (table.parent == parent)
+				& (table.uom == item.purchase_uom)
+			)
+
+		rows = (
+			frappe.qb.from_(item)
+			.left_join(detail)
+			.on(matches_purchase_uom(detail, item.name))
+			.left_join(template)
+			.on(matches_purchase_uom(template, item.variant_of))
+			.select(
+				item.name,
+				item.purchase_uom,
+				Coalesce(detail.conversion_factor, template.conversion_factor).as_("conversion_factor"),
+			)
+			.where(item.name.isin(item_codes) & (item.purchase_uom != item.stock_uom))
+		).run(as_dict=True)
+
+		result = {}
+		for row in rows:
+			factor = flt(row.conversion_factor)
+			if row.purchase_uom and isfinite(factor) and factor > 0:
+				result[row.name] = (row.purchase_uom, factor)
+		return result
+
 	def add_additional_uom_columns(self):
 		if not self.filters.get("include_uom"):
 			return
@@ -868,7 +966,11 @@ def get_stock_ageing_data(fifo_queue: list, to_date: str) -> dict:
 
 
 def filter_items_with_no_transactions(
-	iwb_map, float_precision: float, inventory_dimensions: list | None = None
+	iwb_map,
+	float_precision: float,
+	inventory_dimensions: list | None = None,
+	*,
+	preserve_valuation_rate=False,
 ):
 	pop_keys = []
 	for group_by_key in iwb_map:
@@ -890,7 +992,8 @@ def filter_items_with_no_transactions(
 			]:
 				continue
 
-			val = flt(val, float_precision)
+			# Rounding per piece before multiplying by the pack size can distort the rate per pack.
+			val = flt(val) if key == "val_rate" and preserve_valuation_rate else flt(val, float_precision)
 			qty_dict[key] = val
 			if key != "val_rate" and val:
 				no_transactions = False
