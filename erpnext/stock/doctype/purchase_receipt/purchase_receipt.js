@@ -197,6 +197,27 @@ erpnext.stock.PurchaseReceiptController = class PurchaseReceiptController extend
 		});
 	}
 
+	currency() {
+		const doc = this.frm.doc;
+		// The server values order receipts on mapping and again on save. A posting-date change
+		// must not replace a prepaid rate with a spot quote or reprice the supplier's rows.
+		if (
+			!doc.is_return &&
+			!doc.is_internal_supplier &&
+			!doc.subcontracting_receipt &&
+			!doc.use_transaction_date_exchange_rate &&
+			doc.currency &&
+			doc.currency !== this.get_company_currency() &&
+			flt(doc.conversion_rate) > 0 &&
+			doc.items?.length &&
+			doc.items.every((row) => row.purchase_order && !row.purchase_invoice)
+		) {
+			this.set_dynamic_labels();
+			return;
+		}
+		return super.currency();
+	}
+
 	refresh() {
 		var me = this;
 		super.refresh();
@@ -271,7 +292,12 @@ erpnext.stock.PurchaseReceiptController = class PurchaseReceiptController extend
 					cur_frm.add_custom_button(__("Close"), this.close_purchase_receipt, __("Status"));
 				}
 
-				cur_frm.add_custom_button(__("Purchase Return"), this.make_purchase_return, __("Create"), "Purchase Receipt");
+				cur_frm.add_custom_button(
+					__("Purchase Return"),
+					this.make_purchase_return,
+					__("Create"),
+					"Purchase Receipt"
+				);
 
 				if (flt(this.frm.doc.per_billed) < 100) {
 					cur_frm.add_custom_button(

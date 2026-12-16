@@ -354,13 +354,10 @@ $.extend(erpnext.stock_reservation, {
 	},
 
 	show_reserved_stock(frm, table_name) {
-		if (!table_name) {
-			table_name = "items";
-		}
-
-		// Get the latest modified date from the items table.
-		var to_date = moment(
-			new Date(Math.max(...frm.doc[table_name].map((e) => new Date(e.modified))))
+		// The report is filtered by voucher. Include the newest row of every reserved source table.
+		const rows = [].concat(table_name || "items").flatMap((table) => frm.doc[table] || []);
+		const to_date = moment(
+			new Date(Math.max(...rows.map((row) => new Date(row.modified))))
 		).format("YYYY-MM-DD");
 
 		let from_date = frm.doc.transaction_date || new Date(frm.doc.creation);

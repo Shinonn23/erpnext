@@ -288,12 +288,16 @@ frappe.ui.form.on("Pick List", {
 						frappe.db.get_value("Material Request", frm.doc.material_request, "uses_responsible_borrowing_warehouse")
 							.then(({ message }) => {
 								if (message?.uses_responsible_borrowing_warehouse && frappe.model.can_create("Stock Entry")) {
-									frm.add_custom_button(__("Prepare Stock Entry"), async () => {
-										const { message: name } = await frappe.call(
-											"erpnext.borrowing.stock_issue.prepare", { borrowing: frm.doc.borrowing }
-										);
-										if (name) frappe.set_route("Form", "Stock Entry", name);
-									}, __("Create"));
+									frm.add_custom_button(__("Stock Entry"), async () => {
+										const { message: entry } = await frappe.call({
+											method: "erpnext.borrowing.stock_issue.make_stock_entry",
+											args: { borrowing: frm.doc.borrowing },
+										});
+										if (!entry) return;
+										await frappe.model.with_doctype(entry.doctype);
+										const [doc] = frappe.model.sync(entry);
+										frappe.set_route("Form", doc.doctype, doc.name);
+									}, __("Create"), "Stock Entry");
 								} else if (!message?.uses_responsible_borrowing_warehouse && frappe.model.can_create("Delivery Note")) {
 									frm.add_custom_button(__("Delivery Note"),
 										() => frm.events.create_delivery(frm, "Delivery Note"), __("Create"));

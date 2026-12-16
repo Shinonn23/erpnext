@@ -4,9 +4,15 @@ erpnext.accounts.ledger_preview = {
 	show_accounting_ledger_preview(frm) {
 		let me = this;
 		if (!frm.is_new() && frm.doc.docstatus == 0) {
+			const itemJournal =
+				frm.doc.doctype === "Journal Entry" && frm.doc.journal_tax_version === 1;
 			frm.add_custom_button(
-				__("Accounting Ledger"),
+				itemJournal ? __("Ledger") : __("Accounting Ledger"),
 				function () {
+					if (itemJournal && frm.is_dirty()) {
+						frappe.show_alert(__("Save your changes before previewing the ledger."));
+						return;
+					}
 					frappe.call({
 						type: "GET",
 						method: "erpnext.controllers.stock_controller.show_accounting_ledger_preview",

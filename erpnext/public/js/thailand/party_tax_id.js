@@ -2,9 +2,8 @@
 // The list button "New from Tax ID" and the new form's "Fetch from Revenue Department" open ONE preview dialog:
 // Tax ID + branch -> Fetch shows RD's legal name, Tax ID, branch and address (international layout: Address Line 2 =
 // ตำบล/แขวง, City = อำเภอ/เขต, State = จังหวัด). A party that already has the Tax ID (a Customer at any branch, a
-// Supplier at the same branch) is offered with "Open Existing"; RD not knowing it gives "Enter Manually". "Save" asks
-// the server (create_party_from_tax_id), which reads RD again and creates the party with its Billing Address;
-// "Edit Before Saving" opens the unsaved form with the name, type, Tax ID and branch, and only the non-stored key
+// Supplier at the same branch) is offered with "Open Existing"; RD not knowing it gives "Enter Manually".
+// "Continue" fills the unsaved form with the name, type, Tax ID and branch, and only the non-stored key
 // rd_address_lookup ("<tax id>:<branch>"): the server reads RD again on insert and makes the Address
 // (fill_rd_address_before_insert). The browser never sends the stored address. Nothing here is mandatory.
 // The quick entry dialog keeps its own Tax ID section, which fills its native address fields.
@@ -243,46 +242,14 @@ erpnext.thailand.open_form = function (doctype, values, frm) {
 	frappe.set_route("Form", doctype, doc.name);
 };
 
-erpnext.thailand.save_from_preview = function (doctype, data, dialog, frm) {
-	return frappe.call({
-		method: "erpnext.regional.thailand.utils.create_party_from_tax_id",
-		args: { doctype, tax_id: data.tax_id, branch: data.branch_code },
-		freeze: true,
-		callback: (r) => {
-			const out = r.message || {};
-			if (out.name) {
-				dialog && dialog.hide();
-				frappe.set_route("Form", doctype, out.name);
-			} else if (out.missing) {
-				frappe.show_alert(
-					{
-						message: __("{0} has no default set. Check the details before saving.", [
-							out.missing.join(", "),
-						]),
-						indicator: "orange",
-					},
-					10,
-				);
-				dialog && dialog.hide();
-				erpnext.thailand.open_form(doctype, erpnext.thailand.form_values(doctype, data, true), frm);
-			} else if (out.existing) {
-				erpnext.thailand.show_preview(dialog, doctype, { ...data, existing: out.existing });
-			} else {
-				erpnext.thailand.show_preview(dialog, doctype, { ...data, found: false });
-			}
-		},
-	});
-};
-
 // Show an RD answer in the dialog and set its buttons.
 erpnext.thailand.show_preview = function (dialog, doctype, data) {
 	const mode = erpnext.thailand.preview_mode(doctype, data);
 	dialog.__rd_data = data;
 	dialog.__rd_mode = mode;
 	dialog.fields_dict.preview.$wrapper.html(erpnext.thailand.preview_html(doctype, data));
-	const label = { existing: __("Open Existing"), not_found: __("Enter Manually"), found: __("Save") }[mode];
+	const label = { existing: __("Open Existing"), not_found: __("Enter Manually"), found: __("Continue") }[mode];
 	dialog.set_primary_action(label, () => erpnext.thailand.preview_primary(dialog, doctype));
-	if (dialog.__rd_edit_button) dialog.__rd_edit_button.toggle(mode === "found");
 	return mode;
 };
 
@@ -290,15 +257,13 @@ erpnext.thailand.preview_primary = function (dialog, doctype) {
 	const data = dialog.__rd_data;
 	const frm = dialog.__rd_frm;
 	if (!data) return erpnext.thailand.preview_fetch(dialog, doctype);
+	dialog.hide();
 	if (dialog.__rd_mode === "existing") {
-		dialog.hide();
-		frappe.set_route("Form", doctype, erpnext.thailand.rd_blocking_party(doctype, data).name);
-	} else if (dialog.__rd_mode === "not_found") {
-		dialog.hide();
-		erpnext.thailand.open_form(doctype, erpnext.thailand.form_values(doctype, data, false), frm);
-	} else {
-		erpnext.thailand.save_from_preview(doctype, data, dialog, frm);
+		return frappe.set_route("Form", doctype, erpnext.thailand.rd_blocking_party(doctype, data).name);
 	}
+	if (frm && (frm.doc !== dialog.__rd_source || !frm.is_new())) return;
+	const values = erpnext.thailand.form_values(doctype, data, dialog.__rd_mode === "found");
+	erpnext.thailand.open_form(doctype, values, frm);
 };
 
 erpnext.thailand.preview_fetch = function (dialog, doctype) {
@@ -308,12 +273,15 @@ erpnext.thailand.preview_fetch = function (dialog, doctype) {
 		return;
 	}
 	const branch = erpnext.thailand.rd_branch(dialog.get_value("branch_code"));
+	const request = (dialog.__rd_request = {});
 	return frappe.call({
 		method: "erpnext.regional.thailand.utils.get_party_by_tax_id",
 		args: { doctype, tax_id, branch },
 		freeze: true,
 		callback: (r) => {
-			if (r.message) erpnext.thailand.show_preview(dialog, doctype, r.message);
+			if (request === dialog.__rd_request && r.message) {
+				erpnext.thailand.show_preview(dialog, doctype, r.message);
+			}
 		},
 	});
 };
@@ -330,8 +298,6 @@ erpnext.thailand.open_tax_id_preview = function (doctype, { tax_id, branch_code,
 				fieldtype: "Data",
 				default: branch_code || "00000",
 			},
-			{ fieldtype: "Column Break" },
-			{ label: __("Fetch"), fieldname: "fetch", fieldtype: "Button" },
 			{ fieldtype: "Section Break" },
 			{ fieldname: "preview", fieldtype: "HTML" },
 		],
@@ -339,27 +305,17 @@ erpnext.thailand.open_tax_id_preview = function (doctype, { tax_id, branch_code,
 		secondary_action: () => dialog.hide(),
 	});
 	dialog.__rd_frm = frm;
-	dialog.fields_dict.fetch.df.click = () => erpnext.thailand.preview_fetch(dialog, doctype);
+	dialog.__rd_source = frm?.doc;
+	const reset_preview = () => {
+		dialog.__rd_request = null;
+		dialog.__rd_data = null;
+		dialog.fields_dict.preview.$wrapper.html("");
+		dialog.set_primary_action(__("Fetch"), () => erpnext.thailand.preview_primary(dialog, doctype));
+	};
 	for (const field of ["tax_id", "branch_code"]) {
-		dialog.fields_dict[field].df.onchange = () => {
-			dialog.__rd_data = null;
-			dialog.fields_dict.preview.$wrapper.html("");
-			dialog.set_primary_action(__("Fetch"), () => erpnext.thailand.preview_primary(dialog, doctype));
-			if (dialog.__rd_edit_button) dialog.__rd_edit_button.toggle(false);
-		};
+		dialog.fields_dict[field].df.onchange = reset_preview;
 	}
-	dialog.set_primary_action(__("Fetch"), () => erpnext.thailand.preview_primary(dialog, doctype));
-	dialog.add_custom_action(__("Edit Before Saving"), () => {
-		dialog.hide();
-		erpnext.thailand.open_form(
-			doctype,
-			erpnext.thailand.form_values(doctype, dialog.__rd_data, true),
-			dialog.__rd_frm,
-		);
-	});
-	// add_custom_action returns nothing: the button is the last one it appended
-	dialog.__rd_edit_button = dialog.custom_actions ? dialog.custom_actions.find("button").last() : null;
-	if (dialog.__rd_edit_button) dialog.__rd_edit_button.toggle(false);
+	reset_preview();
 	dialog.show();
 	if (tax_id) erpnext.thailand.preview_fetch(dialog, doctype);
 	return dialog;

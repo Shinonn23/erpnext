@@ -1727,11 +1727,14 @@ def get_events(start, end, filters=None):
 
 
 @frappe.whitelist()
-def make_purchase_order(source_name, selected_items=None, target_doc=None):
+def make_purchase_order(source_name, selected_items=None, target_doc=None, save=1):
 	"""Creates Purchase Order for each Supplier. Returns a list of doc objects."""
 
 	from erpnext.setup.utils import get_exchange_rate
 
+	if not cint(save):
+		frappe.has_permission("Sales Order", "read", source_name, throw=True)
+		frappe.has_permission("Purchase Order", "create", throw=True)
 	if not selected_items:
 		return
 
@@ -1876,7 +1879,7 @@ def make_purchase_order(source_name, selected_items=None, target_doc=None):
 		)
 
 		set_delivery_date(doc.items, source_name)
-		if doc.supplier:
+		if doc.supplier and cint(save):
 			doc.insert()
 		purchase_orders.append(doc)
 
@@ -1902,9 +1905,14 @@ def is_product_bundle(item_code):
 
 
 @frappe.whitelist()
-def make_work_orders(items: str, sales_order: str, company: str, project: str | None = None):
+def make_work_orders(
+	items: str, sales_order: str, company: str, project: str | None = None, save: int = 1
+):
 	"""Make Work Orders against the given Sales Order for the given `items`"""
 	frappe.has_permission("Sales Order", "read", sales_order, throw=True)
+	save = cint(save)
+	if not save:
+		frappe.has_permission("Work Order", "create", throw=True)
 
 	items = json.loads(items).get("items")
 	out = []
@@ -1915,7 +1923,7 @@ def make_work_orders(items: str, sales_order: str, company: str, project: str | 
 		if not i.get("pending_qty"):
 			frappe.throw(_("Please select Qty against item {0}").format(i.get("item_code")))
 
-		work_order = frappe.get_doc(
+		values = dict(
 			doctype="Work Order",
 			production_item=i["item_code"],
 			bom_no=i.get("bom"),
@@ -1926,13 +1934,20 @@ def make_work_orders(items: str, sales_order: str, company: str, project: str | 
 			project=project,
 			fg_warehouse=i["warehouse"],
 			description=i["description"],
-		).insert()
+		)
+		if not save:
+			# BOM expansion depends on Work Order defaults before the first insert.
+			work_order = frappe.new_doc(**values)
+			work_order.get_items_and_operations_from_bom()
+			out.append(work_order.as_dict())
+			continue
+		work_order = frappe.get_doc(**values).insert()
 		work_order.set_work_order_operations()
 		work_order.flags.ignore_mandatory = True
 		work_order.save()
 		out.append(work_order)
 
-	return [p.name for p in out]
+	return [p.name for p in out] if save else out
 
 
 @frappe.whitelist()

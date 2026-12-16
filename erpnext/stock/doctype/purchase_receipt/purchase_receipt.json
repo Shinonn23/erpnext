@@ -37,6 +37,8 @@
   "currency_and_price_list",
   "currency",
   "conversion_rate",
+  "advance_exchange_rate_allocations",
+  "free_goods_cost_clearing_data",
   "use_transaction_date_exchange_rate",
   "column_break2",
   "buying_price_list",
@@ -369,6 +371,7 @@
   {
    "collapsible": 1,
    "collapsible_depends_on": "eval:doc.currency && doc.currency != erpnext.get_currency(doc.company)",
+   "depends_on": "eval:frappe.session.user === 'Administrator' || frappe.user.has_role(['Accounts User', 'Accounts Manager', 'Purchase Price Viewer', 'Purchase Price Editor'])",
    "fieldname": "currency_and_price_list",
    "fieldtype": "Section Break",
    "label": "Currency and Price List",
@@ -395,6 +398,26 @@
    "precision": "9",
    "print_hide": 1,
    "reqd": 1
+  },
+  {
+   "fieldname": "advance_exchange_rate_allocations",
+   "fieldtype": "Long Text",
+   "hidden": 1,
+   "label": "Advance Exchange Rate Allocations",
+   "no_copy": 1,
+   "permlevel": 102,
+   "print_hide": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "free_goods_cost_clearing_data",
+   "fieldtype": "Long Text",
+   "hidden": 1,
+   "label": "Free Goods Cost Clearing Data",
+   "no_copy": 1,
+   "permlevel": 102,
+   "print_hide": 1,
+   "read_only": 1
   },
   {
    "default": "0",

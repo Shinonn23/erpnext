@@ -121,27 +121,18 @@ frappe.ui.form.on("Job Card", {
 			flt(doc.manufactured_qty) + flt(doc.process_loss_qty) <
 				flt(doc.for_quantity) - flt(doc.pending_qty);
 
-		if (!can_make_stock_entry) return;
+		if (!can_make_stock_entry || !frappe.model.can_create("Stock Entry")) return;
 
-		frm.add_custom_button(__("Make Stock Entry"), () => {
-			frappe.confirm(
-				__("Do you want to submit the stock entry?"),
-				() => frm.events.make_manufacture_stock_entry(frm, 1),
-				() => frm.events.make_manufacture_stock_entry(frm, 0)
-			);
-		}, undefined, "Stock Entry").addClass("btn-primary");
-	},
-
-	make_manufacture_stock_entry(frm, submit_entry) {
-		frm.call({
-			method: "make_stock_entry_for_semi_fg_item",
-			args: { auto_submit: submit_entry },
-			doc: frm.doc,
-			freeze: true,
-			callback() {
-				frm.reload_doc();
-			},
-		});
+		frm.add_custom_button(
+			__("Stock Entry"),
+			() =>
+				frappe.model.open_mapped_doc({
+					method: "erpnext.manufacturing.doctype.job_card.job_card.make_manufacture_stock_entry",
+					frm,
+				}),
+			__("Create"),
+			"Stock Entry"
+		);
 	},
 
 	refresh(frm) {

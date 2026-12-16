@@ -928,7 +928,7 @@ class ProductionPlan(Document):
 		if not po_list:
 			frappe.msgprint(_("No Purchase Orders were created"))
 
-	def make_work_order_for_finished_goods(self, wo_list, default_warehouses):
+	def make_work_order_for_finished_goods(self, wo_list, default_warehouses, *, save=True):
 		items_data = self.get_production_items()
 
 		for _key, item in items_data.items():
@@ -936,11 +936,11 @@ class ProductionPlan(Document):
 				item["use_multi_level_bom"] = 0
 
 			set_default_warehouses(item, default_warehouses)
-			work_order = self.create_work_order(item)
+			work_order = self.create_work_order(item, save=save)
 			if work_order:
 				wo_list.append(work_order)
 
-	def make_work_order_for_subassembly_items(self, wo_list, subcontracted_po, default_warehouses):
+	def make_work_order_for_subassembly_items(self, wo_list, subcontracted_po, default_warehouses, *, save=True):
 		pending = ProductionPlanWorkOrderQuantities(self.name).get_pending_quantities(self)
 		for row in self.sub_assembly_items:
 			if row.type_of_manufacturing == "Subcontract":
@@ -969,7 +969,7 @@ class ProductionPlan(Document):
 			if work_order_data.get("qty") <= 0:
 				continue
 
-			work_order = self.create_work_order(work_order_data)
+			work_order = self.create_work_order(work_order_data, save=save)
 			if work_order:
 				wo_list.append(work_order)
 
@@ -1004,7 +1004,7 @@ class ProductionPlan(Document):
 			}
 		)
 
-	def make_subcontracted_purchase_order(self, subcontracted_po, purchase_orders):
+	def make_subcontracted_purchase_order(self, subcontracted_po, purchase_orders, *, save=True):
 		if not subcontracted_po:
 			return
 
@@ -1053,6 +1053,9 @@ class ProductionPlan(Document):
 
 			po.set_service_items_for_finished_goods()
 			po.set_missing_values()
+			if not save:
+				purchase_orders.append(po.as_dict())
+				continue
 			po.flags.ignore_mandatory = True
 			po.flags.ignore_validate = True
 			po.insert()
@@ -1065,7 +1068,7 @@ class ProductionPlan(Document):
 		frappe.flags.mute_messages = False
 		msgprint(_("{0} created").format(get_filtered_list_link(doctype, doc_list)))
 
-	def create_work_order(self, item):
+	def create_work_order(self, item, *, save=True):
 		from erpnext.manufacturing.doctype.work_order.work_order import OverProductionError
 
 		if flt(item.get("qty")) <= 0:
@@ -1076,12 +1079,16 @@ class ProductionPlan(Document):
 
 		wo.reserve_stock = self.reserve_stock
 		wo.planned_start_date = item.get("planned_start_date") or item.get("schedule_date")
+		if not save and not wo.planned_start_date:
+			wo.planned_start_date = now_datetime()
 
 		if item.get("warehouse"):
 			wo.fg_warehouse = item.get("warehouse")
 
 		wo.set_work_order_operations()
 		wo.set_required_items()
+		if not save:
+			return wo.as_dict()
 
 		try:
 			wo.flags.ignore_mandatory = True
@@ -1101,11 +1108,9 @@ class ProductionPlan(Document):
 						title=_("Invalid Item"),
 					)
 
-	@frappe.whitelist()
-	def make_material_request(self):
+	def _material_requests(self):
+		"""Group unsaved requests by Sales Order and Material Request Type."""
 		self.validate_mr_subcontracted()
-
-		"""Create Material Requests grouped by Sales Order and Material Request Type"""
 		material_request_list = []
 		material_request_map = {}
 
@@ -1171,6 +1176,11 @@ class ProductionPlan(Document):
 				},
 			)
 
+		return material_request_list
+
+	@frappe.whitelist()
+	def make_material_request(self):
+		material_request_list = self._material_requests()
 		if not material_request_list:
 			msgprint(_("All items are already requested"))
 			return
@@ -1360,6 +1370,36 @@ class ProductionPlan(Document):
 		)
 		all_work_orders_completed = all(s == "Completed" for s in wo_status)
 		return all_work_orders_completed
+
+
+@frappe.whitelist()
+def prepare_documents(source_name: str, target: str):
+	"""Return candidates for one Desk form without running any of the batch insert or submit paths."""
+	from erpnext.manufacturing.doctype.work_order.work_order import get_default_warehouse
+
+	if target not in ("Material Request", "Work Order", "Purchase Order"):
+		frappe.throw(_("Invalid document type"))
+	plan = frappe.get_doc("Production Plan", source_name, check_permission="read")
+	frappe.has_permission(target, "create", throw=True)
+	if plan.docstatus != 1 or plan.status in ("Closed", "Completed"):
+		frappe.throw(_("Select an open, submitted Production Plan."))
+
+	candidates = []
+	if target == "Material Request":
+		for request in plan._material_requests():
+			request.run_method("set_missing_values")
+			candidates.append(request.as_dict())
+	elif target == "Purchase Order":
+		subcontracted = defaultdict(list)
+		for row in plan.sub_assembly_items:
+			if row.type_of_manufacturing == "Subcontract":
+				subcontracted[row.supplier].append(row)
+		plan.make_subcontracted_purchase_order(subcontracted, candidates, save=False)
+	else:
+		warehouses = get_default_warehouse(plan.company)
+		plan.make_work_order_for_finished_goods(candidates, warehouses, save=False)
+		plan.make_work_order_for_subassembly_items(candidates, {}, warehouses, save=False)
+	return candidates
 
 
 @frappe.whitelist()

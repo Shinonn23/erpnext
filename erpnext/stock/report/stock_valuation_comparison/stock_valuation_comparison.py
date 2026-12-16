@@ -495,6 +495,7 @@ def make_adjustment_entry(
 	posting_date: str,
 	posting_time: str,
 	expense_account: str | None = None,
+	save: bool = True,
 ) -> dict:
 	"""A draft Adjustment Entry that settles the differences of the item-warehouses on the given
 	date, and why the others cannot be settled by it."""
@@ -520,7 +521,7 @@ def make_adjustment_entry(
 			item_warehouses.append((item_code, warehouse))
 
 	doc, plans = make_draft_adjustment_entry(
-		company, item_warehouses, posting_date, posting_time, expense_account=expense_account
+		company, item_warehouses, posting_date, posting_time, expense_account=expense_account, save=cint(save)
 	)
 
 	for item_code, warehouse in item_warehouses:
@@ -534,4 +535,8 @@ def make_adjustment_entry(
 				}
 			)
 
-	return {"adjustment_entry": doc.name if doc.items else None, "not_adjusted": not_adjusted}
+	result = {"adjustment_entry": doc.name if doc.items else None, "not_adjusted": not_adjusted}
+	if doc.items and not cint(save):
+		doc.set("__islocal", 1)
+		result["document"] = doc.as_dict()
+	return result

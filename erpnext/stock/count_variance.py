@@ -108,7 +108,7 @@ def apply_count_variance(doc):
 	if int(doc.get("docstatus") or 0) != 0:
 		return
 	guards = frappe.get_hooks("stock_reconciliation_count_variance_guards")
-	if not guards and (state := doc.get("workflow_state")) and not str(state).endswith(("Draft", "Rejected")):
+	if not guards and (state := doc.get("workflow_state")) and not str(state).endswith(("Draft", "Rejected", "Returned for Changes")):
 		return
 	for guard in guards:
 		if not frappe.get_attr(guard)(doc):

@@ -20,6 +20,14 @@ from erpnext.controllers.buying_controller import BuyingController
 from erpnext.controllers.mapper import get_qty_already_mapped
 from erpnext.stock import get_warehouse_account
 from erpnext.stock.doctype.delivery_note.delivery_note import make_inter_company_transaction
+from erpnext.stock.doctype.purchase_receipt.advance_exchange_rate import set_advance_exchange_rate
+from erpnext.stock.doctype.purchase_receipt.free_goods_cost import (
+	append_cost_clearing_entries,
+	apply_order_costs,
+	apply_return_costs,
+	get_order_cost_plans,
+	prepare_cost_clearing,
+)
 from erpnext.stock.doctype.serial_no.serial_no import get_serial_nos
 from erpnext.stock.doctype.stock_reservation_entry.stock_reservation_entry import StockReservation
 from erpnext.stock.serial_batch_bundle import (
@@ -258,9 +266,31 @@ class PurchaseReceipt(BuyingController):
 
 	def before_validate(self):
 		from erpnext.stock.doctype.putaway_rule.putaway_rule import _apply_putaway_rule
-		from erpnext.stock.doctype.quality_inspection.purchase_inspection_units import freeze_purchase_inspection_granularity
+		from erpnext.stock.doctype.quality_inspection.purchase_inspection_units import (
+			freeze_purchase_inspection_granularity,
+		)
 
 		freeze_purchase_inspection_granularity(self)
+
+		# Native totals require an initial rate before they can calculate the order-currency total.
+		# A redacted mapped receipt can arrive without one. The final rate is computed below from
+		# the actual advances and the posting-date quote for any uncovered amount.
+		if not self.is_return and (not self.currency or not self.conversion_rate):
+			rows = self.get("items") or []
+			invoice = next((row.purchase_invoice for row in rows if row.purchase_invoice), None)
+			order = next((row.purchase_order for row in rows if row.purchase_order), None)
+			if invoice or order:
+				source = frappe.get_doc("Purchase Invoice" if invoice else "Purchase Order", invoice or order)
+				if not self.flags.ignore_permissions:
+					source.check_permission("read")
+				if (
+					source.docstatus == 1
+					and source.company == self.company
+					and source.supplier == self.supplier
+					and (not self.currency or source.currency == self.currency)
+				):
+					self.currency = source.currency
+					self.conversion_rate = source.conversion_rate
 
 		if self.get("items") and self.apply_putaway_rule and not self.get("is_return"):
 			_apply_putaway_rule(self.doctype, self.get("items"), self.company)
@@ -290,6 +320,28 @@ class PurchaseReceipt(BuyingController):
 		self.reset_default_field_value("set_warehouse", "items", "warehouse")
 		self.reset_default_field_value("rejected_warehouse", "items", "rejected_warehouse")
 		self.reset_default_field_value("set_from_warehouse", "items", "from_warehouse")
+
+	def calculate_taxes_and_totals(self):
+		super().calculate_taxes_and_totals()
+		if self.docstatus == 2 or (self.docstatus == 1 and self.get("_action") != "submit"):
+			return
+		plans = get_order_cost_plans(self)
+		self.flags.free_goods_cost_plans = plans
+		if set_advance_exchange_rate(self, plans):
+			foreign_total = self.grand_total
+			super().calculate_taxes_and_totals()
+			if self.grand_total != foreign_total and set_advance_exchange_rate(self, plans):
+				foreign_total = self.grand_total
+				super().calculate_taxes_and_totals()
+				if self.grand_total != foreign_total:
+					throw(
+						_(
+							"The purchase taxes and the advance exchange rate could not be reconciled. "
+							"Review the taxes before saving."
+						)
+					)
+		apply_order_costs(self, plans)
+		apply_return_costs(self)
 
 	def validate_uom_is_integer(self):
 		super().validate_uom_is_integer("uom", ["qty", "received_qty"], "Purchase Receipt Item")
@@ -400,6 +452,8 @@ class PurchaseReceipt(BuyingController):
 		)
 
 		self.update_prevdoc_status()
+		if erpnext.is_perpetual_inventory_enabled(self.company):
+			prepare_cost_clearing(self)
 		if flt(self.per_billed) < 100:
 			self.update_billing_status()
 		else:
@@ -504,6 +558,7 @@ class PurchaseReceipt(BuyingController):
 		gl_entries = []
 
 		self.make_item_gl_entries(gl_entries, inventory_account_map=inventory_account_map)
+		append_cost_clearing_entries(self, gl_entries)
 		self.make_tax_gl_entries(gl_entries, via_landed_cost_voucher)
 		self.set_gl_entry_for_purchase_expense(gl_entries)
 		update_regional_gl_entries(gl_entries, self)
@@ -1204,7 +1259,9 @@ def refuse_duplicate_serial_numbers(doc):
 					if first == idx:
 						message = _("Row {0}: Serial No {1} is entered twice.").format(idx, serial)
 					else:
-						message = _("Row {0}: Serial No {1} is already entered in row {2}.").format(idx, serial, first)
+						message = _("Row {0}: Serial No {1} is already entered in row {2}.").format(
+							idx, serial, first
+						)
 					frappe.throw(message, title=_("Duplicate Serial No"))
 				seen[serial] = idx
 

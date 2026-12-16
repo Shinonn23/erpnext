@@ -28,7 +28,8 @@ user to review, save and submit; preparing or submitting a Borrowing never posts
 - Write-offs: create, review and submit the Borrowing Adjustment from the Borrowing. It reserves its quantities as
   Pending Issue. Create > Stock Entry opens its unsaved Material Issue; save and submit it to post the write-off.
   Cancellation restores the pending reservation until the Adjustment is cancelled.
-- Convert to Demo Asset stays (below). Billing: Create > Asset Sale Invoice and Create > Consumption Invoice open unsaved
+- The former Convert to Demo Asset / Draft Conversion dialog is removed; conversion APIs and existing records remain
+  supported. Billing: Create > Asset Sale Invoice and Create > Consumption Invoice open unsaved
   invoices for accounting, through normal invoice approvals; consumption billing requires the write-off Stock Entry.
 
 For an Employee Stock Borrowing, Create > Demo Consumption and My Demo Consumables use the same confirmation.
@@ -61,8 +62,11 @@ has linked their receiving documents to the Borrowing and deleted them).
 ### Links and cancellation
 
 For a new stock request using an assigned Borrowed warehouse, create a Borrowing for each amount to be issued.
-Submit its Pick List and use **Prepare Stock Entry**. The saved transfer is **Ready for Pickup** on the Material
-Request. The assigned employee reviews the draft there and uses **Confirm Receive** to post the transfer. A later
+Submit its Pick List and use **Create > Stock Entry** on the Borrowing or Pick List. This opens one unsaved transfer,
+or the existing linked transfer. Review the picked quantities and destination, then use native Save. Opening it does
+not save documents or source links. Native Save rechecks warehouse-team permission, the approved request, assigned
+warehouse, submitted linked Pick List, exact picked stock and the absence of another active issue. The saved transfer
+is **Ready for Pickup** on the Material Request. Existing authorized integrations retain their preparation API. The assigned employee reviews the draft there and uses **Confirm Receive** to post the transfer. A later
 Borrowing can cover the remaining approved quantity of the same request. The return Delivery Note takes its issued
 rows from that Stock Entry. Existing requests using the original Delivery Note flow retain their issue links.
 
@@ -85,7 +89,12 @@ Quarantine warehouse is recognised by its Warehouse Type only (`is_quarantine_wa
 ## A Borrow unit becomes a Demo Asset (Siwat, 16 Nov 2026)
 
 An employee who borrowed stock (Material Request "Borrow", Stock Borrowing) and places a unit with a
-customer for a demo has it converted to a Demo Asset without returning it first:
+customer for a demo can be converted to a Demo Asset without returning it first. Existing conversions and the server
+API retain the behavior below. Users with Create permission who are the borrower or on the Stock team choose
+**Create → Stock to Asset Conversion**, select a loan row and quantity, then enter the location and select serial
+numbers in the unsaved conversion. Only the standard Save reserves the units. A submitted
+Stock to Asset Conversion still offers Create > Asset Borrowing, opening an unsaved follow-up for native Save:
+
 
 - The Stock to Asset Conversion names the borrowing and its row (`borrowing`, `borrowing_item`, read only, hidden
   while empty) and never a Material Request (a conversion that names both is refused). It converts one borrowing row, from
@@ -111,7 +120,7 @@ customer for a demo has it converted to a Demo Asset without returning it first:
   for no outgoing Asset Movement (`prepare_asset_movement` refuses) and is left out of the request's fulfilment
   (`update_material_request_status`, `Material Request.update_borrowing_progress`). Its return is the normal Asset
   return back to the Asset's location.
-- The Customer chosen at Convert to Demo Asset is stored in the conversion's read-only `demo_customer` (hidden while
+- The Customer recorded by the legacy conversion API is stored in the conversion's read-only `demo_customer` (hidden while
   empty). The Asset Borrowing made from the conversion takes it as `Borrowing.recipient_customer` ("Recipient Customer",
   editable while draft) with the customer's primary Address and Contact as recipient address and contact, and keeps
   them (`validate_material_request` does not copy the request's address over them); the form filters the address and

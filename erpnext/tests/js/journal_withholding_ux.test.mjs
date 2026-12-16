@@ -43,8 +43,11 @@ function setup(doc) {
 		},
 	};
 	vm.createContext(context);
-	for (const file of ["tax_popups.js", "journal_entry.js"]) {
-		vm.runInContext(fs.readFileSync(new URL(`../../public/js/thailand/${file}`, import.meta.url), "utf8"), context);
+	for (const file of [
+		"../../public/js/thailand/tax_popups.js",
+		"../../../../connect_diagnostics_setup/connect_diagnostics_setup/public/js/thailand/journal_entry.js",
+	]) {
+		vm.runInContext(fs.readFileSync(new URL(file, import.meta.url), "utf8"), context);
 	}
 	popups.get_tax_accounts = async () => ({ purchase_tax_account: "VAT" });
 	popups.get_withholding_choices = async () => [
@@ -148,7 +151,7 @@ function manualJournal(bankCredit = 10400, taxCredit = 300) {
 		debit, credit, debit_in_account_currency: debit, credit_in_account_currency: credit, ...extra,
 	});
 	return {
-		voucher_type: "Journal Entry", workflow_state: "Journal Entry Draft",
+		voucher_type: "Journal Entry", workflow_state: "Draft",
 		apply_tds: 1, tax_withholding_category: "Services",
 		accounts: [
 			row("expense", "Expense", 10000, 0),

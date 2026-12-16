@@ -228,6 +228,8 @@ async function show_status(frm) {
 			true,
 		);
 		if (frappe.user.has_role("Quality Inspection User") && !frm.doc.is_borrowing_transaction) {
+			frm.remove_custom_button(__("Quality Inspection(s)"), __("Create"));
+			frm.remove_custom_button(__("Quality Inspection"), __("Create"));
 			frm.add_custom_button(
 				__("Quality Inspection"),
 				() => open_inspections(frm),
@@ -275,37 +277,8 @@ async function create_release_entry(frm) {
 	}
 }
 
-async function open_inspections(frm, child_row_reference) {
-	const { message } = await frappe.call({
-		method: QUARANTINE_API + "make_receipt_inspections",
-		args: {
-			doctype: frm.doc.doctype,
-			name: frm.doc.name,
-			...(child_row_reference ? { child_row_reference } : {}),
-		},
-		freeze: true,
-	});
-	if (message && message.doctype === "Quality Inspection") {
-		// the server's unsaved inspection of one borrowing receipt row
-		const [doc] = frappe.model.sync(message);
-		frappe.set_route("Form", doc.doctype, doc.name);
-		return;
-	}
-	const names = (message && message.inspections) || [];
-	const skipped = (message && message.skipped) || [];
-	if (skipped.length) {
-		frappe.msgprint({
-			title: __("Not your QI team"),
-			message: skipped.map((line) => frappe.utils.escape_html(line)).join("<br>"),
-			indicator: "orange",
-		});
-	}
-	if (names.length === 1) {
-		frappe.set_route("Form", "Quality Inspection", names[0]);
-	} else if (names.length) {
-		frappe.route_options = { name: ["in", names] };
-		frappe.set_route("List", "Quality Inspection");
-	}
+function open_inspections(frm, child_row_reference) {
+	return erpnext.quarantine_inspections.open(frm, child_row_reference);
 }
 
 function setup_purchase_location_queries(frm) {
