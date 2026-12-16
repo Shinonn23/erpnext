@@ -1862,6 +1862,7 @@ def create_opening_stock_reconciliation(
 		{
 			"doctype": "Stock Reconciliation",
 			"purpose": "Opening Stock",
+			"stock_adjustment_reason": _("Opening stock recorded from the Item."),
 			"company": company,
 			"expense_account": expense_account,
 			"items": [
