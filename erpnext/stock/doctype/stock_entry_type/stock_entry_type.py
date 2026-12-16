@@ -71,7 +71,7 @@ class ManufactureEntry:
 		for key, value in kwargs.items():
 			setattr(self, key, value)
 
-	def make_stock_entry(self):
+	def make_stock_entry(self, *, for_form=False):
 		self.stock_entry = frappe.new_doc("Stock Entry")
 		self.stock_entry.purpose = self.purpose
 		self.stock_entry.company = self.company
@@ -88,10 +88,10 @@ class ManufactureEntry:
 		self.stock_entry.set_stock_entry_type()
 		self.stock_entry.work_order = self.work_order
 
-		self.add_raw_materials()
+		self.add_raw_materials(for_form=for_form)
 		self.add_finished_good()
 
-	def add_raw_materials(self):
+	def add_raw_materials(self, *, for_form=False):
 		from erpnext.stock.doctype.stock_entry.stock_entry import set_previous_operation_serial_batch
 
 		if self.job_card:
@@ -129,7 +129,8 @@ class ManufactureEntry:
 						)
 
 					item.qty = calculated_qty
-					self.update_available_serial_batches(item, available_serial_batches)
+					if not for_form:
+						self.update_available_serial_batches(item, available_serial_batches)
 				else:
 					remaining_qty = max(flt(item.qty) - flt(item.consumed_qty), 0)
 					item.qty = min(flt(item.qty) * production_share, remaining_qty)
@@ -137,13 +138,49 @@ class ManufactureEntry:
 						items_to_remove.append(item_key)
 						continue
 
-					if self.skip_material_transfer:
+					if self.skip_material_transfer and not for_form:
 						set_previous_operation_serial_batch(self.stock_entry, item)
 
 			for item_key in items_to_remove:
 				item_dict.pop(item_key)
 
+			if for_form and (self.skip_material_transfer or backflush_based_on != "BOM"):
+				item_dict = self._form_materials(item_dict, available_serial_batches)
 			self.stock_entry.add_to_stock_entry_detail(item_dict)
+
+	def _form_materials(self, items, available):
+		"""Use native serial and batch fields. The form can be closed without persisting bundles."""
+		from erpnext.stock.doctype.stock_entry.stock_entry import get_previous_operation_output_sn_batch
+
+		rows = {}
+		if self.skip_material_transfer:
+			available = {}
+		for key, item in items.items():
+			location = (item.item_code, item.from_warehouse, item.storage_location)
+			if self.skip_material_transfer and location not in available:
+				available[location] = get_previous_operation_output_sn_batch(self.work_order, *location)
+			if item.qty <= 0:
+				continue
+			serials, batches = self.parse_available_serial_batches(item, available)
+			if serials:
+				item.use_serial_batch_fields = 1
+				item.serial_no = "\n".join(serials)
+			if not batches:
+				rows[key] = item
+				continue
+
+			# One batch per Desk row. Keep the original Job Card item reference on each
+			# split and leave any uncovered quantity for the user to assign.
+			remaining = item.qty
+			for batch, qty in batches.items():
+				qty = min(flt(qty), remaining)
+				if qty <= 0:
+					continue
+				rows[key, batch] = frappe._dict(item, qty=qty, batch_no=batch, use_serial_batch_fields=1)
+				remaining -= qty
+			if remaining > 0:
+				rows[key] = frappe._dict(item, qty=remaining)
+		return rows
 
 	def get_production_share(self):
 		"""Fraction of the job card's for_quantity this entry accounts for; raw materials are

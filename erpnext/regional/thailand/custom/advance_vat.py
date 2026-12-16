@@ -34,13 +34,23 @@ TAX_ROW_DOCTYPES = {SALES: "Sales Taxes and Charges", PURCHASE: "Purchase Taxes 
 
 
 def state_is_editable(state):
-	"""The workflow states in which the Payment Entry is still the preparer's (Draft, Rejected; the app prefixes
-	them: Payment Entry Draft, Payment Entry Amount Rejected, Payment Entry Refund Rejected). Any later state
-	(Pending Bank Verification, Verified, Pending Amount Approval ...) locks the business details."""
+	"""Allow preparer states under native workflow names and legacy prefixed names.
+
+	Review, verification and ready-to-post states keep the business details locked.
+	"""
 	if not isinstance(state, str):
 		# no workflow state field (or a stand-in): the document is free
 		return True
-	return not state or state.endswith(("Draft", "Rejected"))
+	return (
+		not state
+		or state in {
+			"Returned for Changes",
+			"Payment Needs Changes",
+			"Refund Needs Changes",
+			"Write-off Needs Changes",
+		}
+		or state.endswith(("Draft", "Rejected"))
+	)
 
 
 def is_editable_state(doc):

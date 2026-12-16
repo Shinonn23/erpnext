@@ -191,33 +191,8 @@ frappe.ui.form.on("Production Plan", {
 					);
 				}
 
-				let items = frm.events.get_items_for_work_order(frm);
-
-				if (items?.length && frm.doc.status !== "Closed") {
-					frm.add_custom_button(
-						__("Work Order / Subcontract PO"),
-						() => {
-							frm.trigger("make_work_order");
-						},
-						__("Create"),
-						["Work Order", "Purchase Order"]
-					);
-					has_create_buttons = true;
-				}
-
-				if (
-					frm.doc.mr_items &&
-					frm.doc.mr_items.length &&
-					!["Material Requested", "Closed"].includes(frm.doc.status)
-				) {
-					frm.add_custom_button(
-						__("Material Request"),
-						() => {
-							frm.trigger("make_material_request");
-						},
-						__("Create")
-					);
-					has_create_buttons = true;
+				if (frm.doc.status !== "Closed") {
+					has_create_buttons = frm.events.add_create_buttons(frm);
 				}
 			}
 
@@ -228,8 +203,7 @@ frappe.ui.form.on("Production Plan", {
 
 		frm.trigger("material_requirement");
 		frm.trigger("hide_reserve_stock_button");
-		frm.trigger("setup_stock_reservation_for_sub_assembly");
-		frm.trigger("setup_stock_reservation_for_raw_materials");
+		frm.trigger("setup_stock_reservation");
 
 		const projected_qty_formula = ` <table class="table table-bordered" style="background-color: var(--scrollbar-track-color);">
 			<tr><td style="padding-left:25px">
@@ -278,7 +252,7 @@ frappe.ui.form.on("Production Plan", {
 	},
 
 	get_items_for_work_order(frm) {
-		let items = frm.doc.po_items;
+		let items = frm.doc.po_items || [];
 		if (frm.doc.sub_assembly_items?.length) {
 			items = [...items, ...frm.doc.sub_assembly_items];
 		}
@@ -296,7 +270,7 @@ frappe.ui.form.on("Production Plan", {
 				if (item.planned_qty) {
 					return item.planned_qty > item.ordered_qty;
 				} else {
-					return item.qty > (item.received_qty || item.ordered_qty);
+					return flt(item.qty) > flt(item.received_qty || item.ordered_qty);
 				}
 			}) || [];
 
@@ -317,57 +291,39 @@ frappe.ui.form.on("Production Plan", {
 		return has_reserved_stock;
 	},
 
-	setup_stock_reservation_for_sub_assembly(frm) {
-		if (frm.doc.docstatus === 1 && frm.doc.reserve_stock) {
-			if (frm.events.has_unreserved_stock(frm, "sub_assembly_items")) {
+	setup_stock_reservation(frm) {
+		if (frm.doc.docstatus !== 1 || !frm.doc.reserve_stock) return;
+
+		const tables = [
+			["sub_assembly_items", "required_qty", __("Reserve for Sub-assembly")],
+			["mr_items", "required_bom_qty", __("Reserve for Raw Materials")],
+		];
+		const group = __("Stock Reservation");
+		const reserved = [];
+		for (const [table, qty, label] of tables) {
+			if (!frm.doc[table]?.length) continue;
+			if (frm.events.has_unreserved_stock(frm, table, qty)) {
 				frm.add_custom_button(
-					__("Reserve for Sub-assembly"),
-					() => erpnext.stock_reservation.make_entries(frm, "sub_assembly_items"),
-					__("Stock Reservation"),
+					label,
+					() => erpnext.stock_reservation.make_entries(frm, table),
+					group,
 					"Stock Reservation Entry"
 				);
 			}
-
-			if (frm.events.has_reserved_stock(frm, "sub_assembly_items")) {
-				frm.add_custom_button(
-					__("Unreserve for Sub-assembly"),
-					() => erpnext.stock_reservation.unreserve_stock(frm),
-					__("Stock Reservation")
-				);
-
-				frm.add_custom_button(
-					__("Reserved Stock for Sub-assembly"),
-					() => erpnext.stock_reservation.show_reserved_stock(frm, "sub_assembly_items"),
-					__("Stock Reservation")
-				);
-			}
+			if (frm.events.has_reserved_stock(frm, table)) reserved.push(table);
 		}
-	},
-
-	setup_stock_reservation_for_raw_materials(frm) {
-		if (frm.doc.docstatus === 1 && frm.doc.reserve_stock) {
-			if (frm.events.has_unreserved_stock(frm, "mr_items", "required_bom_qty")) {
-				frm.add_custom_button(
-					__("Reserve for Raw Materials"),
-					() => erpnext.stock_reservation.make_entries(frm, "mr_items"),
-					__("Stock Reservation"),
-					"Stock Reservation Entry"
-				);
-			}
-
-			if (frm.events.has_reserved_stock(frm, "mr_items")) {
-				frm.add_custom_button(
-					__("Unreserve for Raw Materials"),
-					() => erpnext.stock_reservation.unreserve_stock(frm),
-					__("Stock Reservation")
-				);
-
-				frm.add_custom_button(
-					__("Reserved Stock for Raw Materials"),
-					() => erpnext.stock_reservation.show_reserved_stock(frm, "mr_items"),
-					__("Stock Reservation")
-				);
-			}
+		// Both operations use the plan as a whole. Only creation depends on the source table.
+		if (reserved.length) {
+			frm.add_custom_button(
+				__("Unreserve Stock"),
+				() => erpnext.stock_reservation.unreserve_stock(frm),
+				group
+			);
+			frm.add_custom_button(
+				__("Reserved Stock"),
+				() => erpnext.stock_reservation.show_reserved_stock(frm, reserved),
+				group
+			);
 		}
 	},
 
@@ -383,40 +339,36 @@ frappe.ui.form.on("Production Plan", {
 		});
 	},
 
-	make_work_order(frm) {
-		frappe.call({
-			method: "make_work_order",
-			freeze: true,
-			doc: frm.doc,
-			callback: function () {
-				frm.reload_doc();
-			},
-		});
-	},
-
-	make_material_request(frm) {
-		frappe.confirm(
-			__("Do you want to submit the material request"),
-			function () {
-				frm.events.create_material_request(frm, 1);
-			},
-			function () {
-				frm.events.create_material_request(frm, 0);
-			}
-		);
-	},
-
-	create_material_request(frm, submit) {
-		frm.doc.submit_material_request = submit;
-
-		frappe.call({
-			method: "make_material_request",
-			freeze: true,
-			doc: frm.doc,
-			callback: function (r) {
-				frm.reload_doc();
-			},
-		});
+	add_create_buttons(frm) {
+		const targets = [];
+		const items = frm.events.get_items_for_work_order(frm);
+		if (items.some((row) => !["Subcontract", "Material Request"].includes(row.type_of_manufacturing))) {
+			targets.push("Work Order");
+		}
+		if (items.some((row) => row.type_of_manufacturing === "Subcontract")) {
+			targets.push("Purchase Order");
+		}
+		if (
+			frm.doc.status !== "Material Requested" &&
+			frm.doc.mr_items?.some((row) => flt(row.quantity) > flt(row.requested_qty))
+		) {
+			targets.push("Material Request");
+		}
+		const allowed = targets.filter((target) => frappe.model.can_create(target));
+		for (const target of allowed) {
+			frm.add_custom_button(
+				__(target),
+				() => erpnext.utils.open_prepared_document(
+					frm,
+					target,
+					"erpnext.manufacturing.doctype.production_plan.production_plan.prepare_documents",
+					{ source_name: frm.doc.name, target }
+				),
+				__("Create"),
+				target
+			);
+		}
+		return allowed.length > 0;
 	},
 
 	get_sales_orders(frm) {

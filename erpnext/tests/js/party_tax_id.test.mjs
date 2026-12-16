@@ -163,7 +163,27 @@ test("list button for a user who may create; the preview starts at branch 00000 
   assert.deepEqual(Object.keys(none), []);
 });
 
-test("found: preview shows the RD record; Save asks the server with only tax id and branch", () => {
+test("the single Fetch action returns when the lookup key changes", () => {
+  for (const doctype of ["Supplier", "Customer"]) {
+    const env = load();
+    const d = env.thailand.open_tax_id_preview(doctype);
+    assert.equal(d.opts.fields.some((field) => field.fieldtype === "Button"), false);
+    d.values.tax_id = "0105551058581";
+    d.primary.fn();
+    assert.equal(env.calls.length, 1);
+    env.calls[0].callback({ message: RD });
+    assert.equal(d.primary.label, "Continue");
+    d.values.branch_code = "00005";
+    d.fields_dict.branch_code.df.onchange();
+    assert.equal(d.primary.label, "Fetch");
+    assert.equal(d.fields_dict.preview.$wrapper.get(), "");
+    d.primary.fn();
+    assert.equal(env.calls.length, 2);
+    assert.equal(env.calls[1].args.branch, "00005");
+  }
+});
+
+test("found: the single preview action fills the form without a second call or insert", () => {
   const env = load();
   const d = env.thailand.open_tax_id_preview("Supplier");
   d.values.tax_id = "0105-551058581";
@@ -173,35 +193,44 @@ test("found: preview shows the RD record; Save asks the server with only tax id 
   for (const text of ["บริษัท เอ จำกัด", "0105551058581", "00000", "แขวงท่าแร้ง", "เขตบางเขน", "กรุงเทพมหานคร", "10220"]) {
     assert.match(html, new RegExp(text));
   }
-  assert.equal(d.primary.label, "Save");
-  assert.ok(d.custom["Edit Before Saving"]);
+  assert.equal(d.primary.label, "Continue");
+  assert.deepEqual(Object.keys(d.custom), []);
   d.primary.fn();
-  const save = env.calls[1];
-  assert.equal(save.method, "erpnext.regional.thailand.utils.create_party_from_tax_id");
-  assert.deepEqual({ ...save.args }, { doctype: "Supplier", tax_id: "0105551058581", branch: "00000" });
-  save.callback({ message: { name: "SUP-0009" } });
-  assert.deepEqual(env.routes.at(-1), ["Form", "Supplier", "SUP-0009"]);
+  assert.equal(env.calls.length, 1);
+  assert.deepEqual({ ...env.calls[0].args }, { doctype: "Supplier", tax_id: "0105551058581", branch: "00000" });
+  assert.deepEqual(env.routes.at(-1), ["Form", "Supplier", env.newDocs[0].name]);
   assert.equal(d.shown, false);
 });
 
-test("Save with a missing default falls back to the prefilled form", () => {
+test("an older response cannot replace the current branch preview", () => {
+  const env = load();
+  const d = env.thailand.open_tax_id_preview("Customer", { tax_id: "0105551058581" });
+  d.values.branch_code = "00002";
+  d.fields_dict.branch_code.df.onchange();
+  d.primary.fn();
+  env.calls[1].callback({ message: { ...RD, branch_code: "00002" } });
+  env.calls[0].callback({ message: RD });
+  d.primary.fn();
+  assert.equal(env.newDocs[0].branch_code, "00002");
+});
+
+test("Continue prefills the customer and keeps the address lookup on the server", () => {
   const env = load();
   const d = env.thailand.open_tax_id_preview("Customer", { tax_id: "0105551058581" });
   env.calls[0].callback({ message: RD });
   d.primary.fn();
-  env.calls[1].callback({ message: { missing: ["Customer Group"] } });
-  assert.equal(env.alerts.at(-1).indicator, "orange");
+  assert.equal(env.calls.length, 1);
   const doc = env.newDocs[0];
   assert.equal(doc.customer_name, "บริษัท เอ จำกัด");
   assert.equal(doc.rd_address_lookup, "0105551058581:00000");
   assert.equal(doc.address_line1, undefined, "the browser never carries the address");
 });
 
-test("Edit Before Saving opens an unsaved form with only name, type, tax id, branch and the lookup key", () => {
+test("Continue opens an unsaved form with only name, type, tax id, branch and the lookup key", () => {
   const env = load();
   const d = env.thailand.open_tax_id_preview("Supplier", { tax_id: "0105551058581" });
   env.calls[0].callback({ message: RD });
-  d.custom["Edit Before Saving"]();
+  d.primary.fn();
   const doc = env.newDocs[0];
   assert.deepEqual(
     Object.keys(doc).filter((k) => !["doctype", "name", "__islocal"].includes(k)).sort(),
@@ -218,7 +247,7 @@ test("Edit Before Saving opens an unsaved form with only name, type, tax id, bra
   env2.handlers.Supplier.refresh(frm);
   buttons["Fetch from Revenue Department"]();
   env2.calls[0].callback({ message: RD });
-  env2.dialogs.at(-1).custom["Edit Before Saving"]();
+  env2.dialogs.at(-1).primary.fn();
   assert.equal(frm.doc.supplier_name, "บริษัท เอ จำกัด");
   assert.equal(values.branch_code, "00000");
   assert.equal(frm.doc.rd_address_lookup, "0105551058581:00000");
@@ -240,7 +269,7 @@ test("existing party gives Open Existing; not found gives Enter Manually with on
   env.calls[1].callback({
     message: { ...RD, branch_code: "00001", existing: [{ name: "S-1", title: "A", same_branch: false }] },
   });
-  assert.equal(s.primary.label, "Save", "a Supplier at another branch is a hint only");
+  assert.equal(s.primary.label, "Continue", "a Supplier at another branch is a hint only");
 
   const n = env.thailand.open_tax_id_preview("Customer", { tax_id: "1234567890123" });
   env.calls[2].callback({ message: { found: false, tax_id: "1234567890123", branch_code: "00000", existing: [] } });

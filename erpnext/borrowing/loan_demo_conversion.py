@@ -1,22 +1,9 @@
-"""Convert a unit an employee holds on a Borrow stock loan to a Demo Asset (Siwat, 16 Nov 2026).
+"""Start a demo asset conversion from a Borrowing.
 
-A Sales employee borrows stock (Material Request "Borrow" with an Employee borrower, a Stock Custody
-Loan) and keeps it. When she places a unit with a customer for a demo, the unit becomes a Demo Asset without coming
-back first: "Convert to Demo Asset" on the loan drafts a Stock to Asset Conversion that names the loan and its row
-(ERPNext fork: `borrowing`, `borrowing_item`, never a Material Request). Nothing moves and no approval is skipped:
-the Stock team requests review (My Tasks hand-off "Review Demo Asset Conversion", step ``ho_loan_conversion_review``,
-also when accounting sends it back), accounting approves and submits it as for every conversion. The draft reserves the
-units on the loan; the submitted conversion settles them, and its Assets are with the borrower (custodian).
-
-Who may press: the borrower herself (checked with the same employee criteria as demo consumption) or the
-Stock team (Stock Manager, Stock User, Asset Custodian) for any loan. The server checks everything first and only then
-inserts the draft with ``ignore_permissions`` (as ERPNext's `demo_consumption.confirm` does). The borrower may read her own
-conversion (a read-only share), never write it. No tick and no attachment is asked for anywhere.
-
-Afterwards the Stock team records the Asset Borrowing to the same borrower from the conversion (Create > Asset
-Borrowing, or the My Tasks hand-off "Record Asset Borrowing", step ``ho_loan_asset_loan``): the maker gives an UNSAVED
-loan that names the conversion (`source_conversion`), so the fork asks no outgoing Asset Movement and leaves the
-request's fulfilment alone. The system never makes that loan by itself (CLAUDE.md item 8).
+Create > Stock to Asset Conversion opens one unsaved document for an authorized creator. The stock
+team checks the physical location and selects the serial numbers on the standard conversion form.
+The separate convert API accepts a fully specified borrower request and keeps its existing checks,
+serial bundle, audit comments and read-only share. A submitted conversion can start an Asset Borrowing.
 """
 
 import frappe
@@ -130,7 +117,7 @@ def _row_options(loan, row):
 def options(name):
 	"""The rows of the loan with units the borrower still holds and nothing reserves."""
 	loan = load_loan(name)
-	loan.refresh_balances()
+	loan.refresh_balances(persist=False)
 	return [option for row in loan.items if (option := _row_options(loan, row))]
 
 
@@ -168,6 +155,53 @@ def _make_bundle(conversion, row, serials):
 		}
 	).make_serial_and_batch_bundle(ignore_permissions=True)
 	return bundle.name
+
+
+def _conversion_doc(loan, row, target, qty, customer=None, asset_location=None):
+	conversion = frappe.new_doc("Stock to Asset Conversion")
+	conversion.company = loan.company
+	conversion.posting_date = nowdate()
+	conversion.posting_time = nowtime()
+	conversion.borrowing = loan.name
+	conversion.borrowing_item = row.name
+	conversion.demo_customer = customer or None
+	conversion.asset_location = asset_location
+	conversion.append(
+		"stock_items",
+		{
+			"item_code": row.item_code,
+			"asset_item_code": target,
+			"qty": qty,
+			"stock_qty": qty,
+			"stock_uom": frappe.get_cached_value("Item", row.item_code, "stock_uom"),
+			"warehouse": loan.customer_loan_warehouse,
+		},
+	)
+	return conversion
+
+
+@frappe.whitelist(methods=["POST"])
+def make_conversion_doc(source_name: str):
+	"""Map one eligible row. Leave serial selection, asset location and Save to the conversion form."""
+	from erpnext.borrowing.doctype.borrowing.borrowing_core import loan_issue_factor
+
+	frappe.has_permission("Stock to Asset Conversion", "create", throw=True)
+	loan = load_loan(source_name)
+	loan.refresh_balances(persist=False)
+	args = frappe.flags.args or {}
+	row = next((item for item in loan.items if item.name == args.get("loan_item")), None)
+	option = _row_options(loan, row) if row else None
+	if not option or not option["serial_nos"]:
+		frappe.throw(_("Select a borrowing row with available Serial Numbers."))
+	if not loan.customer_loan_warehouse or flt(loan_issue_factor(row.name)) != 1:
+		frappe.throw(_("Select a borrowing issued in its stock unit to a Borrowed warehouse."))
+	qty = _whole(args.get("qty"))
+	if qty > min(option["available"], len(option["serial_nos"])):
+		frappe.throw(_("The quantity exceeds what the borrower still holds."))
+	customer = args.get("customer") or None
+	if customer:
+		frappe.get_doc("Customer", customer).check_permission("read")
+	return _conversion_doc(loan, row, asset_item_of(row.item_code), qty, customer)
 
 
 @frappe.whitelist(methods=["POST"])
@@ -213,25 +247,7 @@ def convert(name, loan_item, qty, serial_nos=None, customer=None, reason=None, a
 		frappe.throw(_("Select the physical Location where the borrower holds the Asset."))
 	validate_asset_location(asset_location)
 
-	conversion = frappe.new_doc("Stock to Asset Conversion")
-	conversion.company = loan.company
-	conversion.posting_date = nowdate()
-	conversion.posting_time = nowtime()
-	conversion.borrowing = loan.name
-	conversion.borrowing_item = row.name
-	conversion.demo_customer = customer or None
-	conversion.asset_location = asset_location
-	conversion.append(
-		"stock_items",
-		{
-			"item_code": row.item_code,
-			"asset_item_code": target,
-			"qty": qty,
-			"stock_qty": qty,
-			"stock_uom": frappe.get_cached_value("Item", row.item_code, "stock_uom"),
-			"warehouse": loan.customer_loan_warehouse,
-		},
-	)
+	conversion = _conversion_doc(loan, row, target, qty, customer, asset_location)
 	# Every check above ran first; the draft is the system's record of the borrower's request.
 	conversion.flags.ignore_permissions = True
 	conversion.insert()

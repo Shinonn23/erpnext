@@ -1,4 +1,5 @@
 import "./utils";
+import "./open_prepared_document";
 import "./stock_reservation";
 import "./queries";
 import "./sms_manager";
@@ -39,3 +40,5 @@ import "./purchase_trends_filters.js";
 import "./thailand/tax_popups.js";
 
 // import { sum } from 'frappe/public/utils/util.js'
+
+import "./quarantine_inspections.js";

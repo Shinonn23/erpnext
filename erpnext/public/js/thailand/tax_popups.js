@@ -137,7 +137,7 @@ erpnext.regional.thailand.tax_popups.ask_journal_withholding_mode = async functi
 	const doc = frm.doc;
 	if (
 		!doc.apply_tds || !doc.tax_withholding_category || doc.docstatus !== 0 ||
-		(doc.workflow_state && doc.workflow_state !== "Journal Entry Draft") ||
+		(doc.workflow_state && !["Draft", "Journal Entry Draft"].includes(doc.workflow_state)) ||
 		doc.voucher_type !== "Journal Entry" ||
 		(doc.accounts || []).some((row) => row.party_type || row.party)
 	) return false;

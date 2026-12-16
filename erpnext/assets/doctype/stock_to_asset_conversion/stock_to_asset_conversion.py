@@ -768,7 +768,15 @@ class StocktoAssetConversion(StockController):
 			frappe.throw(_("A conversion of a Borrowing cannot also name a Material Request."))
 		if self.pick_list:
 			frappe.throw(_("A conversion of a Borrowing cannot use a Pick List."))
-		loan = frappe.get_doc("Borrowing", self.borrowing)
+		if self.is_new():
+			# The loan may have changed since the mapped form opened.
+			from erpnext.borrowing.doctype.borrowing.borrowing_core import lock_borrowing
+			from erpnext.borrowing.loan_demo_conversion import load_loan
+
+			lock_borrowing(self.borrowing)
+			loan = load_loan(self.borrowing)
+		else:
+			loan = frappe.get_doc("Borrowing", self.borrowing)
 		if loan.docstatus != 1 or loan.loan_type != "Stock" or loan.company != self.company:
 			frappe.throw(_("Convert only from a submitted Stock Borrowing of the same Company."))
 		loan_item = next((row for row in loan.items if row.name == self.borrowing_item), None)

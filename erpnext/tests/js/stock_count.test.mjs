@@ -253,6 +253,8 @@ test("requesting approval locks counting until the document returns for recount"
     "Stock Count Pending Stock Approval",
     "Stock Count Pending Accounts Approval",
     "Stock Count Pending Final Approval",
+    "Waiting for Stock Manager",
+    "Waiting for Managing Director",
   ]) {
     fixture.frm.doc.workflow_state = state;
     fixture.handlers.refresh(fixture.frm);
@@ -260,10 +262,12 @@ test("requesting approval locks counting until the document returns for recount"
     assert.equal(fixture.displays.scan_storage_location, false);
     assert.equal(fixture.properties["items.read_only"], true);
   }
-  fixture.frm.doc.workflow_state = "Stock Count Draft";
-  fixture.handlers.refresh(fixture.frm);
-  assert.equal(fixture.displays.scan_barcode, true);
-  assert.equal(fixture.properties["items.read_only"], false);
+  for (const state of ["Draft", "Stock Count Draft"]) {
+    fixture.frm.doc.workflow_state = state;
+    fixture.handlers.refresh(fixture.frm);
+    assert.equal(fixture.displays.scan_barcode, true);
+    assert.equal(fixture.properties["items.read_only"], false);
+  }
 });
 
 test("preparing a count opens the counting tab only after the snapshot reloads", async () => {
@@ -565,4 +569,34 @@ test("the first counter of a recount cannot count it", async () => {
   await new Promise((resolve) => setTimeout(resolve, 0));
   assert.equal(fixture.properties["items.read_only"], 1);
   assert.match(intros.at(-1), /another person must do this recount/);
+});
+
+
+test("native and legacy approval states open the stock count review summary", () => {
+  for (const state of ["Waiting for Stock Manager", "Waiting for Managing Director", "Stock Count Pending Stock Approval"]) {
+    const fixture = setup([], {});
+    let intro;
+    let opened = false;
+    fixture.frm.doc.workflow_state = state;
+    fixture.frm.set_intro = (message) => { intro = message; };
+    fixture.frm.layout = { tabs: [{ df: { fieldname: "review_tab" }, set_active() { opened = true; } }] };
+    fixture.stock_count.show_review_summary(fixture.frm);
+    assert.match(intro, /row\(s\) short/);
+    assert.equal(opened, true);
+  }
+});
+
+test("Prepare Count leaves unsaved changes for standard Save", async () => {
+  const fixture = setup([]);
+  fixture.frm.doc.status = "Draft";
+  fixture.frm.is_dirty = () => true;
+  fixture.frm.save = () => assert.fail("Cannot silently save");
+  fixture.frm.call = () => assert.fail("Cannot prepare an outdated snapshot");
+  let prepare;
+  fixture.frm.add_custom_button = (label, run) => {
+    if (label === "Prepare Count") prepare = run;
+  };
+  fixture.handlers.refresh(fixture.frm);
+  await prepare();
+  assert.ok(fixture.messages.includes("Save your changes before continuing."));
 });

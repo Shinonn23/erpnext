@@ -10,3 +10,7 @@ A borrowing's return Asset Movement (UX WP4) is inspected on receipt. Its rows a
 `asset_item_code`, so `set_child_row_reference` picks the first uninspected row of the Item
 (`asset_movement_row_for`) and the Item search lists the uninspected Items of the movement (`asset_movement_items`);
 `update_qc_reference` writes only the inspected row; the native `<reference_type> Item.item_code` queries are not used for it.
+
+Receipt and Quarantine Intake forms offer one **Create > Quality Inspection** action. It opens an existing inspection
+or one unsaved inspection assigned to the user's team. If several rows qualify, choose one row before opening it.
+Only native Save persists the new document. The batch inspection API remains available to existing integrations.

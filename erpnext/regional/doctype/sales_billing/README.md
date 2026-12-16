@@ -9,5 +9,6 @@ balances. Paid invoices are omitted; credit notes offset the receipt. Invoices m
 branch, invoice currency, payment accounts and accounting dimensions. An invalid or nonpositive net balance is
 refused. Nothing is inserted or submitted by this action.
 
-**Create Multi-Payments** remains available separately for splitting receipts across payment modes. Its existing
-behavior saves Draft Payment Entries; users still approve/submit them through their payment workflow.
+Use the same native Payment Entry action for each receipt when splitting payment modes. Each document stays unsaved
+until the user saves it. The former Create Multi-Payments dialog, which saved drafts immediately, has been removed;
+its server API remains available to existing integrations.

@@ -87,16 +87,6 @@ frappe.ui.form.on("Sales Order", {
 				frm.has_perm("write") &&
 				!frm.doc.is_subcontracted
 			) {
-				frm.add_custom_button(__("Update Items"), () => {
-					erpnext.utils.update_child_items({
-						frm: frm,
-						child_docname: "items",
-						child_doctype: "Sales Order Detail",
-						cannot_add_row: false,
-						has_reserved_stock: frm.doc.__onload && frm.doc.__onload.has_reserved_stock,
-					});
-				});
-
 				// Stock Reservation > Reserve button should only be visible if the SO has unreserved stock and no Pick List is created against the SO.
 				if (
 					frm.doc.__onload &&
@@ -126,20 +116,16 @@ frappe.ui.form.on("Sales Order", {
 				);
 			}
 
-			if (!frm.doc.is_subcontracted) {
-				frm.doc.items.forEach((item) => {
-					if (
-						flt(item.stock_reserved_qty) > 0 &&
-						frappe.model.can_read("Stock Reservation Entry")
-					) {
-						frm.add_custom_button(
-							__("Reserved Stock"),
-							() => frm.events.show_reserved_stock(frm),
-							__("Stock Reservation")
-						);
-						return;
-					}
-				});
+			if (
+				!frm.doc.is_subcontracted &&
+				frm.doc.items.some((item) => flt(item.stock_reserved_qty) > 0) &&
+				frappe.model.can_read("Stock Reservation Entry")
+			) {
+				frm.add_custom_button(
+					__("Reserved Stock"),
+					() => frm.events.show_reserved_stock(frm),
+					__("Stock Reservation")
+				);
 			}
 		}
 
@@ -947,15 +933,17 @@ erpnext.selling.SalesOrderController = class SalesOrderController extends erpnex
 			if (
 				!["Closed", "Completed"].includes(doc.status) &&
 				flt(doc.per_delivered) < 100 &&
-				flt(doc.per_billed) < 100
+				flt(doc.per_billed) < 100 &&
+				this.frm.has_perm("write")
 			) {
-				if (!doc.__onload || doc.__onload.can_update_items) {
+				if (!doc.is_subcontracted || doc.__onload?.can_update_items) {
 					this.frm.add_custom_button(__("Update Items"), () => {
 						erpnext.utils.update_child_items({
 							frm: this.frm,
 							child_docname: "items",
 							child_doctype: "Sales Order Detail",
 							cannot_add_row: false,
+							has_reserved_stock: doc.__onload && doc.__onload.has_reserved_stock,
 						});
 					});
 				}
@@ -1334,34 +1322,18 @@ erpnext.selling.SalesOrderController = class SalesOrderController extends erpnex
 							if (!data.items.length) {
 								frappe.throw(__("Please select atleast one item to continue"));
 							}
-							me.frm.call({
-								method: "make_work_orders",
-								args: {
+							return erpnext.utils.open_prepared_document(
+								me.frm,
+								"Work Order",
+								"erpnext.selling.doctype.sales_order.sales_order.make_work_orders",
+								{
 									items: data,
 									company: me.frm.doc.company,
-									sales_order: me.frm.docname,
-									project: me.frm.project,
+									sales_order: me.frm.doc.name,
+									project: me.frm.doc.project,
 								},
-								freeze: true,
-								callback: function (r) {
-									if (r.message) {
-										frappe.msgprint({
-											message: __("Work Orders Created: {0}", [
-												r.message
-													.map(function (d) {
-														return repl(
-															'<a href="/app/work-order/%(name)s">%(name)s</a>',
-															{ name: d }
-														);
-													})
-													.join(", "),
-											]),
-											indicator: "green",
-										});
-									}
-									d.hide();
-								},
-							});
+								d
+							);
 						},
 						primary_action_label: __("Create"),
 					});
@@ -1734,29 +1706,13 @@ erpnext.selling.SalesOrderController = class SalesOrderController extends erpnex
 					});
 				}
 
-				dialog.hide();
-				return frappe.call({
-					method: "erpnext.selling.doctype.sales_order.sales_order.make_purchase_order",
-					freeze_message: __("Creating Purchase Order ..."),
-					args: {
-						source_name: me.frm.doc.name,
-						selected_items: selected_items,
-					},
-					freeze: true,
-					callback: function (r) {
-						if (!r.exc) {
-							if (r.message.length == 1) {
-								frappe.model.sync(r.message[0]);
-								frappe.set_route("Form", r.message[0].doctype, r.message[0].name);
-							} else {
-								frappe.route_options = {
-									sales_order: me.frm.doc.name,
-								};
-								frappe.set_route("List", "Purchase Order");
-							}
-						}
-					},
-				});
+				return erpnext.utils.open_prepared_document(
+					me.frm,
+					"Purchase Order",
+					"erpnext.selling.doctype.sales_order.sales_order.make_purchase_order",
+					{ source_name: me.frm.doc.name, selected_items },
+					dialog
+				);
 			},
 		});
 

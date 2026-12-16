@@ -4,22 +4,19 @@ frappe.provide("erpnext.stock");
 frappe.provide("erpnext.accounts.dimensions");
 
 function make_shipment_from_stock_asset_transaction(frm) {
-	const create_shipment = () =>
-		frappe.call({
-			method: "erpnext.stock.doctype.shipment.shipment.make_shipment_from_document",
-			args: { source_doctype: frm.doctype, source_name: frm.doc.name },
-			callback: (r) => {
-				if (!r.message) return;
-				const doclist = frappe.model.sync(r.message);
-				frappe.set_route("Form", doclist[0].doctype, doclist[0].name);
-			},
-		});
-
-	if (frm.doc.docstatus === 0 && frm.is_dirty()) {
-		frm.save().then(create_shipment);
-	} else {
-		create_shipment();
+	if (frm.is_new() || frm.is_dirty()) {
+		frappe.msgprint(__("Save your changes before continuing."));
+		return;
 	}
+	return frappe.call({
+		method: "erpnext.stock.doctype.shipment.shipment.make_shipment_doc",
+		args: { source_doctype: frm.doctype, source_name: frm.doc.name },
+		callback: (r) => {
+			if (!r.message) return;
+			const [doc] = frappe.model.sync(r.message);
+			frappe.set_route("Form", doc.doctype, doc.name);
+		},
+	});
 }
 
 function sync_shipment_warehouse_fields(frm) {
@@ -327,7 +324,7 @@ frappe.ui.form.on("Stock Entry", {
 		if (frm.doc.shipment && frappe.model.can_read("Shipment")) {
 			frm.add_custom_button(
 				__("Shipment"),
-				() => frappe.set_route("Form", "Shipment", frm.doc.shipment),
+				() => make_shipment_from_stock_asset_transaction(frm),
 				__("View")
 			);
 		} else if (
@@ -746,8 +743,9 @@ frappe.ui.form.on("Stock Entry", {
 
 	async map_raw_materials_to_finished_goods(frm) {
 		const is_submitted = frm.doc.docstatus === 1;
-		if (!is_submitted && frm.is_dirty()) {
-			await frm.save();
+		if (frm.is_new() || frm.is_dirty()) {
+			frappe.msgprint(__("Save your changes before continuing."));
+			return;
 		}
 
 		const method = "erpnext.stock.doctype.stock_entry.stock_entry";
