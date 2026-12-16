@@ -2914,31 +2914,20 @@ erpnext.TransactionController = class TransactionController extends erpnext.taxe
 			primary_action: function () {
 				const data = dialog.get_values();
 				const selected_data = data.items.filter((item) => item?.__checked == 1);
-				frappe.call({
-					method: "erpnext.controllers.stock_controller.make_quality_inspections",
-					args: {
+				if (!selected_data.length) return frappe.msgprint(__("Select at least one Item"));
+				return erpnext.utils.open_prepared_document(
+					me.frm,
+					"Quality Inspection",
+					"erpnext.controllers.stock_controller.make_quality_inspections",
+					{
 						company: me.frm.doc.company,
 						doctype: me.frm.doc.doctype,
 						docname: me.frm.doc.name,
 						items: selected_data,
-						inspection_type: inspection_type,
+						inspection_type,
 					},
-					freeze: true,
-					callback: function (r) {
-						if (r.message.length > 0) {
-							if (r.message.length === 1) {
-								frappe.set_route("Form", "Quality Inspection", r.message[0]);
-							} else {
-								frappe.route_options = {
-									reference_type: me.frm.doc.doctype,
-									reference_name: me.frm.doc.name,
-								};
-								frappe.set_route("List", "Quality Inspection");
-							}
-						}
-						dialog.hide();
-					},
-				});
+					dialog
+				);
 			},
 			primary_action_label: __("Create"),
 		});

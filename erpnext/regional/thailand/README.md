@@ -23,20 +23,14 @@ preview shows the legal name (title not doubled), Tax ID, branch and RD's addres
 (Siwat 17 Nov 2026; also the ZIP Code lookup of the Address form and the PND 3 / 53 and tax reports): Address Line 1
 (house number, village, soi, moo, building, floor, room, road; `utils.finalize_address_dict`, a "-" part is
 skipped), Address Line 2 = ตำบล/แขวง, City = อำเภอ/เขต (จังหวัด when RD has no อำเภอ, City is required), State =
-จังหวัด, ZIP Code, Country Thailand, with the Company's address prefixes. Its buttons:
-
-- **Save**: `utils.create_party_from_tax_id` (whitelisted, POST, create permission, rate limited) reads RD again on the
-  server and inserts the party (type Company, Tax ID, branch, the default Customer Group and Territory of Selling
-  Settings or Supplier Group of Buying Settings) with RD's address as the attributes ERPNext's own
-  `create_primary_address` reads, so the Billing Address (preferred billing and shipping) is made and set primary in
-  the same insert; the form then opens. A missing default returns `missing` and the dialog falls back to Edit Before
-  Saving; an existing party or an unknown Tax ID creates nothing.
-- **Edit Before Saving**: opens a new unsaved form (or fills the form the dialog came from) with the name, type, Tax ID
-  and branch, and only the non-stored key `rd_address_lookup` = `"<tax id>:<branch>"`. On insert
-  `utils.fill_rd_address_before_insert` (Customer / Supplier `before_insert`) reads RD again, only while the Tax ID is
-  still the one looked up, and the Address is made the same way. The browser never supplies the stored address; RD
-  down on insert is a message, never a blocked save.
-- **Cancel**.
+จังหวัด, ZIP Code, Country Thailand, with the Company's address prefixes.
+The preview has one primary action. **Fetch** looks up the current Tax ID and branch. Changing either
+clears the preview and ignores any earlier response. **Continue** fills the new form with the name,
+type, Tax ID and branch. The only address information the form carries is the temporary key
+`rd_address_lookup` with the Tax ID and branch. Use the form's standard **Save** after reviewing the
+details. At insert, `utils.fill_rd_address_before_insert` verifies the lookup key and reads RD again,
+then ERPNext creates the primary Address. If the service is down, the user can add the address later.
+The POST API `utils.create_party_from_tax_id` remains available to existing clients.
 
 The quick entry dialog (also "Create new" from a Link field) keeps its own Tax ID, Branch Code and button, which fill
 its native Primary Address fields (with Address Line 2); retyping the Tax ID or branch looks the new pair up once. The
@@ -45,7 +39,7 @@ full form has no typed address fields: an address added by hand is added after s
 `utils.fetch_rd_vat_record` is the one RD call (also behind the Address form's "By Tax ID"): it sends only the Tax ID
 and branch number, verifies the certificate (the RD chain validates with certifi; the old `verify=False` is gone),
 times out after 5 s connect / 15 s read, never retries, caches an answer for an hour per Tax ID and branch, and
-logs a failure to the Error Log with one friendly message. The whitelisted lookups and the preview save are rate limited (30 a minute).
+logs a failure to the Error Log with one friendly message. The whitelisted lookups and the creation API are rate limited (30 a minute).
 Offline tests: `tests/test_rd_party_lookup.py`, `tests/js/party_tax_id.test.mjs`.
 
 

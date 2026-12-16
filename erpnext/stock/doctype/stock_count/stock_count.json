@@ -204,13 +204,13 @@
    "label": "Counting"
   },
   {
-   "depends_on": "eval:doc.status == 'In Progress' && doc.docstatus == 0 && (!doc.workflow_state || doc.workflow_state == 'Stock Count Draft')",
+   "depends_on": "eval:doc.status == 'In Progress' && doc.docstatus == 0 && (!doc.workflow_state || ['Draft', 'Stock Count Draft'].includes(doc.workflow_state))",
    "fieldname": "scanning_section",
    "fieldtype": "Section Break",
    "label": "Scan Items"
   },
   {
-   "depends_on": "eval:doc.status == 'In Progress' && doc.docstatus == 0 && (!doc.workflow_state || doc.workflow_state == 'Stock Count Draft')",
+   "depends_on": "eval:doc.status == 'In Progress' && doc.docstatus == 0 && (!doc.workflow_state || ['Draft', 'Stock Count Draft'].includes(doc.workflow_state))",
    "fieldname": "scan_storage_location",
    "fieldtype": "Link",
    "label": "Scan Storage Location",
@@ -224,7 +224,7 @@
    "fieldtype": "Column Break"
   },
   {
-   "depends_on": "eval:doc.status == 'In Progress' && doc.docstatus == 0 && (!doc.workflow_state || doc.workflow_state == 'Stock Count Draft')",
+   "depends_on": "eval:doc.status == 'In Progress' && doc.docstatus == 0 && (!doc.workflow_state || ['Draft', 'Stock Count Draft'].includes(doc.workflow_state))",
    "fieldname": "scan_barcode",
    "fieldtype": "Data",
    "label": "Scan Item, Batch, or Serial No",

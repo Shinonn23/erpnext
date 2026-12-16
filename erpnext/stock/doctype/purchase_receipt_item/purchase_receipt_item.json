@@ -895,7 +895,8 @@
    "description": "Untick to give this free item no cost; the paid rows then keep theirs.",
    "fieldname": "allocate_free_goods_cost",
    "fieldtype": "Check",
-   "label": "Allocate Cost to this Free Item"
+   "label": "Allocate Cost to this Free Item",
+   "read_only_depends_on": "eval:!!doc.purchase_order"
   },
   {
    "fieldname": "free_goods_cb",
@@ -906,7 +907,8 @@
    "description": "Worked out as stock quantity x reference rate. Type a value to set it yourself; it is then kept.",
    "fieldname": "free_goods_weight",
    "fieldtype": "Float",
-   "label": "Allocation Weight"
+   "label": "Allocation Weight",
+   "read_only_depends_on": "eval:!!doc.purchase_order"
   },
   {
    "fieldname": "free_goods_weight_manual",

@@ -1118,6 +1118,7 @@ class BootStrapTestData:
 		records = [
 			{"doctype": "UOM", "must_be_whole_number": 1, "uom_name": "_Test UOM"},
 			{"doctype": "UOM", "uom_name": "_Test UOM 1"},
+			*({"doctype": "UOM", "uom_name": unit} for unit in ("Kg", "Litre", "Pound")),
 		]
 		self.make_records(["uom_name"], records)
 
@@ -2572,7 +2573,10 @@ class BootStrapTestData:
 				"price_list_rate": 10000,
 			},
 		]
-		self.make_records(["item_code", "price_list", "price_list_rate"], records)
+		for record in records:
+			if not record.get("uom"):
+				record["uom"] = frappe.get_cached_value("Item", record["item_code"], "stock_uom")
+		self.make_records(["item_code", "price_list", "price_list_rate", "uom"], records)
 
 	def make_operation(self):
 		records = [
@@ -2935,17 +2939,6 @@ class BootStrapTestData:
 
 	def make_dimensions(self):
 		records = [
-			{
-				"doctype": "Accounting Dimension",
-				"document_type": "Department",
-				"dimension_defaults": [
-					{
-						"company": "_Test Company",
-						"reference_document": "Department",
-						"default_dimension": "_Test Department - _TC",
-					}
-				],
-			},
 			{
 				"doctype": "Accounting Dimension",
 				"document_type": "Location",

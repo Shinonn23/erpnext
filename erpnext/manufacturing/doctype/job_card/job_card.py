@@ -1796,6 +1796,20 @@ class JobCard(Document):
 
 	@frappe.whitelist()
 	def make_stock_entry_for_semi_fg_item(self, auto_submit: bool = False):
+		entry = self._manufacture_stock_entry()
+		entry.flags.ignore_mandatory = True
+		if auto_submit:
+			entry.submit()
+		else:
+			entry.save()
+
+		frappe.msgprint(
+			_("Stock Entry {0} has created").format(get_link_to_form("Stock Entry", entry.name))
+		)
+
+		return entry.as_dict()
+
+	def _manufacture_stock_entry(self, *, for_form=False):
 		from erpnext.stock.doctype.stock_entry_type.stock_entry_type import ManufactureEntry
 
 		consumed_process_loss = self.get_consumed_process_loss()
@@ -1821,12 +1835,11 @@ class JobCard(Document):
 			}
 		)
 
-		ste.make_stock_entry()
-		ste.stock_entry.flags.ignore_mandatory = True
+		ste.make_stock_entry(for_form=for_form)
 		wo_doc = frappe.get_doc("Work Order", self.work_order)
 		add_additional_cost(ste.stock_entry, wo_doc, self)
 
-		ste.stock_entry.pro_doc = frappe.get_doc("Work Order", self.work_order)
+		ste.stock_entry.pro_doc = wo_doc
 		ste.stock_entry.set_secondary_items_from_job_card()
 		for row in ste.stock_entry.items:
 			if row.secondary_item_type or row.valuation_type:
@@ -1842,16 +1855,26 @@ class JobCard(Document):
 					row.t_warehouse = self.target_warehouse
 					row.to_storage_location = self.target_storage_location
 
-		if auto_submit:
-			ste.stock_entry.submit()
-		else:
-			ste.stock_entry.save()
+		return ste.stock_entry
 
-		frappe.msgprint(
-			_("Stock Entry {0} has created").format(get_link_to_form("Stock Entry", ste.stock_entry.name))
-		)
 
-		return ste.stock_entry.as_dict()
+@frappe.whitelist()
+def make_manufacture_stock_entry(source_name: str, target_doc=None):
+	"""Prepare the remaining semi-finished output without posting a Stock Entry or allocating bundles."""
+	card = frappe.get_doc("Job Card", source_name, check_permission="read")
+	frappe.has_permission("Stock Entry", "create", throw=True)
+	if (
+		card.docstatus != 1
+		or not card.track_semi_finished_goods
+		or card.is_subcontracted
+		or card.is_work_order_closed()
+		or (not card.skip_material_transfer and not card.transferred_qty)
+		or flt(card.manufactured_qty) + flt(card.process_loss_qty) >= card.get_qty_to_produce()
+	):
+		frappe.throw(_("There is no remaining output for this Job Card."))
+	entry = card._manufacture_stock_entry(for_form=True)
+	entry.set_missing_values()
+	return entry
 
 
 @frappe.whitelist()

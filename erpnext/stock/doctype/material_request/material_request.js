@@ -498,7 +498,7 @@ frappe.ui.form.on("Material Request", {
 					in_place_edit: true,
 					data: rows,
 					get_data: () => rows,
-					description: __("A separate Purchase Order is created for each Supplier."),
+					description: __("Select the items, then review one Purchase Order at a time."),
 					fields: [
 						{
 							fieldtype: "Data",
@@ -592,21 +592,13 @@ frappe.ui.form.on("Material Request", {
 					);
 				}
 
-				frappe.call({
-					method: "erpnext.stock.doctype.material_request.material_request.make_purchase_orders_by_supplier",
-					args: { source_name: frm.doc.name, item_suppliers: item_suppliers },
-					freeze: true,
-					callback: function (r) {
-						if (r.exc) return;
-
-						dialog.hide();
-
-						const purchase_orders = r.message || [];
-						if (purchase_orders.length === 1) {
-							frappe.set_route("Form", "Purchase Order", purchase_orders[0]);
-						}
-					},
-				});
+				return erpnext.utils.open_prepared_document(
+					frm,
+					"Purchase Order",
+					"erpnext.stock.doctype.material_request.material_request.make_purchase_orders_by_supplier",
+					{ source_name: frm.doc.name, item_suppliers },
+					dialog
+				);
 			},
 		});
 
@@ -683,20 +675,14 @@ frappe.ui.form.on("Material Request", {
 	},
 
 	raise_work_orders: function (frm) {
-		frappe.call({
-			method: "erpnext.stock.doctype.material_request.material_request.raise_work_orders",
-			args: {
-				material_request: frm.doc.name,
-				company: frm.doc.company,
-			},
-			freeze: true,
-			callback: function (r) {
-				if (r.message.length) {
-					frm.reload_doc();
-				}
-			},
-		});
+		return erpnext.utils.open_prepared_document(
+			frm,
+			"Work Order",
+			"erpnext.stock.doctype.material_request.material_request.raise_work_orders",
+			{ material_request: frm.doc.name, company: frm.doc.company }
+		);
 	},
+
 	material_request_type: function (frm) {
 		frm.toggle_reqd(
 			"customer",

@@ -382,7 +382,7 @@ frappe.ui.form.on("Subcontracting Receipt", {
 
 	reset_raw_materials_table: (frm) => {
 		frm.clear_table("supplied_items");
-		frm.doc.__unsaved = true;
+		frm.dirty();
 		if (!frm.doc.set_posting_time) {
 			frm.set_value("posting_time", frappe.datetime.now_time());
 		}
@@ -393,7 +393,8 @@ frappe.ui.form.on("Subcontracting Receipt", {
 			freeze: true,
 			callback: (r) => {
 				if (!r.exc) {
-					frm.save();
+					frm.refresh_field("supplied_items");
+					frm.dirty();
 				}
 			},
 		});

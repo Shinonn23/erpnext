@@ -11,8 +11,19 @@ frappe.listview_settings["Material Request"] = {
 	],
 	get_indicator: function (doc) {
 		var precision = frappe.defaults.get_default("float_precision");
-		if (["Pending Approval", "Rejected"].includes(doc.workflow_state)) {
-			const color = doc.workflow_state === "Rejected" ? "red" : "orange";
+		const returned_states = ["Rejected", "Returned for Changes"];
+		const waiting_states = [
+			"Pending Approval",
+			"Pending Department Manager Approval",
+			"Awaiting Pricing",
+			"Material Request Pending MD Approval",
+			"Waiting for Approval",
+			"Waiting for Department Manager",
+			"Waiting for Pricing",
+			"Waiting for Managing Director",
+		];
+		if ([...waiting_states, ...returned_states].includes(doc.workflow_state)) {
+			const color = returned_states.includes(doc.workflow_state) ? "red" : "orange";
 			return [__(doc.workflow_state), color, `workflow_state,=,${doc.workflow_state}`];
 		}
 

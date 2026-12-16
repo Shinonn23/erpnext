@@ -1202,7 +1202,7 @@ def record_count_times(name, modified, row_names, action):
 	if (
 		doc.docstatus
 		or doc.status != "In Progress"
-		or doc.get("workflow_state") not in (None, "", "Stock Count Draft")
+		or doc.get("workflow_state") not in (None, "", "Draft", "Stock Count Draft")
 		or not doc.get("use_row_count_times")
 	):
 		frappe.throw(_("Count times can only be recorded while the Stock Count is open for counting."))

@@ -80,14 +80,13 @@ doctype_js = {
 	],
 	"Pick List": "public/js/pick_list_stock_picker.js",
 	"Stock Entry": ["public/js/repair_parts_return.js", "public/js/repair_connections.js", "public/js/stock_entry_quarantine.js"],
-	"Asset Movement": ["assets/doctype/asset_movement/asset_movement.js", "public/js/borrowing_inspections.js"],
+	"Asset Movement": "public/js/borrowing_inspections.js",
 	"Borrowing": [
 		"public/js/borrowing_placement.js",
-		"public/js/loan_demo_conversion.js",
+		"public/js/borrowing_stock_conversion.js",
 		"public/js/demo_reservations.js",
 		"public/js/borrowing_inspections.js",
 	],
-	"Borrowing Adjustment": "borrowing/doctype/borrowing_adjustment/borrowing_adjustment.js",
 	"Stock to Asset Conversion": "public/js/loan_demo_conversion.js",
 	"Delivery Note": ["public/js/borrowing_inspections.js", "public/js/receipt_quarantine.js"],
 	"Purchase Receipt": ["public/js/purchase_receipt_rejected.js", "public/js/receipt_quarantine.js"],
@@ -468,6 +467,7 @@ doc_events = {
 		"validate": [
 			"erpnext.stock.outgoing_inspection.validate_inspection",
 			"erpnext.stock.quarantine.receipt_quarantine.refuse_unsubmitted_receipt",
+			"erpnext.stock.quarantine.quarantine_inspection.prevent_duplicate_quarantine_inspection",
 			"erpnext.borrowing.loan_inspection.validate_loan_note_inspection",
 		],
 		"before_submit": "erpnext.stock.outgoing_inspection.validate_inspection",
@@ -492,6 +492,7 @@ doc_events = {
 		"after_rename": "erpnext.stock.doctype.item.item_search.reindex_renamed_item",
 	},
 	"Stock Entry": {
+		"after_insert": "erpnext.borrowing.stock_issue.update_saved_issue_status",
 		"on_trash": "erpnext.borrowing.doctype.borrowing.borrowing_core.unlink_deleted_loan_transaction",
 		"before_validate": [
 			"erpnext.borrowing.doctype.borrowing.borrowing_core.validate_generated_transaction",

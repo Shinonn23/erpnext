@@ -247,7 +247,7 @@ function make_adjustment_entry(report) {
 			dialog.hide();
 			frappe.call({
 				method: `${REPORT_METHOD}.make_adjustment_entry`,
-				args: { company, stock_ledger_entries, ...values },
+				args: { company, stock_ledger_entries, ...values, save: false },
 				freeze: true,
 				callback: (r) => show_adjustment_result(r.message),
 			});
@@ -262,6 +262,13 @@ function show_adjustment_result(result) {
 	if (result.not_adjusted.length) {
 		message += `<p>${__("These cannot be settled by an Adjustment Entry and need a repost:")}</p>`;
 		message += get_item_warehouse_list(result.not_adjusted, (row) => row.reason);
+	}
+
+	if (result.document) {
+		if (message) frappe.msgprint({ title: __("Adjustment Entry"), message, indicator: "orange" });
+		const [doc] = frappe.model.sync(result.document);
+		frappe.set_route("Form", doc.doctype, doc.name);
+		return;
 	}
 
 	if (!result.adjustment_entry) {

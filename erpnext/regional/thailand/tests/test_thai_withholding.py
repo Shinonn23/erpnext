@@ -625,15 +625,19 @@ class TestReceiptBalances(unittest.TestCase):
 		self.assertEqual((net.paid_amount, self.wht(net)), (52000, [("WHT Receivable - CD", 1499.5, 0)]))
 		self.assertEqual(net.difference_amount, 0.5)
 
-	def test_the_row_gets_the_company_cost_center_when_cost_center_is_used(self):
+	def test_receipt_withholding_does_not_inherit_a_company_cost_center(self):
 		doc = receipt()
 		self.apply(doc)
 		self.assertNotIn("cost_center", doc.deductions[0])
 		self.world.fields |= {("Payment Entry Deduction", "cost_center"), ("Company", "cost_center")}
 		self.world.cost_centers[CD] = "Main - CD"
-		doc = receipt()
+		# Transaction cost centers are optional even when the company has a default.
+		# A manual deduction must also keep the cost center the user selected.
+		doc = receipt(deductions=[{"account": "Write Off - CD", "amount": 0.5, "cost_center": "Lab - CD"}])
 		self.apply(doc)
-		self.assertEqual(doc.deductions[0].cost_center, "Main - CD")
+		self.assertEqual(doc.deductions[0].cost_center, "Lab - CD")
+		self.assertNotIn("cost_center", doc.deductions[1])
+		self.assertEqual(self.wht(doc), [("WHT Receivable - CD", 1500, 1500)])
 
 	def test_only_a_receipt_from_a_customer_takes_deductions(self):
 		doc = receipt(payment_type="Pay", party_type="Supplier")
@@ -1131,12 +1135,21 @@ class TestCertificateOnSubmit(unittest.TestCase):
 
 	def test_a_direct_expense_journal_uses_its_recorded_withholding_supplier(self):
 		doc = frappe._dict(
-			doctype="Journal Entry", name="ACC-JV-2", company=CD, posting_date="2026-10-20",
+			doctype="Journal Entry",
+			name="ACC-JV-2",
+			company=CD,
+			posting_date="2026-10-20",
 			accounts=[frappe._dict(account="Bank - CD", party_type=None, party=None)],
-			tax_withholding_entries=[frappe._dict(
-				party_type="Supplier", party="5B0012", tax_withholding_category="Services",
-				taxable_amount=10000, tax_rate=3, withholding_amount=300,
-			)],
+			tax_withholding_entries=[
+				frappe._dict(
+					party_type="Supplier",
+					party="5B0012",
+					tax_withholding_category="Services",
+					taxable_amount=10000,
+					tax_rate=3,
+					withholding_amount=300,
+				)
+			],
 		)
 		with self.active(), patch.object(withholding_cert, "company_address_of", return_value="CD-Office"):
 			withholding_cert.create_withholding_certificates(doc)
@@ -1150,7 +1163,9 @@ class TestCertificateOnSubmit(unittest.TestCase):
 			frappe._dict(party_type="Customer", party="CUSTOMER"),
 		):
 			with self.subTest(conflicting=conflicting):
-				doc = frappe._dict(doctype="Journal Entry", accounts=[conflicting], tax_withholding_entries=[entry])
+				doc = frappe._dict(
+					doctype="Journal Entry", accounts=[conflicting], tax_withholding_entries=[entry]
+				)
 				self.assertIsNone(withholding_cert.withholding_supplier(doc))
 		zero = frappe._dict(party_type="Supplier", party="OTHER", withholding_amount=0)
 		doc = frappe._dict(doctype="Journal Entry", accounts=[], tax_withholding_entries=[entry, zero])
@@ -1261,6 +1276,7 @@ class TestWiring(unittest.TestCase):
 	def test_hooks_and_fields(self):
 		from connect_diagnostics_setup import hooks
 		from connect_diagnostics_setup.setup import thailand
+
 		from erpnext.regional.thailand.constants import ERP_PROPERTY_SETTERS
 		from erpnext.regional.thailand.tests.utils import doctype_fields
 

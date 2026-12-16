@@ -851,8 +851,12 @@ def get_item_default_suppliers(source_name: str, filtered_children: str | list |
 
 
 @frappe.whitelist(methods=["POST"])
-def make_purchase_orders_by_supplier(source_name: str, item_suppliers: str | list) -> list[str]:
-	"""Create one draft Purchase Order per supplier for the given Material Request items."""
+def make_purchase_orders_by_supplier(source_name: str, item_suppliers: str | list, save: int = 1):
+	"""Group orders by supplier. Desk requests unsaved values and opens one supplier at a time."""
+	save = cint(save)
+	if not save:
+		frappe.has_permission("Material Request", "read", source_name, throw=True)
+		frappe.has_permission("Purchase Order", "create", throw=True)
 	item_suppliers = frappe.parse_json(item_suppliers)
 	if not item_suppliers:
 		frappe.throw(_("Select at least one Item"))
@@ -902,8 +906,11 @@ def make_purchase_orders_by_supplier(source_name: str, item_suppliers: str | lis
 				item.schedule_date = nowdate()
 				is_rescheduled = True
 
-		purchase_order.insert()
-		purchase_orders.append(purchase_order.name)
+		if save:
+			purchase_order.insert()
+			purchase_orders.append(purchase_order.name)
+		else:
+			purchase_orders.append(purchase_order.as_dict())
 
 	if is_rescheduled:
 		frappe.toast(
@@ -913,7 +920,7 @@ def make_purchase_orders_by_supplier(source_name: str, item_suppliers: str | lis
 			indicator="orange",
 		)
 
-	if len(purchase_orders) > 1:
+	if save and len(purchase_orders) > 1:
 		frappe.msgprint(
 			_("{0} created").format(
 				comma_and([get_link_to_form("Purchase Order", name) for name in purchase_orders])
@@ -1271,9 +1278,13 @@ def make_stock_entry(source_name: str, target_doc: str | dict | None = None):
 
 
 @frappe.whitelist()
-def raise_work_orders(material_request: str, company: str):
+def raise_work_orders(material_request: str, company: str, save: int = 1):
 	mr = frappe.get_doc("Material Request", material_request)
 	mr.check_permission("read")
+	save = cint(save)
+	if not save:
+		frappe.has_permission("Work Order", "create", throw=True)
+		company = mr.company
 	if mr.docstatus != 1:
 		frappe.throw(_("Material Request must be submitted to create Work Orders"))
 	mr.validate_value("material_request_type", "=", "Manufacture")
@@ -1313,6 +1324,9 @@ def raise_work_orders(material_request: str, company: str):
 				)
 
 				wo_order.get_items_and_operations_from_bom()
+				if not save:
+					work_orders.append(wo_order.as_dict())
+					continue
 				wo_order.flags.ignore_validate = True
 				wo_order.flags.ignore_mandatory = True
 				wo_order.save()
@@ -1325,7 +1339,7 @@ def raise_work_orders(material_request: str, company: str):
 					)
 				)
 
-	if work_orders:
+	if save and work_orders:
 		work_orders_list = [get_link_to_form("Work Order", d) for d in work_orders]
 
 		if len(work_orders) > 1:

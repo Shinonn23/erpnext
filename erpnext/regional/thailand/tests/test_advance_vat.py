@@ -189,6 +189,12 @@ class TestAdvanceOrder(unittest.TestCase):
 			{"workflow_state": "Payment Entry Pending Bank Verification"},
 			{"workflow_state": "Payment Entry Pending Amount Approval"},
 			{"workflow_state": "Payment Entry Verified"},
+			{"workflow_state": "Waiting for Bank Verification"},
+			{"workflow_state": "Waiting for Payment Approval"},
+			{"workflow_state": "Waiting for Refund Approval"},
+			{"workflow_state": "Payment Ready to Post"},
+			{"workflow_state": "Refund Ready to Post"},
+			{"workflow_state": "Write-off Ready to Post"},
 		)
 		for fields in locked:
 			payment = _Advance("Receive", "Customer", [_order_ref("Sales Order", 10700)])
@@ -201,6 +207,11 @@ class TestAdvanceOrder(unittest.TestCase):
 			"Payment Entry Draft",
 			"Payment Entry Amount Rejected",
 			"Payment Entry Refund Rejected",
+			"Draft",
+			"Returned for Changes",
+			"Payment Needs Changes",
+			"Refund Needs Changes",
+			"Write-off Needs Changes",
 		):
 			payment = _Advance(
 				"Receive", "Customer", [_order_ref("Sales Order", 10700)], workflow_state=state
