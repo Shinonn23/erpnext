@@ -2572,7 +2572,10 @@ class BootStrapTestData:
 				"price_list_rate": 10000,
 			},
 		]
-		self.make_records(["item_code", "price_list", "price_list_rate"], records)
+		for record in records:
+			if not record.get("uom"):
+				record["uom"] = frappe.get_cached_value("Item", record["item_code"], "stock_uom")
+		self.make_records(["item_code", "price_list", "price_list_rate", "uom"], records)
 
 	def make_operation(self):
 		records = [
@@ -2935,17 +2938,6 @@ class BootStrapTestData:
 
 	def make_dimensions(self):
 		records = [
-			{
-				"doctype": "Accounting Dimension",
-				"document_type": "Department",
-				"dimension_defaults": [
-					{
-						"company": "_Test Company",
-						"reference_document": "Department",
-						"default_dimension": "_Test Department - _TC",
-					}
-				],
-			},
 			{
 				"doctype": "Accounting Dimension",
 				"document_type": "Location",
