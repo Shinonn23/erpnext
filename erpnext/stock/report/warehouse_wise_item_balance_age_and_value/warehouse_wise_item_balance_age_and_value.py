@@ -216,7 +216,7 @@ def get_location_data(filters):
 	from erpnext.stock.report.stock_balance.stock_balance import execute as stock_balance
 
 	report_filters = frappe._dict(filters.copy())
-	report_filters.update(show_location_wise_stock=1, show_stock_ageing_data=0)
+	report_filters.update(show_location_wise_stock=1, show_stock_ageing_data=0, display_uom="Stock UOM")
 	if isinstance(report_filters.get("item_code"), str):
 		report_filters.item_code = [report_filters.item_code]
 	_balance_columns, balances = stock_balance(report_filters)

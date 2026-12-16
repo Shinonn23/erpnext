@@ -212,6 +212,7 @@ def get_stock_balance(filters, items):
 	report_filters = frappe._dict(filters.copy())
 	report_filters.update(
 		item_code=items,
+		display_uom="Stock UOM",
 		from_date=filters.get("date") or today(),
 		to_date=filters.get("date") or today(),
 		include_zero_stock_items=1,
