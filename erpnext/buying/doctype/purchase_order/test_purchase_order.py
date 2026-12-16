@@ -31,6 +31,10 @@ from erpnext.tests.utils import ERPNextTestSuite
 
 
 class TestPurchaseOrder(ERPNextTestSuite):
+	def setUp(self):
+		super().setUp()
+		set_test_putaway_location("_Test Warehouse - _TC")
+
 	@ERPNextTestSuite.change_settings("Buying Settings", {"allow_multiple_items": 1})
 	def test_purchase_order_qty(self):
 		po = create_purchase_order(qty=1, do_not_save=True)
@@ -426,15 +430,17 @@ class TestPurchaseOrder(ERPNextTestSuite):
 		pr1.save()
 		pr1.submit()
 
-		self.assertEqual(pr1.discount_amount, 120)
-		self.assertEqual(pr1.grand_total, 180)
+		self.assertEqual(pr1.discount_amount, 90)
+		self.assertEqual(pr1.grand_total, 210)
 
 		pr2 = make_purchase_receipt(po.name)
 		pr2.save()
 		pr2.submit()
 
-		self.assertEqual(pr2.discount_amount, 0)
-		self.assertEqual(pr2.grand_total, 100)
+		self.assertEqual(pr2.discount_amount, 30)
+		self.assertEqual(pr2.grand_total, 70)
+		self.assertEqual(pr1.discount_amount + pr2.discount_amount, po.discount_amount)
+		self.assertEqual(pr1.grand_total + pr2.grand_total, po.grand_total)
 
 	def test_update_child_perm(self):
 		po = create_purchase_order(item_code="_Test Item", qty=4)
@@ -1237,10 +1243,14 @@ class TestPurchaseOrder(ERPNextTestSuite):
 
 		pr = make_inter_company_purchase_receipt(dn.name)
 		self.assertEqual(pr.items[0].warehouse, "Stores - TCP1")
+		self.assertTrue(dn.items[0].to_storage_location)
+		self.assertEqual(pr.items[0].from_storage_location, dn.items[0].to_storage_location)
+		self.assertNotEqual(pr.items[0].storage_location, dn.items[0].storage_location)
 		self.assertTrue(pr.items[0].purchase_order)
 		self.assertTrue(pr.items[0].purchase_order_item)
 		self.assertEqual(po.items[0].name, pr.items[0].purchase_order_item)
 		pr.submit()
+		self.assertEqual(pr.items[0].storage_location, "Stores - TCP1 / TEST-PUTAWAY")
 
 		si = make_sales_invoice(so.name)
 		self.assertEqual(si.items[0].warehouse, "_Test Internal Warehouse New 1 - TCP1")
@@ -1429,7 +1439,6 @@ class TestPurchaseOrder(ERPNextTestSuite):
 
 	def test_purchase_order_advance_payment_status(self):
 		frappe.flags.is_reverse_depr_entry = False
-		from erpnext.accounts.doctype.payment_entry.test_payment_entry import get_payment_entry
 		from erpnext.accounts.doctype.payment_request.payment_request import make_payment_request
 
 		po = create_purchase_order()
@@ -1442,7 +1451,9 @@ class TestPurchaseOrder(ERPNextTestSuite):
 		po.reload()
 		self.assertEqual(frappe.db.get_value(po.doctype, po.name, "advance_payment_status"), "Initiated")
 
-		pe = get_payment_entry(po.doctype, po.name).save().submit()
+		pe = pr.create_payment_entry(submit=False)
+		self.assertEqual(pe.references[0].payment_request, pr.name)
+		pe.save().submit()
 
 		pr.reload()
 		self.assertEqual(pr.status, "Paid")
@@ -1752,7 +1763,10 @@ class TestPurchaseOrder(ERPNextTestSuite):
 		make_service_items()
 		make_bom_for_subcontracted_items()
 		material_request = make_material_request(
-			item_code="Subcontracted Item SA1", qty=10, material_request_type="Subcontracting"
+			item_code="Subcontracted Item SA1",
+			qty=10,
+			material_request_type="Purchase",
+			uom=frappe.get_cached_value("Item", "Subcontracted Item SA1", "stock_uom"),
 		)
 
 		def make_subcontracted_po():
@@ -1778,11 +1792,12 @@ class TestPurchaseOrder(ERPNextTestSuite):
 			return po
 
 		make_subcontracted_po()
-		frappe.get_doc("Purchase Order", make_subcontracted_po().name).cancel()
+		second_order = make_subcontracted_po()
+		request_item = material_request.items[0].name
+		self.assertEqual(frappe.db.get_value("Material Request Item", request_item, "ordered_qty"), 10)
+		frappe.get_doc("Purchase Order", second_order.name).cancel()
 
-		self.assertEqual(
-			frappe.db.get_value("Material Request Item", material_request.items[0].name, "ordered_qty"), 5
-		)
+		self.assertEqual(frappe.db.get_value("Material Request Item", request_item, "ordered_qty"), 5)
 
 	def test_internal_sales_order_links_back_to_purchase_order(self):
 		po = make_internal_purchase_order()
@@ -2128,6 +2143,20 @@ def create_subcontracted_po(rm_items=None, **args):
 	)
 
 
+def set_test_putaway_location(warehouse):
+	# A direct receipt needs a storage bin. New warehouses default to Receiving.
+	location = frappe.db.get_value("Storage Location", {"warehouse": warehouse, "location_code": "TEST-PUTAWAY"})
+	if not location:
+		location = frappe.get_doc(
+			doctype="Storage Location",
+			warehouse=warehouse,
+			location_code="TEST-PUTAWAY",
+			location_type="Storage",
+		).insert().name
+	frappe.db.set_value("Warehouse", warehouse, "default_storage_location", location)
+	frappe.clear_document_cache("Warehouse", warehouse)
+
+
 def prepare_data_for_internal_transfer():
 	from erpnext.accounts.doctype.sales_invoice.test_sales_invoice import create_internal_supplier
 	from erpnext.selling.doctype.customer.test_customer import create_internal_customer
@@ -2149,6 +2178,8 @@ def prepare_data_for_internal_transfer():
 	)
 
 	warehouse = create_warehouse("_Test Internal Warehouse New 1", company=company)
+	set_test_putaway_location(warehouse)
+	set_test_putaway_location("Stores - TCP1")
 
 	create_warehouse("_Test Internal Warehouse GIT", company=company)
 
