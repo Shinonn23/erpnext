@@ -1253,11 +1253,15 @@ def make_inter_company_transaction(doctype, source_name, target_doc=None):
 		target_doctype = "Purchase Receipt"
 		source_document_warehouse_field = "target_warehouse"
 		target_document_warehouse_field = "from_warehouse"
+		source_storage_location_field = "to_storage_location"
+		target_storage_location_field = "from_storage_location"
 	else:
 		source_doc = frappe.get_doc(doctype, source_name)
 		target_doctype = "Delivery Note"
 		source_document_warehouse_field = "from_warehouse"
 		target_document_warehouse_field = "target_warehouse"
+		source_storage_location_field = "from_storage_location"
+		target_storage_location_field = "to_storage_location"
 
 	validate_inter_company_transaction(source_doc, doctype)
 	details = get_inter_company_details(source_doc, doctype)
@@ -1399,13 +1403,14 @@ def make_inter_company_transaction(doctype, source_name, target_doc=None):
 				"doctype": target_doctype + " Item",
 				"field_map": {
 					source_document_warehouse_field: target_document_warehouse_field,
+					source_storage_location_field: target_storage_location_field,
 					"name": "delivery_note_item",
 					"purchase_order": "purchase_order",
 					"purchase_order_item": "purchase_order_item",
 					"material_request": "material_request",
 					"Material_request_item": "material_request_item",
 				},
-				"field_no_map": ["warehouse"],
+				"field_no_map": ["warehouse", "storage_location"],
 				"condition": lambda item: item.received_qty < item.qty + item.returned_qty,
 				"postprocess": update_item,
 			},
