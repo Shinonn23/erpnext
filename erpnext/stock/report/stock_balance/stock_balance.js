@@ -105,6 +105,31 @@ frappe.query_reports["Stock Balance"] = {
 			default: "Currency",
 		},
 		{
+			fieldname: "display_uom",
+			label: __("Display UOM"),
+			fieldtype: "Select",
+			options: "Stock UOM\nPurchase UOM",
+			get default() {
+				const saved = frappe.get_user_settings("Stock Ledger Entry").stock_balance_display_uom;
+				return saved === "Purchase UOM" ? saved : "Stock UOM";
+			},
+			on_change: function (report) {
+				const settings = frappe.query_reports["Stock Balance"];
+				settings.toggle_uom_filters(report);
+				if (report._no_refresh) return;
+
+				const unit = report.get_filter_value("display_uom");
+				const save = () =>
+					frappe.model.user_settings.save("Stock Ledger Entry", "stock_balance_display_uom", unit);
+				// The settings cache updates only after the request finishes. Save changes in order.
+				settings.uom_save = (settings.uom_save ? settings.uom_save.then(save) : save()).catch(() =>
+					frappe.show_alert(__("Could not save the display unit for next time."))
+				);
+				report.refresh(true);
+				return settings.uom_save;
+			},
+		},
+		{
 			fieldname: "include_uom",
 			label: __("Include UOM"),
 			fieldtype: "Link",
@@ -164,9 +189,28 @@ frappe.query_reports["Stock Balance"] = {
 		return value;
 	},
 
+	toggle_uom_filters: function (report) {
+		const purchase_uom = report.get_filter_value("display_uom") === "Purchase UOM";
+		for (const fieldname of ["include_uom", "show_alt_uom_balance"]) {
+			report.toggle_filter_display(fieldname, purchase_uom);
+		}
+	},
+
+	after_refresh: function (report) {
+		// Frappe restores prepared filters after onload. Older snapshots always used stock units.
+		if (report.prepared_report_name && report.prepared_report_document?.filters) {
+			const filters = JSON.parse(report.prepared_report_document.filters);
+			report.get_filter("display_uom").set_input(filters.display_uom || "Stock UOM");
+			this.toggle_uom_filters(report);
+		}
+	},
+
 	onload: function (report) {
+		frappe.query_reports["Stock Balance"].toggle_uom_filters(report);
+
 		report.page.add_inner_button(__("View Stock Ledger"), function () {
 			var filters = report.get_values();
+			delete filters.display_uom;
 			frappe.set_route("query-report", "Stock Ledger", filters);
 		});
 	},

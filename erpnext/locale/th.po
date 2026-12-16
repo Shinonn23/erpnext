@@ -13454,6 +13454,10 @@ msgstr "ไม่สามารถดึงข้อมูลสำหรับ
 msgid "Could not save the column mapping."
 msgstr ""
 
+#: erpnext/stock/report/stock_balance/stock_balance.js
+msgid "Could not save the display unit for next time."
+msgstr "บันทึกหน่วยที่แสดงสำหรับครั้งถัดไปไม่ได้"
+
 #: banking/src/components/features/BankStatementImporter/PDF/PDFTableEditor.tsx:80
 msgid "Could not save the table settings."
 msgstr ""
@@ -18032,6 +18036,10 @@ msgstr ""
 #: erpnext/accounts/doctype/financial_report_row/financial_report_row.json
 msgid "Display Name"
 msgstr "ชื่อที่แสดง"
+
+#: erpnext/stock/report/stock_balance/stock_balance.js
+msgid "Display UOM"
+msgstr "หน่วยที่แสดง"
 
 #. Label of the disposal_date (Date) field in DocType 'Asset'
 #: erpnext/assets/doctype/asset/asset.json
@@ -42179,6 +42187,10 @@ msgstr "แม่แบบภาษีและค่าใช้จ่ายก
 #: erpnext/stock/doctype/item_lead_time/item_lead_time.json
 msgid "Purchase Time"
 msgstr "เวลาซื้อ"
+
+#: erpnext/stock/report/stock_balance/stock_balance.js
+msgid "Purchase UOM"
+msgstr "หน่วยซื้อ"
 
 #: erpnext/buying/report/purchase_order_trends/purchase_order_trends.py:62
 msgid "Purchase Value"
