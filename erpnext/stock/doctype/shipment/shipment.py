@@ -95,6 +95,16 @@ class Shipment(Document):
 	def on_discard(self):
 		self.db_set("status", "Cancelled")
 
+	def after_insert(self):
+		# A draft Stock Entry is linked only once the user's native Save has inserted this Shipment.
+		for row in self.get("shipment_documents") or []:
+			if row.reference_doctype != "Stock Entry" or not row.reference_name:
+				continue
+			source = frappe.get_doc("Stock Entry", row.reference_name, for_update=True)
+			if source.docstatus == 0 and source.get("shipment") != self.name:
+				source = _authorize_draft_stock_entry_link(self, source.name, ignore_current=True)
+				source.db_set("shipment", self.name)
+
 	def validate(self):
 		self.validate_shipment_delivery_notes()
 		self.sync_material_request_snapshots()
@@ -495,6 +505,14 @@ class Shipment(Document):
 					and frappe.db.get_value("Stock Entry", row.reference_name, "requires_shipment")
 					and frappe.db.get_value("Stock Entry", row.reference_name, "shipment") == self.name
 				)
+				if (
+					row.reference_doctype == "Stock Entry"
+					and docstatus == 0
+					and not can_link_stock_entry_draft
+					and self.is_new()
+				):
+					_authorize_draft_stock_entry_link(self, row.reference_name)
+					can_link_stock_entry_draft = True
 				can_link_delivery_note_draft = (
 					row.reference_doctype == "Delivery Note"
 					and docstatus == 0
@@ -776,8 +794,81 @@ def get_transaction_value(doctype, name):
 	return 0
 
 
+def _active_stock_entry_shipments(source, ignore_shipment=None):
+	parents = {
+		row.parent
+		for row in frappe.db.get_values(
+			"Shipment Document",
+			filters={"parenttype": "Shipment", "reference_doctype": "Stock Entry", "reference_name": source.name},
+			fieldname=["parent"],
+			as_dict=True,
+			for_update=True,
+		)
+	}
+	if source.get("shipment"):
+		parents.add(source.shipment)
+	if ignore_shipment:
+		parents.discard(ignore_shipment)
+	if not parents:
+		return []
+	# Current locking reads also see a Shipment committed after this transaction's earlier consistent reads.
+	return [
+		row.name
+		for row in frappe.db.get_values(
+			"Shipment",
+			filters={"name": ("in", sorted(parents)), "docstatus": ("<", 2)},
+			fieldname=["name"],
+			as_dict=True,
+			for_update=True,
+		)
+	]
+
+
+def _authorize_draft_stock_entry_link(shipment, source_name, ignore_current=False):
+	"""Validate a new draft link while holding the source lock; this function never writes."""
+	frappe.has_permission("Shipment", "create", throw=True)
+	source = frappe.get_doc("Stock Entry", source_name, for_update=True)
+	source.check_permission("read")
+	source.check_permission("write")
+	if source.docstatus != 0 or not source.get("requires_shipment") or source.purpose != "Material Transfer":
+		frappe.throw(_("Only a draft Material Transfer marked Ship via Shipment can create a Shipment."))
+	if _active_stock_entry_shipments(source, shipment.name if ignore_current else None):
+		frappe.throw(_("An active Shipment already exists for Stock Entry {0}.").format(source.name))
+	if source.get("is_borrowing_transaction"):
+		loan = frappe.get_doc("Borrowing", source.borrowing)
+		get_borrowing_stock_direction(source, loan)
+	return source
+
+
+@frappe.whitelist()
+def make_shipment_doc(source_doctype, source_name):
+	"""Desk mapping opens one matching active Shipment or an unsaved document, without saving its source."""
+	if source_doctype != "Stock Entry":
+		frappe.throw(_("{0} cannot be linked to this Shipment action").format(source_doctype))
+	source = frappe.get_doc("Stock Entry", source_name, for_update=True)
+	source.check_permission("read")
+	existing = _active_stock_entry_shipments(source)
+	if len(existing) > 1:
+		frappe.throw(_("More than one active Shipment exists for Stock Entry {0}.").format(source.name))
+	if existing:
+		shipment = frappe.get_doc("Shipment", existing[0])
+		shipment.check_permission("read")
+		if not any(
+			row.reference_doctype == "Stock Entry" and row.reference_name == source.name
+			for row in shipment.get("shipment_documents") or []
+		):
+			frappe.throw(_("The linked Shipment does not contain Stock Entry {0}.").format(source.name))
+		return shipment.as_dict()
+	return _make_shipment_from_document(source_doctype, source_name, save_draft=False)
+
+
 @frappe.whitelist()
 def make_shipment_from_document(source_doctype, source_name):
+	"""Legacy mapper: draft Stock Entries retain their existing immediate-save behavior."""
+	return _make_shipment_from_document(source_doctype, source_name, save_draft=True)
+
+
+def _make_shipment_from_document(source_doctype, source_name, save_draft):
 	frappe.has_permission("Shipment", "create", throw=True)
 	if source_doctype not in SHIPPABLE_TRANSACTION_DOCTYPES:
 		frappe.throw(_("{0} cannot be linked to a Shipment").format(source_doctype))
@@ -790,13 +881,14 @@ def make_shipment_from_document(source_doctype, source_name):
 				frappe.throw(
 					_("Only a draft Borrowing transfer marked Ship via Shipment can create a Shipment.")
 				)
-			if source.shipment and frappe.db.exists("Shipment", source.shipment):
+			if save_draft and source.shipment and frappe.db.exists("Shipment", source.shipment):
 				return frappe.get_doc("Shipment", source.shipment).as_dict()
 			source.check_permission("write")
 			loan = frappe.get_doc("Borrowing", source.borrowing)
 			direction = get_borrowing_stock_direction(source, loan)
 			shipment = frappe.new_doc("Shipment")
-			shipment.set_new_name()
+			if save_draft:
+				shipment.set_new_name()
 			shipment.shipment_purpose = borrowing_purpose(loan.name, loan.material_request)
 			set_borrowing_shipment_party(shipment, loan, direction, source)
 			shipment.description_of_content = (
@@ -807,20 +899,24 @@ def make_shipment_from_document(source_doctype, source_name):
 			shipment.append(
 				"shipment_documents", {"reference_doctype": "Stock Entry", "reference_name": source.name}
 			)
-			source.db_set("shipment", shipment.name)
-			shipment.insert(ignore_permissions=True, ignore_mandatory=True)
+			if save_draft:
+				source.db_set("shipment", shipment.name)
+				shipment.insert(ignore_permissions=True, ignore_mandatory=True)
+			else:
+				shipment.set("__islocal", 1)
 			return shipment.as_dict()
 
 		if not source.requires_shipment or source.purpose != "Material Transfer":
 			frappe.throw(_("Only a draft Material Transfer marked Ship via Shipment can create a Shipment."))
-		if source.shipment and frappe.db.exists("Shipment", source.shipment):
+		if save_draft and source.shipment and frappe.db.exists("Shipment", source.shipment):
 			return frappe.get_doc("Shipment", source.shipment).as_dict()
 		source.check_permission("write")
 		source_warehouse = source.from_warehouse or next(
 			(row.s_warehouse for row in source.items if row.s_warehouse), None
 		)
 		shipment = frappe.new_doc("Shipment")
-		shipment.set_new_name()
+		if save_draft:
+			shipment.set_new_name()
 		shipment.shipment_purpose = purpose_of_document("Stock Entry", source.name)
 		shipment.pickup_from_type = "Company"
 		shipment.pickup_company = source.company
@@ -862,8 +958,11 @@ def make_shipment_from_document(source_doctype, source_name):
 			"shipment_documents",
 			{"reference_doctype": "Stock Entry", "reference_name": source.name},
 		)
-		source.db_set("shipment", shipment.name)
-		shipment.insert(ignore_permissions=True, ignore_mandatory=True)
+		if save_draft:
+			source.db_set("shipment", shipment.name)
+			shipment.insert(ignore_permissions=True, ignore_mandatory=True)
+		else:
+			shipment.set("__islocal", 1)
 		return shipment.as_dict()
 
 	if docstatus != 1:

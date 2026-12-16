@@ -390,6 +390,7 @@ class TestDirectJournalWithholding(unittest.TestCase):
 			self.save()
 			with (
 				patch.object(frappe, "get_value", return_value=0),
+				patch.object(journal_entry, "is_enabled", return_value=True),
 				patch.object(journal_entry, "validate_vat_closing_submitter"),
 				patch.object(journal_entry, "validate_vat_tax_invoices"),
 				patch(
@@ -397,6 +398,7 @@ class TestDirectJournalWithholding(unittest.TestCase):
 				),
 			):
 				doc = object.__new__(journal_entry.JournalEntry)
+				doc.company = self.doc.company
 				doc.accounts = self.doc.accounts
 				doc.before_submit()
 			self.assertEqual(self.doc.accounts[-1].is_petty_cash_account, 0)

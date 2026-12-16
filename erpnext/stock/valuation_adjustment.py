@@ -300,6 +300,7 @@ def make_adjustment_entry(
 	posting_time,
 	expense_account: str | None = None,
 	cost_center: str | None = None,
+	save: bool = True,
 ):
 	"""A draft Adjustment Entry for the item-warehouses that can be adjusted, and the plans of all
 	of them, which say why the others are not."""
@@ -323,7 +324,7 @@ def make_adjustment_entry(
 			for row in plan.rows:
 				doc.append("items", make_item_row(plan, row))
 
-	if doc.items:
+	if doc.items and save:
 		doc.insert()
 
 	return doc, plans

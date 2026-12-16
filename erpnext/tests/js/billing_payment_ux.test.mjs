@@ -60,7 +60,7 @@ for (const doctype of ["Sales Billing", "Purchase Billing"]) {
 	});
 }
 
-test("Sales Billing retains its separate Draft Multi-Payments action with create permission", () => {
-	assert.ok(setup("Sales Billing").buttons.some((button) => button.label === "Create Multi-Payments"));
+test("Sales Billing offers only the native unsaved Payment Entry action", () => {
+	assert.ok(!setup("Sales Billing").buttons.some((button) => button.label === "Create Multi-Payments"));
 	assert.ok(!setup("Sales Billing", {}, false).buttons.some((button) => button.label === "Create Multi-Payments"));
 });

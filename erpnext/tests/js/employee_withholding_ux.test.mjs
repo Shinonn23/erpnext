@@ -42,7 +42,7 @@ function setup(doc) {
 	vm.createContext(context);
 	for (const file of [
 		"public/js/thailand/tax_popups.js",
-		"public/js/thailand/payment_entry.js",
+		"../../connect_diagnostics_setup/connect_diagnostics_setup/public/js/thailand/payment_entry.js",
 		"regional/doctype/withholding_tax_cert/withholding_tax_cert.js",
 	]) {
 		vm.runInContext(fs.readFileSync(new URL(`../../${file}`, import.meta.url), "utf8"), context);

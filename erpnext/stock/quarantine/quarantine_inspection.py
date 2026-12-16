@@ -304,6 +304,64 @@ def inspection_documents(doc, user=None):
 	return found
 
 
+RECEIPT_REFERENCES = ("Purchase Receipt", "Purchase Invoice", "Delivery Note", "Sales Invoice", "Stock Entry")
+
+
+def prevent_duplicate_quarantine_inspection(doc, method=None):
+	"""A second tab may have prepared the same receipt before the first inspection was saved."""
+	if (
+		doc.get("reference_type") not in RECEIPT_REFERENCES
+		or doc.get("inspection_type") != "Incoming"
+		or not doc.get("child_row_reference")
+		or not doc.get("reference_name")
+		or doc.get("purchase_unit_qty")
+		or not doc.is_new()
+	):
+		return
+	# Match the lock order of make_receipt_inspections. Unit-based inspections and
+	# ordinary stock transactions have their own validation and are not row-wide.
+	source = frappe.get_doc(doc.reference_type, doc.reference_name, for_update=True)
+	if not is_quarantine_source(source):
+		return
+	row = frappe._dict(name=doc.child_row_reference)
+	if row_inspection(source, row, lock=True):
+		frappe.throw(_("This row already has a Quality Inspection. Open it from the source document."))
+
+
+def _inspection_source(doctype, name):
+	if doctype not in RECEIPT_REFERENCES:
+		frappe.throw(_("Select a receipt or quarantine intake."), frappe.PermissionError)
+	doc = frappe.get_doc(doctype, name)
+	doc.check_permission("read")
+	frappe.has_permission("Quality Inspection", "create", throw=True)
+	_inspection_document(doc)
+	return doc
+
+
+@frappe.whitelist()
+def inspection_row_choices(doctype: str, name: str):
+	"""List only receipt rows assigned to the user's inspection team, without saving anything."""
+	doc = _inspection_source(doctype, name)
+	return [{"name": row.name, "idx": row.idx, "item_code": row.item_code} for row in inspectable_rows(doc)]
+
+
+@frappe.whitelist(methods=["POST"])
+def make_inspection_doc(doctype: str, name: str, child_row_reference: str):
+	"""Open one existing inspection or an unsaved document for native Save."""
+	doc = _inspection_source(doctype, name)
+	row = next((row for row in inspectable_rows(doc) if row.name == child_row_reference), None)
+	if not row:
+		frappe.throw(_("Select a pending receipt row assigned to your Quality Inspection team."), frappe.PermissionError)
+	existing = row_inspection(doc, row)
+	if existing:
+		inspection = frappe.get_doc("Quality Inspection", existing.name)
+		inspection.check_permission("read")
+	else:
+		inspection = new_inspection(doc, row)
+		inspection.set("__islocal", 1)
+	return inspection.as_dict()
+
+
 @frappe.whitelist(methods=["POST"])
 def make_receipt_inspections(doctype: str, name: str, child_row_reference: str | None = None):
 	"""The Quality Inspections of the rows of a submitted receipt, return Asset Movement or Quarantine Intake that the user's QI

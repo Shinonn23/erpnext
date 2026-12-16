@@ -1265,7 +1265,13 @@ class JournalTaxWithholding(TaxWithholdingController):
 		self.party_field = None
 		self.reverse_field = None
 
-		self._setup_party_info()
+		if not (getattr(doc, "flags", None) or {}).get("journal_item_tax"):
+			self._setup_party_info()
+
+	def on_validate(self):
+		if (getattr(self.doc, "flags", None) or {}).get("journal_item_tax"):
+			return
+		super().on_validate()
 
 	def _setup_party_info(self):
 		for row in self.doc.get("accounts"):

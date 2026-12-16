@@ -108,7 +108,7 @@ frappe.ui.form.on("Stock Count", {
 			can_edit &&
 			frm.doc.status === "In Progress" &&
 			!frm.doc.docstatus &&
-			(!frm.doc.workflow_state || frm.doc.workflow_state === "Stock Count Draft");
+			(!frm.doc.workflow_state || ["Draft", "Stock Count Draft"].includes(frm.doc.workflow_state));
 		frm.trigger("count_type");
 		frm.toggle_display("scan_barcode", can_count);
 		frm.toggle_display("scan_storage_location", can_count);
@@ -201,7 +201,7 @@ frappe.ui.form.on("Stock Count", {
 		}
 		if (can_edit && !frm.doc.docstatus && frm.doc.status === "Draft" && !frm.is_new()) {
 			frm.add_custom_button(__("Prepare Count"), async () => {
-				if (frm.is_dirty()) await frm.save();
+				if (frm.is_dirty()) return frappe.msgprint(__("Save your changes before continuing."));
 				await frm.call("prepare_count");
 				await frm.reload_doc();
 				frm.scroll_to_field("items");
@@ -223,7 +223,7 @@ frappe.ui.form.on("Stock Count", {
 				frappe.prompt(
 					{ fieldname: "title", fieldtype: "Data", label: __("Title"), reqd: 1 },
 					async ({ title }) => {
-						if (frm.is_dirty()) await frm.save();
+						if (frm.is_dirty()) return frappe.msgprint(__("Save your changes before continuing."));
 						const r = await frm.call({
 							method: "erpnext.stock.doctype.stock_count.stock_count.make_count_template",
 							args: { name: frm.doc.name, title },
@@ -527,7 +527,7 @@ erpnext.stock_count.record_times = async (frm, action) => {
 	if (!selected.length) return frappe.msgprint(__("Select the rows in Items first."));
 	const indices = selected.map((row) => row.idx);
 	const record = async () => {
-		if (frm.is_dirty()) await frm.save();
+		if (frm.is_dirty()) return frappe.msgprint(__("Save your changes before continuing."));
 		const { message: moved } = await frappe.call({
 			method: "erpnext.stock.doctype.stock_count.stock_count.record_count_times",
 			args: {
@@ -848,7 +848,7 @@ erpnext.stock_count.variance_summary = (rows) => {
 
 erpnext.stock_count.show_review_summary = (frm) => {
 	const state = frm.doc.workflow_state || "";
-	const waiting = !frm.doc.docstatus && frm.doc.status === "In Progress" && /Pending/.test(state);
+	const waiting = !frm.doc.docstatus && frm.doc.status === "In Progress" && /Pending|^Waiting for /.test(state);
 	if (!waiting) return;
 	const v = erpnext.stock_count.variance_summary(frm.doc.items);
 	const moved = (frm.doc.items || []).filter((row) => row.count_movements).map((row) => row.idx);

@@ -559,7 +559,9 @@ def make_loan_note_inspection(doctype: str, name: str, row_name: str):
 
 
 @frappe.whitelist()
-def make_quality_inspections(company: str, doctype: str, docname: str, items, inspection_type: str):
+def make_quality_inspections(
+	company: str, doctype: str, docname: str, items, inspection_type: str, save: int = 1
+):
 	"""The native bulk endpoint must not persist follow-ups for a loan."""
 	from erpnext.controllers.stock_controller import make_quality_inspections as native_make
 
@@ -570,7 +572,7 @@ def make_quality_inspections(company: str, doctype: str, docname: str, items, in
 		source.check_permission("read")
 		if source.get("is_borrowing_transaction") or source.get("borrowing"):
 			frappe.throw(_("Use Create > Quality Inspection to review the unsaved borrowing inspection."))
-	return native_make(company, doctype, docname, items, inspection_type)
+	return native_make(company, doctype, docname, items, inspection_type, save=save)
 
 
 def _fork():

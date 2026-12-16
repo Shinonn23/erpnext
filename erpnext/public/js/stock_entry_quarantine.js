@@ -132,25 +132,6 @@ async function dispose(frm) {
 	}
 }
 
-async function open_inspections(frm) {
-	const { message } = await frappe.call({
-		method: QUARANTINE_API + "make_receipt_inspections",
-		args: { doctype: frm.doc.doctype, name: frm.doc.name },
-		freeze: true,
-	});
-	const names = (message && message.inspections) || [];
-	const skipped = (message && message.skipped) || [];
-	if (skipped.length) {
-		frappe.msgprint({
-			title: __("Not your Quality Inspection team"),
-			message: skipped.map((line) => frappe.utils.escape_html(line)).join("<br>"),
-			indicator: "orange",
-		});
-	}
-	if (names.length === 1) {
-		frappe.set_route("Form", "Quality Inspection", names[0]);
-	} else if (names.length) {
-		frappe.route_options = { name: ["in", names] };
-		frappe.set_route("List", "Quality Inspection");
-	}
+function open_inspections(frm, child_row_reference) {
+	return erpnext.quarantine_inspections.open(frm, child_row_reference);
 }

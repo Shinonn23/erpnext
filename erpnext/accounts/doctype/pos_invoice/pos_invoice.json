@@ -250,7 +250,7 @@
    "label": "Name on receipt",
    "no_copy": 1,
    "print_hide": 1,
-   "read_only_depends_on": "eval:doc.docstatus > 0 || (doc.workflow_state && !/(Draft|Rejected)$/.test(doc.workflow_state))"
+   "read_only_depends_on": "eval:doc.docstatus > 0 || (doc.workflow_state && !/(Draft|Rejected|Returned for Changes)$/.test(doc.workflow_state))"
   },
   {
    "fieldname": "tax_id",

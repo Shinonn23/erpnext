@@ -2652,8 +2652,12 @@ def check_item_quality_inspection(
 
 @frappe.whitelist()
 def make_quality_inspections(
-	company: str, doctype: str, docname: str, items: str | list, inspection_type: str
+	company: str, doctype: str, docname: str, items: str | list, inspection_type: str, save: int = 1
 ):
+	save = cint(save)
+	if not save:
+		frappe.has_permission(doctype, "read", docname, throw=True)
+		frappe.has_permission("Quality Inspection", "create", throw=True)
 	if isinstance(items, str):
 		items = json.loads(items)
 
@@ -2670,24 +2674,28 @@ def make_quality_inspections(
 				)
 			)
 
-		quality_inspection = frappe.get_doc(
-			{
-				"company": company,
-				"doctype": "Quality Inspection",
-				"inspection_type": inspection_type,
-				"inspected_by": frappe.session.user,
-				"reference_type": doctype,
-				"reference_name": docname,
-				"item_code": item.get("item_code"),
-				"description": item.get("description"),
-				"sample_size": flt(item.get("sample_size")),
-				"item_serial_no": item.get("serial_no").split("\n")[0] if item.get("serial_no") else None,
-				"batch_no": item.get("batch_no"),
-				"child_row_reference": item.get("child_row_reference"),
-			}
-		)
-		quality_inspection.save()
-		inspections.append(quality_inspection.name)
+		values = {
+			"company": company,
+			"doctype": "Quality Inspection",
+			"inspection_type": inspection_type,
+			"inspected_by": frappe.session.user,
+			"reference_type": doctype,
+			"reference_name": docname,
+			"item_code": item.get("item_code"),
+			"description": item.get("description"),
+			"sample_size": flt(item.get("sample_size")),
+			"item_serial_no": item.get("serial_no").split("\n")[0] if item.get("serial_no") else None,
+			"batch_no": item.get("batch_no"),
+			"child_row_reference": item.get("child_row_reference"),
+		}
+		if save:
+			quality_inspection = frappe.get_doc(values)
+			quality_inspection.save()
+			inspections.append(quality_inspection.name)
+		else:
+			quality_inspection = frappe.new_doc(**values)
+			quality_inspection.get_item_specification_details()
+			inspections.append(quality_inspection.as_dict())
 
 	return inspections
 

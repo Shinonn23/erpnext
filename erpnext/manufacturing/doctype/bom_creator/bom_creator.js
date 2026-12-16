@@ -14,7 +14,7 @@ frappe.ui.form.on("BOM Creator", {
 			if (!frappe.bom_configurator || frappe.bom_configurator.bom_configurator !== frm.doc.name) {
 				frm.trigger("build_tree");
 			}
-		} else if (!frm.doc.items?.length) {
+		} else if (!frm.doc.items?.length && !frm.doc.__newname) {
 			let $parent = $(frm.fields_dict["bom_creator"].wrapper);
 			$parent.empty();
 			frm.trigger("make_new_entry");
@@ -38,6 +38,7 @@ frappe.ui.form.on("BOM Creator", {
 	},
 
 	make_new_entry(frm) {
+		const source = frm.doc;
 		let dialog = new frappe.ui.Dialog({
 			title: __("Multi-level BOM Creator"),
 			fields: [
@@ -104,28 +105,21 @@ frappe.ui.form.on("BOM Creator", {
 					options: "Routing",
 				},
 			],
-			primary_action_label: __("Create"),
-			primary_action: (values) => {
-				frappe.db.get_value("Item", values.item_code, "is_stock_item").then((r) => {
-					if (r.message) {
-						if (r.message.is_stock_item && values.is_phantom) {
-							frappe.throw(
-								__("Phantom BOM cannot be created for stock item {0}.", [values.item_code])
-							);
-						} else if (!r.message.is_stock_item && !values.is_phantom) {
-							frappe.throw(
-								__("Non-phantom BOM cannot be created for non-stock item {0}.", [
-									values.item_code,
-								])
-							);
-						} else {
-							values.doctype = frm.doc.doctype;
-							frappe.db.insert(values).then((doc) => {
-								frappe.set_route("Form", doc.doctype, doc.name);
-							});
-						}
-					}
-				});
+			primary_action_label: __("Continue"),
+			primary_action: async ({ name, ...fields }) => {
+				const { message: item } = await frappe.db.get_value("Item", fields.item_code, "is_stock_item");
+				if (!item || frm.doc !== source || !frm.is_new()) return;
+				if (item.is_stock_item && fields.is_phantom) {
+					frappe.throw(__("Phantom BOM cannot be created for stock item {0}.", [fields.item_code]));
+				} else if (!item.is_stock_item && !fields.is_phantom) {
+					frappe.throw(
+						__("Non-phantom BOM cannot be created for non-stock item {0}.", [fields.item_code])
+					);
+				}
+				await frm.set_value({ __newname: name, ...fields });
+				if (frm.doc !== source) return;
+				dialog.hide();
+				frm.fields_dict.item_code.tab?.set_active();
 			},
 		});
 

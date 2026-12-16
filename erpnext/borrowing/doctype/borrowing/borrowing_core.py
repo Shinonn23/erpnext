@@ -26,7 +26,7 @@ from erpnext.borrowing.policy import (
 	requester_details,
 	responsible_borrowing_warehouse,
 )
-from erpnext.borrowing.stock_issue import is_issue, uses_stock_issue, validate_issue
+from erpnext.borrowing.stock_issue import is_issue, uses_stock_issue, validate_issue, validate_new_issue
 from erpnext.stock.doctype.pick_list.pick_identity import refuse_mismatch
 from erpnext.stock.doctype.serial_no.serial_no import get_serial_nos
 from erpnext.stock.doctype.storage_location.storage_location import (
@@ -2099,6 +2099,9 @@ def link_manual_loan_transaction(source, field, transaction):
 
 
 def validate_generated_transaction(doc, method=None):
+	new_borrowing_issue = doc.doctype == "Stock Entry" and doc.is_new() and is_issue(doc)
+	if new_borrowing_issue:
+		validate_new_issue(doc)
 	if doc.doctype == "Stock Entry" and not is_issue(doc) and not doc.is_new():
 		previous = doc.get_doc_before_save()
 		if previous and is_issue(previous):
@@ -2108,7 +2111,11 @@ def validate_generated_transaction(doc, method=None):
 		and doc.is_new()
 		and doc.get("borrowing_source_doctype") in LOAN_SOURCE_DOCTYPES
 		and bool(doc.get("borrowing"))
-		and (doc.doctype != "Stock Entry" or doc.get("borrowing_source_doctype") == "Borrowing Adjustment")
+		and (
+			doc.doctype != "Stock Entry"
+			or doc.get("borrowing_source_doctype") == "Borrowing Adjustment"
+			or new_borrowing_issue
+		)
 	)
 	trusted_system_generation = (
 		manual_new or doc.flags.get("borrowing_generated") or doc.flags.get("system_generated")
@@ -3069,12 +3076,15 @@ def get_internal_loan_customer(company):
 	)
 
 
-def validate_borrowing_pick_list(pick_list, require_picked_qty=False, cancelling=False):
+def validate_borrowing_pick_list(pick_list, require_picked_qty=False, cancelling=False, link_source=True):
 	loan = frappe.get_doc("Borrowing", pick_list.borrowing)
 	if loan.loan_type != "Stock" or loan.docstatus != 1 or loan.company != pick_list.company:
 		frappe.throw(_("Pick List must reference a submitted Stock Borrowing for the same Company"))
 	loan.check_permission("read")
-	link_manual_loan_transaction(loan, "pick_list", pick_list)
+	if link_source:
+		link_manual_loan_transaction(loan, "pick_list", pick_list)
+	elif loan.pick_list != pick_list.name:
+		frappe.throw(_("Use the submitted Pick List of this Borrowing."))
 	if (
 		pick_list.purpose != "Delivery"
 		or pick_list.material_request != loan.material_request

@@ -2,6 +2,19 @@
 
 Journal entry for accounting entries including payments.
 
+## Thai journals with item taxes
+
+With the Connect Diagnostics tax extension, new eligible Thai journals use **Accounting**, **VAT**, **WHT**
+and **Reference** tabs on each source row. Select tax on an expense or income row to generate the tax lines.
+Manual tax lines are also supported. Enter the supplier, category and base for manual supplier withholding.
+Save the draft and use **Preview → Ledger** to check the posting.
+
+Submit issues the VAT invoices and a withholding certificate per supplier and income tax form in one transaction.
+For customer withholding, record the certificate number, date and optional file on the income or manual tax row.
+Correct issued documents through **Cancel** and **Amend** on the journal. A filed document blocks cancellation.
+
+## Native workflow and existing journals
+
 A direct supplier expense payment can use **Create Tax Invoice** and **Consider for Tax Withholding** together.
 Select the supplier, tax invoice number and date on the configured input VAT row. For one supplier and one
 Bank/Cash credit row, withholding uses that supplier without putting a Party on the bank GL entry. The existing
