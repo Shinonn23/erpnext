@@ -21,7 +21,9 @@ class TestRouting(ERPNextTestSuite):
 		setup_operations(operations)
 		routing_doc = create_routing(routing_name="Testing Route", operations=operations)
 		bom_doc = setup_bom(item_code=self.item_code, routing=routing_doc.name)
-		wo_doc = make_wo_order_test_record(production_item=self.item_code, bom_no=bom_doc.name)
+		wo_doc = make_wo_order_test_record(
+			production_item=self.item_code, bom_no=bom_doc.name, source_warehouse="_Test Warehouse - _TC"
+		)
 
 		for row in routing_doc.operations:
 			self.assertEqual(row.sequence_id, row.idx)
@@ -84,6 +86,53 @@ class TestRouting(ERPNextTestSuite):
 		bom_doc.reload()
 		self.assertEqual(bom_doc.operations[0].time_in_mins, 30)
 		self.assertEqual(bom_doc.operations[1].time_in_mins, 20)
+
+	def test_workstation_change_refreshes_hour_rate(self):
+		operations = [
+			{
+				"operation": "_Test Op Routing Rate",
+				"workstation": "_Test WS Routing 600",
+				"hour_rate_rent": 600,
+			},
+			{
+				"operation": "_Test Op Routing Rate",
+				"workstation": "_Test WS Routing 1200",
+				"hour_rate_rent": 1200,
+			},
+		]
+		setup_operations(operations)
+		routing = create_routing(
+			routing_name="Routing Rate Change",
+			operations=[
+				{
+					"operation": "_Test Op Routing Rate",
+					"workstation": "_Test WS Routing 600",
+					"time_in_mins": 60,
+				}
+			],
+		)
+		self.assertEqual(routing.operations[0].hour_rate, 600)
+
+		routing.operations[0].workstation = "_Test WS Routing 1200"
+		routing.save()
+		self.assertEqual(routing.operations[0].hour_rate, 1200)
+		self.assertEqual(routing.operations[0].operating_cost, 1200)
+
+		routing.operations[0].hour_rate = 900
+		routing.save()
+		self.assertEqual(routing.operations[0].hour_rate, 900)
+
+	def test_disabled_routing_refused_on_bom(self):
+		operations = [
+			{"operation": "Test Operation A", "workstation": "Test Workstation A", "time_in_mins": 30}
+		]
+		setup_operations(operations)
+		routing = create_routing(routing_name="Disabled Route", operations=operations)
+		routing.db_set("disabled", 1)
+
+		self.assertRaises(
+			frappe.ValidationError, setup_bom, item_code="_Test Disabled Routing Item", routing=routing.name
+		)
 
 
 def setup_operations(rows):

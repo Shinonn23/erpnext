@@ -64,7 +64,8 @@ frappe.ui.form.on("Delivery Trip", {
 						},
 						get_query_filters: {
 							company: frm.doc.company,
-							status: ["Not In", ["Completed", "Cancelled"]],
+							docstatus: 1,
+							status: ["!=", "Closed"],
 						},
 					});
 				},
@@ -110,6 +111,7 @@ frappe.ui.form.on("Delivery Trip", {
 		if (frm.doc.driver) {
 			frappe.call({
 				method: "erpnext.stock.doctype.delivery_trip.delivery_trip.get_driver_email",
+				type: "GET",
 				args: {
 					driver: frm.doc.driver,
 				},
@@ -151,25 +153,19 @@ frappe.ui.form.on("Delivery Trip", {
 			}
 		});
 
-		frappe.db.get_value("Delivery Settings", { name: "Delivery Settings" }, "dispatch_template", (r) => {
-			if (!r.dispatch_template) {
-				frappe.throw(__("Missing email template for dispatch. Please set one in Delivery Settings."));
-			} else {
-				frappe.confirm(__("Do you want to notify all the customers by email?"), function () {
-					frappe.call({
-						method: "erpnext.stock.doctype.delivery_trip.delivery_trip.notify_customers",
-						args: {
-							delivery_trip: frm.doc.name,
-						},
-						callback: function (r) {
-							if (!r.exc) {
-								frm.doc.email_notification_sent = true;
-								frm.refresh_field("email_notification_sent");
-							}
-						},
-					});
-				});
-			}
+		frappe.confirm(__("Do you want to notify all the customers by email?"), function () {
+			frappe.call({
+				method: "erpnext.stock.doctype.delivery_trip.delivery_trip.notify_customers",
+				args: {
+					delivery_trip: frm.doc.name,
+				},
+				callback: function (r) {
+					if (!r.exc) {
+						frm.doc.email_notification_sent = true;
+						frm.refresh_field("email_notification_sent");
+					}
+				},
+			});
 		});
 	},
 });
@@ -180,6 +176,7 @@ frappe.ui.form.on("Delivery Stop", {
 		if (row.customer) {
 			frappe.call({
 				method: "erpnext.stock.doctype.delivery_trip.delivery_trip.get_contact_and_address",
+				type: "GET",
 				args: { name: row.customer },
 				callback: function (r) {
 					if (r.message) {
@@ -207,6 +204,7 @@ frappe.ui.form.on("Delivery Stop", {
 		if (row.address) {
 			frappe.call({
 				method: "frappe.contacts.doctype.address.address.get_address_display",
+				type: "GET",
 				args: { address_dict: row.address },
 				callback: function (r) {
 					if (r.message) {
@@ -229,6 +227,7 @@ frappe.ui.form.on("Delivery Stop", {
 		if (row.contact) {
 			frappe.call({
 				method: "erpnext.stock.doctype.delivery_trip.delivery_trip.get_contact_display",
+				type: "GET",
 				args: { contact: row.contact },
 				callback: function (r) {
 					if (r.message) {

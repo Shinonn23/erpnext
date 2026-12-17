@@ -110,7 +110,7 @@ erpnext.sales_common = {
 
 				if (this.frm.fields_dict.tc_name) {
 					this.frm.set_query("tc_name", function () {
-						return { filters: { selling: 1 } };
+						return { filters: { selling: 1, disabled: 0 } };
 					});
 				}
 
@@ -133,6 +133,7 @@ erpnext.sales_common = {
 								// only Items RA classified and, when regulated, registered on the date
 								regulatory_sale: 1,
 								regulatory_date: me.frm.doc.transaction_date || me.frm.doc.posting_date || "",
+								company: me.frm.doc.company,
 							},
 						};
 					});
@@ -183,6 +184,7 @@ erpnext.sales_common = {
 				if (this.frm.doc.company) {
 					frappe.call({
 						method: "erpnext.setup.doctype.company.company.get_default_company_address",
+						type: "GET",
 						args: {
 							name: this.frm.doc.company,
 							existing_address: this.frm.doc.company_address || "",
@@ -248,8 +250,24 @@ erpnext.sales_common = {
 				erpnext.utils.get_address_display(this.frm, "dispatch_address_name", "dispatch_address");
 			}
 
-			sales_partner() {
+			async sales_partner() {
 				this.apply_pricing_rule();
+				if (!this.frm.fields_dict.commission_rate) return;
+
+				const partner = this.frm.doc.sales_partner;
+				const rate = partner
+					? await frappe.xcall(
+							"erpnext.setup.doctype.sales_partner.sales_partner.get_commission_rate",
+							{
+								sales_partner: partner,
+							},
+							"GET"
+					  )
+					: 0;
+				if (partner === this.frm.doc.sales_partner) {
+					await this.frm.set_value("commission_rate", rate);
+					this.calculate_commission();
+				}
 			}
 
 			campaign() {
@@ -320,8 +338,18 @@ erpnext.sales_common = {
 				}
 			}
 
-			sales_person(doc, cdt, cdn) {
-				var row = frappe.get_doc(cdt, cdn);
+			async sales_person(doc, cdt, cdn) {
+				const row = frappe.get_doc(cdt, cdn);
+				const sales_person = row.sales_person;
+				const commission_rate = sales_person
+					? await frappe.xcall(
+							"erpnext.setup.doctype.sales_person.sales_person.get_commission_rate",
+							{ sales_person },
+							"GET"
+					  )
+					: 0;
+				if (row.sales_person !== sales_person) return;
+				await frappe.model.set_value(cdt, cdn, "commission_rate", flt(commission_rate));
 				this.calculate_incentive(row);
 				refresh_field("incentives", row.name, row.parentfield);
 			}
@@ -332,6 +360,24 @@ erpnext.sales_common = {
 				}
 
 				this.set_actual_qty(doc, cdt, cdn);
+
+				if (cdt !== "Packed Item" && doc.packed_items) {
+					doc.packed_items
+						.filter(
+							(item) =>
+								item.parent_detail_docname === cdn ||
+								(/^\d+$/.test(String(item.parent_detail_docname)) &&
+									Number(item.parent_detail_docname) === locals[cdt][cdn].idx)
+						)
+						.forEach((item) => {
+							frappe.model.set_value(
+								item.doctype,
+								item.name,
+								"warehouse",
+								locals[cdt][cdn].warehouse
+							);
+						});
+				}
 			}
 
 			set_actual_qty(doc, cdt, cdn) {
@@ -378,12 +424,16 @@ erpnext.sales_common = {
 			calculate_commission() {
 				if (!this.frm.fields_dict.commission_rate || this.frm.doc.docstatus === 1) return;
 
-				if (this.frm.doc.commission_rate > 100) {
-					this.frm.set_value("commission_rate", 100);
+				if (this.frm.doc.commission_rate < 0 || this.frm.doc.commission_rate > 100) {
+					this.frm.set_value("commission_rate", this.frm.doc.commission_rate < 0 ? 0 : 100);
 					frappe.throw(
-						`${__(
-							frappe.meta.get_label(this.frm.doc.doctype, "commission_rate", this.frm.doc.name)
-						)} ${__("cannot be greater than 100")}`
+						__("{0} must be between 0 and 100", [
+							frappe.meta.get_translated_label(
+								this.frm.doc.doctype,
+								"commission_rate",
+								this.frm.doc.name
+							),
+						])
 					);
 				}
 
@@ -415,12 +465,10 @@ erpnext.sales_common = {
 			}
 
 			calculate_incentive(row) {
-				if (row.allocated_amount) {
-					row.incentives = flt(
-						(row.allocated_amount * row.commission_rate) / 100.0,
-						precision("incentives", row)
-					);
-				}
+				row.incentives = flt(
+					(flt(row.allocated_amount) * flt(row.commission_rate)) / 100.0,
+					precision("incentives", row)
+				);
 			}
 
 			set_dynamic_labels() {
@@ -457,6 +505,7 @@ erpnext.sales_common = {
 				if (this.frm.doc.company_address) {
 					frappe.call({
 						method: "frappe.contacts.doctype.address.address.get_address_display",
+						type: "GET",
 						args: { address_dict: this.frm.doc.company_address },
 						callback: function (r) {
 							if (r.message) {
@@ -640,9 +689,7 @@ erpnext.pre_sales = {
 				var dialog = new frappe.ui.Dialog({
 					title: __("Set as Lost"),
 					fields: erpnext.pre_sales.lost_reason_fields(frm.doctype),
-					primary_action: function () {
-						let values = dialog.get_values();
-
+					primary_action: function (values) {
 						frm.call({
 							doc: frm.doc,
 							method: "declare_enquiry_lost",

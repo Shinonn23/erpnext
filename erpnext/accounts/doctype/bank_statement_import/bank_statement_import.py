@@ -96,6 +96,7 @@ class BankStatementImport(DataImport):
 
 		job_id = f"bank_statement_import::{self.name}"
 		if not is_job_enqueued(job_id):
+			# nosemgrep: frappe-semgrep-rules.rules.frappe-enqueue-without-after-commit -- user action, nothing written before the enqueue
 			enqueue(
 				start_import,
 				queue="default",
@@ -243,7 +244,7 @@ def get_preview_from_template(data_import, import_file=None, google_sheets_url=N
 	return bsi.get_preview_from_template(import_file, google_sheets_url)
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def form_start_import(data_import):
 	bsi = frappe.get_doc("Bank Statement Import", data_import)
 	bsi.check_permission("write")
@@ -369,6 +370,7 @@ def write_files(import_file, data):
 
 	full_file_path = import_file.file_doc.get_full_path()
 	if extension == "csv":
+		# nosemgrep: frappe-semgrep-rules.rules.security.frappe-security-file-traversal -- path comes from a File document or upload
 		with open(full_file_path, "w", newline="") as file:
 			writer = csv.writer(file)
 			writer.writerows(data)
@@ -378,6 +380,7 @@ def write_files(import_file, data):
 
 def write_xlsx(data, sheet_name, wb=None, column_widths=None, file_path=None):
 	"""Write data to Excel file with formatting."""
+
 	# from xlsx utils with changes
 	column_widths = column_widths or []
 	if wb is None:

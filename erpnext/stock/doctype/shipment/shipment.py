@@ -3,7 +3,7 @@
 
 
 import frappe
-from frappe import _
+from frappe import _, bold
 from frappe.contacts.doctype.contact.contact import get_default_contact
 from frappe.model.document import Document
 from frappe.utils import cint, flt, get_time, getdate, now_datetime, today
@@ -363,6 +363,17 @@ class Shipment(Document):
 			if flt(parcel.weight) <= 0:
 				frappe.throw(_("Parcel weight cannot be 0"))
 
+			if cint(parcel.count) < 1:
+				frappe.throw(_("Row #{0}: Parcel count must be at least 1").format(parcel.idx))
+
+			for fieldname in ("length", "width", "height"):
+				if flt(parcel.get(fieldname)) < 0:
+					frappe.throw(
+						_("Row #{0}: Parcel {1} cannot be negative").format(
+							parcel.idx, _(parcel.meta.get_label(fieldname))
+						)
+					)
+
 	def set_total_weight(self):
 		self.total_weight = self.get_total_weight()
 
@@ -370,7 +381,7 @@ class Shipment(Document):
 		return sum(flt(parcel.weight) * parcel.count for parcel in self.shipment_parcel if parcel.count > 0)
 
 	def validate_pickup_time(self):
-		if self.pickup_from and self.pickup_to and get_time(self.pickup_to) < get_time(self.pickup_from):
+		if self.pickup_from and self.pickup_to and get_time(self.pickup_to) <= get_time(self.pickup_from):
 			frappe.throw(_("Pickup To time should be greater than Pickup From time"))
 
 	def validate_pickup_date(self):
@@ -1053,7 +1064,7 @@ def get_contact_name(ref_doctype, docname):
 
 @frappe.whitelist()
 def get_company_contact(user: str):
-	frappe.has_permission("User", "read", throw=True)
+	frappe.has_permission("Shipment", "write", throw=True)
 
 	contact = frappe.db.get_value(
 		"User",
@@ -1061,10 +1072,10 @@ def get_company_contact(user: str):
 		[
 			"first_name",
 			"last_name",
+			"full_name",
 			"email",
 			"phone",
 			"mobile_no",
-			"gender",
 		],
 		as_dict=1,
 	)

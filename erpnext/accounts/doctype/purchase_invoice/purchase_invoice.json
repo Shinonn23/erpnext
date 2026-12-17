@@ -1335,7 +1335,8 @@
    "no_copy": 1,
    "options": "Sales Invoice",
    "print_hide": 1,
-   "read_only": 1
+   "read_only": 1,
+   "search_index": 1
   },
   {
    "fieldname": "remarks",
@@ -1933,7 +1934,7 @@
  "idx": 204,
  "is_submittable": 1,
  "links": [],
- "modified": "2026-11-20 23:48:19.662469",
+ "modified": "2026-12-11 13:00:00.000000",
  "modified_by": "Administrator",
  "module": "Accounts",
  "name": "Purchase Invoice",
@@ -2009,5 +2010,7 @@
  "states": [],
  "timeline_field": "supplier",
  "title_field": "supplier_name",
- "track_changes": 1
+ "track_changes": 1,
+ "enable_upload_first_workflow": 1,
+ "link_display_mode": "Search"
 }

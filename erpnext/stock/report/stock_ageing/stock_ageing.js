@@ -66,5 +66,17 @@ frappe.query_reports["Stock Ageing"] = {
 			default: "30, 60, 90",
 		},
 
+		{
+			fieldname: "show_warehouse_wise_stock",
+			label: __("Show Warehouse-wise Stock"),
+			fieldtype: "Check",
+			default: 0,
+		},
+		{
+			fieldname: "ignore_closing_balance",
+			label: __("Ignore Closing Balance"),
+			fieldtype: "Check",
+			default: 0,
+		},
 	],
 };

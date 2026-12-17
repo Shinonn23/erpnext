@@ -69,6 +69,7 @@
   "net_purchase_amount",
   "purchase_amount",
   "additional_asset_cost",
+  "value_adjustment_amount",
   "total_asset_cost",
   "accounting_dimensions_section",
   "cost_center",
@@ -589,6 +590,16 @@
    "fieldname": "additional_asset_cost",
    "fieldtype": "Currency",
    "label": "Additional Asset Cost",
+   "no_copy": 1,
+   "options": "Company:company:default_currency",
+   "read_only": 1
+  },
+  {
+   "depends_on": "value_adjustment_amount",
+   "description": "Net change from Asset Value Adjustments",
+   "fieldname": "value_adjustment_amount",
+   "fieldtype": "Currency",
+   "label": "Value Adjustment Amount",
    "no_copy": 1,
    "options": "Company:company:default_currency",
    "read_only": 1

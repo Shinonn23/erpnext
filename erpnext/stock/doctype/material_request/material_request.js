@@ -22,9 +22,10 @@ frappe.ui.form.on("Material Request", {
 			return doc.stock_qty <= doc.ordered_qty ? "green" : "orange";
 		});
 
-		frm.set_query("item_code", "items", function () {
+		frm.set_query("item_code", "items", function (doc) {
 			return {
 				query: "erpnext.controllers.queries.item_query",
+				filters: { company: doc.company },
 			};
 		});
 
@@ -176,7 +177,7 @@ frappe.ui.form.on("Material Request", {
 		if (frm.doc.docstatus == 1 && frm.doc.status != "Stopped") {
 			let precision = frappe.defaults.get_default("float_precision");
 
-			if (frm.has_perm("write") && flt(frm.doc.per_received, precision) < 100) {
+			if (frm.has_perm("write") && (flt(frm.doc.per_received, precision) < 100 || flt(frm.doc.per_ordered, precision) < 100)) {
 				frm.add_custom_button(__("Stop"), () => frm.events.update_status(frm, "Stopped"));
 			}
 
@@ -345,7 +346,7 @@ frappe.ui.form.on("Material Request", {
 				];
 
 				if (overwrite_warehouse) {
-					allow_to_change_fields.push("description");
+					allow_to_change_fields.push("description", "manufacturer", "manufacturer_part_no");
 				}
 
 				if (!r.exc) {
@@ -406,6 +407,7 @@ frappe.ui.form.on("Material Request", {
 				if (!frm.doc.company) frappe.throw(__("Company field is required"));
 				frappe.call({
 					method: "erpnext.manufacturing.doctype.bom.bom.get_bom_items",
+					type: "GET",
 					args: values,
 					callback: function (r) {
 						if (!r.message) {
@@ -438,6 +440,7 @@ frappe.ui.form.on("Material Request", {
 	make_purchase_order: function (frm) {
 		frappe.call({
 			method: "erpnext.stock.doctype.material_request.material_request.get_item_default_suppliers",
+			type: "QUERY",
 			args: {
 				source_name: frm.doc.name,
 				filtered_children: (frm.get_selected() || {}).items || [],
@@ -650,6 +653,7 @@ frappe.ui.form.on("Material Request", {
 			(values) => {
 				frappe.call({
 					method: "erpnext.stock.doctype.material_request.material_request.make_in_transit_stock_entry",
+					type: "QUERY",
 					args: {
 						source_name: frm.doc.name,
 						in_transit_warehouse: values.in_transit_warehouse,
@@ -788,7 +792,7 @@ erpnext.buying.MaterialRequestController = class MaterialRequestController exten
 
 	onload() {
 		this.frm.set_query("item_code", "items", function (doc, cdt, cdn) {
-			let filters = { is_stock_item: 1 };
+			let filters = { is_stock_item: 1, company: doc.company };
 
 			if (doc.material_request_type == "Customer Provided") {
 				filters.customer = doc.customer;

@@ -5,7 +5,9 @@
 import frappe
 from frappe import _
 from frappe.query_builder.functions import IfNull, Sum
-from frappe.utils import flt
+from frappe.utils import flt, today
+
+from erpnext.stock.doctype.company_restriction.company_restriction import get_allowed_masters_condition
 
 
 def execute(filters=None):
@@ -80,6 +82,9 @@ def get_item_details(filters):
 	elif filters.get("items") == "Disabled Items only":
 		query = query.where(item.disabled == 1)
 
+	if condition := get_allowed_masters_condition(item.name, "Item"):
+		query = query.where(condition)
+
 	for i in query.run(as_dict=True):
 		item_map.setdefault(i.name, i)
 
@@ -122,6 +127,17 @@ def get_price_list():
 	return item_rate_map
 
 
+def get_price_label(price):
+	label = f"{price.currency} {round(price.price_list_rate, 2)} - {price.price_list}"
+	if price.uom:
+		label += f" / {price.uom}"
+
+	if details := [value for value in (price.customer, price.supplier, price.batch_no) if value]:
+		label += f" ({', '.join(details)})"
+
+	return label
+
+
 def get_last_purchase_rate():
 	item_last_purchase_rate_map = {}
 
@@ -137,24 +153,44 @@ def get_last_purchase_rate():
 			(
 				frappe.qb.from_(po)
 				.from_(po_item)
-				.select(po_item.item_code, po.transaction_date.as_("posting_date"), po_item.base_rate)
+				.select(
+					po_item.item_code,
+					po.transaction_date.as_("posting_date"),
+					(po_item.base_rate / po_item.conversion_factor).as_("base_rate"),
+					po_item.creation,
+				)
 				.where((po.name == po_item.parent) & (po.docstatus == 1))
 			)
 			+ (
 				frappe.qb.from_(pr)
 				.from_(pr_item)
-				.select(pr_item.item_code, pr.posting_date, pr_item.base_rate)
-				.where((pr.name == pr_item.parent) & (pr.docstatus == 1))
+				.select(
+					pr_item.item_code,
+					pr.posting_date,
+					(pr_item.base_rate / pr_item.conversion_factor).as_("base_rate"),
+					pr_item.creation,
+				)
+				.where((pr.name == pr_item.parent) & (pr.docstatus == 1) & (pr.is_return == 0))
 			)
 			+ (
 				frappe.qb.from_(pi)
 				.from_(pi_item)
-				.select(pi_item.item_code, pi.posting_date, pi_item.base_rate)
-				.where((pi.name == pi_item.parent) & (pi.docstatus == 1) & (pi.update_stock == 1))
+				.select(
+					pi_item.item_code,
+					pi.posting_date,
+					(pi_item.base_rate / pi_item.conversion_factor).as_("base_rate"),
+					pi_item.creation,
+				)
+				.where(
+					(pi.name == pi_item.parent)
+					& (pi.docstatus == 1)
+					& (pi.update_stock == 1)
+					& (pi.is_return == 0)
+				)
 			)
 		)
 		.select("*")
-		.orderby("item_code", "posting_date")
+		.orderby("item_code", "posting_date", "creation")
 	)
 
 	for d in query.run(as_dict=True):
@@ -171,7 +207,7 @@ def get_item_bom_rate():
 	bom = frappe.qb.DocType("BOM")
 	bom_data = (
 		frappe.qb.from_(bom)
-		.select(bom.item, (bom.total_cost / bom.quantity).as_("bom_rate"))
+		.select(bom.item, (bom.base_total_cost / bom.quantity).as_("bom_rate"))
 		.where((bom.is_active == 1) & (bom.is_default == 1))
 	).run(as_dict=True)
 

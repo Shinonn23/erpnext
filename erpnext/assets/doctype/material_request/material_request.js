@@ -491,6 +491,7 @@ function configure_material_request_item_columns(frm) {
 	if (!frm.doc.schedule_date && !is_loan) visible_columns.add("schedule_date");
 
 	const managed_columns = [
+		"rate",
 		"item_code",
 		"asset",
 		"demo_acquisition_method",

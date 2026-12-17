@@ -90,7 +90,6 @@
    "share": 1
   },
   {
-   "delete": 1,
    "email": 1,
    "read": 1,
    "report": 1,
@@ -98,7 +97,6 @@
    "share": 1
   },
   {
-   "delete": 1,
    "email": 1,
    "read": 1,
    "report": 1,

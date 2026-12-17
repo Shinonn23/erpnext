@@ -2,15 +2,20 @@
 # License: GNU General Public License v3. See license.txt
 
 
+import json
 from collections.abc import Iterator
+from itertools import chain, groupby
 from operator import itemgetter
 
 import frappe
 from frappe import _
+from frappe.core.doctype.user_permission.user_permission import get_user_permissions
+from frappe.permissions import get_allowed_docs_for_doctype
 from frappe.query_builder.functions import Abs, Count
-from frappe.utils import cint, date_diff, flt, get_datetime
+from frappe.utils import cint, date_diff, flt, get_datetime, getdate
 
 from erpnext.stock.doctype.serial_no.serial_no import get_serial_nos
+from erpnext.stock.doctype.stock_closing_entry.stock_closing_entry import get_completed_closing_entry
 from erpnext.stock.doctype.warehouse.warehouse import apply_warehouse_filter
 from erpnext.stock.report.storage_location_utils import (
 	add_location_column,
@@ -35,6 +40,7 @@ BATCH_SLOT_DATE_INDEX = 3
 BATCH_SLOT_VALUE_INDEX = 4
 
 AVERAGE_AGE_COLUMN = 6
+PURCHASE_VOUCHER_TYPES = ("Purchase Receipt", "Purchase Invoice")
 MAX_CHART_ITEMS = 10
 
 
@@ -53,8 +59,9 @@ def execute(filters: Filters = None) -> tuple:
 	return columns, data, None, chart_data
 
 
-def get_age_ranges(age_range: str) -> list[str]:
-	return [num.strip() for num in age_range.split(",") if num.strip().isdigit()]
+def get_age_ranges(age_range: str | None) -> list[str]:
+	ranges = [num.strip() for num in (age_range or "30, 60, 90").split(",") if num.strip().isdigit()]
+	return sorted(ranges, key=cint)
 
 
 def get_float_precision() -> int:
@@ -291,16 +298,22 @@ def is_qty_slot(slot: list) -> bool:
 class FIFOSlots:
 	"Returns FIFO computed slots of inwarded stock as per date."
 
-	def __init__(self, filters: dict | None = None, sle: list | None = None):
+	def __init__(
+		self, filters: dict | None = None, sle: list | None = None, ignore_permissions: bool = False
+	):
 		self.item_details = {}
 		self.transferred_item_details = {}
+		self.transfer_posting_date = None
 		self.serial_no_details = {}
-		self.batch_no_details = {}
 		self.batches_with_negative_slots = set()
 		self.batchwise_valuation_by_batch = {}
 		self.valuation_method_by_item = {}
+		self.default_valuation_method = None
+		self.closing_entry = None
+		self.has_serial_items = False
 		self.filters = filters
 		self.sle = sle
+		self.ignore_permissions = ignore_permissions
 
 	def generate(self) -> dict:
 		"""
@@ -351,6 +364,138 @@ class FIFOSlots:
 
 		return self.item_details
 
+	def get_closing_balance_queues(self) -> dict:
+		self._process_stock_ledger_entries()
+
+		return {
+			key: json.dumps(self._get_closing_state(item_dict), default=str)
+			for key, item_dict in self.item_details.items()
+			if not item_dict.get("has_serial_no")
+		}
+
+	def _get_closing_state(self, item_dict: dict) -> dict:
+		return {
+			"fifo_queue": item_dict["fifo_queue"],
+			"total_qty": item_dict.get("total_qty"),
+			"qty_after_transaction": item_dict.get("qty_after_transaction"),
+			"valuation_rate": item_dict["details"].valuation_rate,
+			"batch_dates": item_dict.get("batch_dates"),
+		}
+
+	def _process_stock_ledger_entries(self) -> None:
+		stock_ledger_entries = self.sle
+		# an Adjustment Entry counts stock out and back in, which would restart its age
+		adjustment_netting = AdjustmentNetting(by_lot=True)
+
+		# prepare single sle voucher detail lookup
+		self.prepare_stock_reco_voucher_wise_count()
+		self.subcontracting_returns = self._get_subcontracting_returns()
+		self.float_precision = get_float_precision()
+
+		if stock_ledger_entries is None:
+			self._load_closing_balance()
+			# streaming path: nested queries invalidate the streaming cursor below,
+			# so batchwise valuation flags and item valuation methods must be resolved beforehand
+			self._prefetch_batchwise_valuations()
+			self._prefetch_valuation_methods()
+
+		with frappe.db.unbuffered_cursor():
+			if stock_ledger_entries is None:
+				stock_ledger_entries = self._group_bundle_entries(self._get_stock_ledger_entries())
+
+			for row in adjustment_netting.net_by_lot(stock_ledger_entries, item_field="name"):
+				self._process_stock_ledger_entry(row)
+
+			# Note that stock_ledger_entries is an iterator, you can not reuse it like a list
+			del stock_ledger_entries
+
+	def _load_closing_balance(self) -> None:
+		if self.filters.get("ignore_closing_balance"):
+			return
+
+		closing_entry = get_completed_closing_entry(self.filters.get("company"), self.filters.get("to_date"))
+		if not closing_entry:
+			return
+
+		item_details = {}
+		for row in self._get_closing_balance_query(closing_entry.name).run(as_dict=True):
+			if row.has_serial_no:
+				continue
+
+			state = json.loads(row.pop("fifo_queue") or "null")
+			if not isinstance(state, dict):
+				return
+
+			item_details[(row.name, row.warehouse)] = self._get_item_dict_from_closing(row, state)
+
+		self.item_details = item_details
+		self.closing_entry = closing_entry
+		self.has_serial_items = bool(
+			self._get_item_query().where(frappe.qb.DocType("Item").has_serial_no == 1).limit(1).run()
+		)
+
+	def _get_item_dict_from_closing(self, row: dict, state: dict) -> dict:
+		self._set_valuation_method(row.name, row.pop("valuation_method"))
+		row.valuation_rate = state["valuation_rate"]
+
+		for slot in state["fifo_queue"]:
+			slot[FIFO_POSTING_DATE_INDEX] = getdate(slot[FIFO_POSTING_DATE_INDEX])
+			if is_batch_slot(slot) and flt(slot[BATCH_SLOT_QTY_INDEX]) < 0:
+				self.batches_with_negative_slots.add((slot[BATCH_SLOT_BATCH_INDEX], row.warehouse))
+
+		state["batch_dates"] = {
+			batch_no: getdate(posting_date) for batch_no, posting_date in (state["batch_dates"] or {}).items()
+		}
+
+		return {
+			"details": row,
+			"has_serial_no": row.has_serial_no,
+			"has_batch_no": row.has_batch_no,
+			**state,
+		}
+
+	def _get_closing_balance_query(self, closing_entry: str):
+		closing = frappe.qb.DocType("Stock Closing Balance")
+		item = self._get_item_query()
+
+		query = (
+			frappe.qb.from_(closing)
+			.inner_join(item)
+			.on(closing.item_code == item.name)
+			.select(
+				item.name,
+				item.item_name,
+				item.item_group,
+				item.brand,
+				item.description,
+				item.stock_uom,
+				item.has_batch_no,
+				item.has_serial_no,
+				item.valuation_method,
+				closing.warehouse,
+				closing.fifo_queue,
+			)
+			.where(
+				(closing.stock_closing_entry == closing_entry)
+				& (closing.batch_no.isnull() | (closing.batch_no == ""))
+				& (closing.inventory_dimension_key.isnull() | (closing.inventory_dimension_key == ""))
+			)
+		)
+
+		return self._apply_warehouse_conditions(query, closing)
+
+	def _get_period_condition(self, sle, has_serial_no):
+		to_date = get_datetime(self.filters.get("to_date") + " 23:59:59.999999")
+		condition = sle.posting_datetime <= to_date
+		if not self.closing_entry:
+			return condition
+
+		after_closing = sle.posting_datetime > get_datetime(f"{self.closing_entry.to_date} 23:59:59.999999")
+		if self.has_serial_items:
+			after_closing = after_closing | (has_serial_no == 1)
+
+		return condition & after_closing
+
 	def _recompute_moving_average_slots(self) -> None:
 		for item_dict in self.item_details.values():
 			if item_dict.get("has_serial_no") or item_dict.get("has_batch_no"):
@@ -388,22 +533,12 @@ class FIFOSlots:
 			for slot in slots:
 				slot[BATCH_SLOT_VALUE_INDEX] = flt(slot[BATCH_SLOT_QTY_INDEX] * rate)
 
-	def _get_bundle_wise_details(self, stock_ledger_entries: list | None) -> tuple[dict, dict]:
-		if stock_ledger_entries is not None:
-			return frappe._dict({}), frappe._dict({})
-
-		return self._get_bundle_wise_serial_nos(), self._get_bundle_wise_batch_nos()
-
-	def _process_stock_ledger_entry(
-		self, row: dict, bundle_wise_serial_nos: dict, bundle_wise_batch_nos: dict
-	) -> None:
+	def _process_stock_ledger_entry(self, row: dict) -> None:
 		key, fifo_queue, transferred_item_key = self._init_key_stores(row)
 		prev_balance_qty = self.item_details[key].get("qty_after_transaction", 0)
 
 		self._set_stock_reconciliation_actual_qty(row, key, fifo_queue, prev_balance_qty)
-		serial_nos, batch_nos = self._get_serial_and_batch_nos(
-			row, bundle_wise_serial_nos, bundle_wise_batch_nos
-		)
+		serial_nos, batch_nos = self._get_serial_and_batch_nos(row)
 
 		if row.actual_qty > 0:
 			self._compute_incoming_stock(row, fifo_queue, transferred_item_key, serial_nos, batch_nos)
@@ -478,30 +613,26 @@ class FIFOSlots:
 			for slot in slots:
 				slot[BATCH_SLOT_VALUE_INDEX] = flt(slot[BATCH_SLOT_QTY_INDEX] * rate)
 
-	def _get_serial_and_batch_nos(
-		self, row: dict, bundle_wise_serial_nos: dict, bundle_wise_batch_nos: dict
-	) -> tuple[list, list]:
+	def _get_serial_and_batch_nos(self, row: dict) -> tuple[list, list]:
 		from erpnext.stock.serial_batch_bundle import get_serial_nos_from_bundle
 
 		serial_nos = get_serial_nos(row.serial_no) if row.serial_no else []
 		batch_nos = self._get_row_batch_nos(row)
 
+		# streamed rows carry their bundle's entries; rows passed in directly are looked up.
+		# popped, so the item details cached from this row don't keep them for the whole run
+		bundle_serial_nos = row.pop("bundle_serial_nos", None)
+		bundle_batch_nos = row.pop("bundle_batch_nos", None)
+
 		if row.serial_and_batch_bundle:
 			if row.has_serial_no:
-				if bundle_wise_serial_nos:
-					serial_nos = bundle_wise_serial_nos.get(row.serial_and_batch_bundle) or []
-				else:
-					serial_nos = sorted(get_serial_nos_from_bundle(row.serial_and_batch_bundle)) or []
+				serial_nos = bundle_serial_nos
+				if serial_nos is None:
+					serial_nos = sorted(get_serial_nos_from_bundle(row.serial_and_batch_bundle))
 			elif row.has_batch_no:
-				if bundle_wise_batch_nos:
-					batch_nos = bundle_wise_batch_nos.get(row.serial_and_batch_bundle) or []
-				else:
-					batch_nos = (
-						self._get_bundle_wise_batch_nos(row.serial_and_batch_bundle).get(
-							row.serial_and_batch_bundle
-						)
-						or []
-					)
+				batch_nos = bundle_batch_nos
+				if batch_nos is None:
+					batch_nos = self._get_bundle_batch_nos(row.serial_and_batch_bundle)
 
 		return self.uppercase_serial_nos(serial_nos), batch_nos
 
@@ -545,10 +676,12 @@ class FIFOSlots:
 	def _prefetch_batchwise_valuations(self) -> None:
 		sle = frappe.qb.DocType("Stock Ledger Entry")
 		batch = frappe.qb.DocType("Batch")
-		to_date = get_datetime(self.filters.get("to_date") + " 23:59:59")
+		item = frappe.qb.DocType("Item")
 
 		query = (
 			frappe.qb.from_(sle)
+			.inner_join(item)
+			.on(sle.item_code == item.name)
 			.left_join(batch)
 			.on(sle.batch_no == batch.name)
 			.select(sle.batch_no, batch.use_batchwise_valuation)
@@ -556,7 +689,7 @@ class FIFOSlots:
 			.where(
 				(sle.batch_no.isnotnull())
 				& (sle.company == self.filters.get("company"))
-				& (sle.posting_datetime <= to_date)
+				& self._get_period_condition(sle, item.has_serial_no)
 				& (sle.is_cancelled != 1)
 			)
 		)
@@ -579,12 +712,8 @@ class FIFOSlots:
 		return self.valuation_method_by_item[item_code]
 
 	def _prefetch_valuation_methods(self) -> None:
-		from erpnext.stock.utils import get_valuation_method
-
-		company = self.filters.get("company")
 		sle = frappe.qb.DocType("Stock Ledger Entry")
 		item = frappe.qb.DocType("Item")
-		to_date = get_datetime(self.filters.get("to_date") + " 23:59:59")
 
 		query = (
 			frappe.qb.from_(sle)
@@ -592,18 +721,27 @@ class FIFOSlots:
 			.on(sle.item_code == item.name)
 			.select(item.name, item.valuation_method)
 			.distinct()
-			.where((sle.company == company) & (sle.posting_datetime <= to_date) & (sle.is_cancelled != 1))
+			.where(
+				(sle.company == self.filters.get("company"))
+				& self._get_period_condition(sle, item.has_serial_no)
+				& (sle.is_cancelled != 1)
+			)
 		)
 		query = self._apply_filter(query, sle, "item_code")
 
-		# items with no item-level method share the company/settings default; resolve it once
-		default_method = None
 		for item_code, valuation_method in query.run():
-			if not valuation_method:
-				if default_method is None:
-					default_method = get_valuation_method(item_code, company)
-				valuation_method = default_method
-			self.valuation_method_by_item[item_code] = valuation_method
+			self._set_valuation_method(item_code, valuation_method)
+
+	def _set_valuation_method(self, item_code: str, valuation_method: str | None) -> None:
+		from erpnext.stock.utils import get_valuation_method
+
+		# items with no item-level method share the company/settings default; resolve it once
+		if not valuation_method:
+			if self.default_valuation_method is None:
+				self.default_valuation_method = get_valuation_method(item_code, self.filters.get("company"))
+			valuation_method = self.default_valuation_method
+
+		self.valuation_method_by_item[item_code] = valuation_method
 
 	def _init_key_stores(self, row: dict) -> tuple:
 		"Initialise keys and FIFO Queue."
@@ -613,6 +751,11 @@ class FIFOSlots:
 			key += (row.get("storage_location") or "",)
 		self.item_details.setdefault(key, {"details": row, "fifo_queue": []})
 		fifo_queue = self.item_details[key]["fifo_queue"]
+
+		if row.posting_date != self.transfer_posting_date:
+			# transfers pair rows of one voucher, so earlier dates are no longer needed
+			self.transferred_item_details.clear()
+			self.transfer_posting_date = row.posting_date
 
 		transferred_item_key = (row.voucher_no, row.name, row.warehouse)
 		self.transferred_item_details.setdefault(transferred_item_key, [])
@@ -659,7 +802,8 @@ class FIFOSlots:
 			if not qty:
 				continue
 
-			posting_date = self.batch_no_details.setdefault((batch_no, row.warehouse), row.posting_date)
+			batch_dates = self.item_details[(row.name, row.warehouse)].setdefault("batch_dates", {})
+			posting_date = batch_dates.setdefault(batch_no, row.posting_date)
 			fifo_queue.append([batch_no, use_batchwise_valuation, qty, posting_date, stock_value_difference])
 
 	def _neutralize_negative_batch_stock(
@@ -836,6 +980,10 @@ class FIFOSlots:
 		index = -1 if from_end else 0
 		qty_to_pop = abs(row.actual_qty)
 		stock_value = abs(row.stock_value_difference)
+		if qty_to_pop and self._is_return_entry(row):
+			qty_to_pop, stock_value = self._consume_slots_at_return_rate(
+				fifo_queue, transfer_key, qty_to_pop, stock_value, from_end
+			)
 
 		while qty_to_pop:
 			slot = fifo_queue[index] if fifo_queue else [0, None, 0]
@@ -861,6 +1009,45 @@ class FIFOSlots:
 				)
 				qty_to_pop = 0
 				stock_value = 0
+
+	def _get_subcontracting_returns(self) -> set:
+		return set(
+			frappe.get_all(
+				"Subcontracting Receipt",
+				filters={"is_return": 1, "docstatus": 1, "company": self.filters.get("company")},
+				pluck="name",
+			)
+		)
+
+	def _is_return_entry(self, row: dict) -> bool:
+		if row.voucher_type in PURCHASE_VOUCHER_TYPES:
+			return True
+
+		return row.voucher_type == "Subcontracting Receipt" and row.voucher_no in self.subcontracting_returns
+
+	def _consume_slots_at_return_rate(
+		self, fifo_queue: list, transfer_key: tuple, qty_to_pop: float, stock_value: float, from_end: bool
+	) -> tuple[float, float]:
+		return_rate = stock_value / qty_to_pop
+		for slot in list(reversed(fifo_queue)) if from_end else list(fifo_queue):
+			slot_qty = flt(slot[FIFO_QTY_INDEX])
+			if slot_qty <= 0 or abs(flt(slot[FIFO_VALUE_INDEX]) / slot_qty - return_rate) > 0.01:
+				continue
+
+			qty = min(slot_qty, qty_to_pop)
+			value = flt(slot[FIFO_VALUE_INDEX]) * qty / slot_qty
+			slot[FIFO_QTY_INDEX] = slot_qty - qty
+			slot[FIFO_VALUE_INDEX] = flt(slot[FIFO_VALUE_INDEX]) - value
+			if not slot[FIFO_QTY_INDEX]:
+				fifo_queue.remove(slot)
+
+			self.transferred_item_details[transfer_key].append([qty, slot[FIFO_DATE_INDEX], value])
+			qty_to_pop -= qty
+			stock_value -= value
+			if not qty_to_pop:
+				break
+
+		return qty_to_pop, stock_value
 
 	def _adjust_incoming_transfer_qty(
 		self,
@@ -1081,12 +1268,19 @@ class FIFOSlots:
 
 	def _get_stock_ledger_entries(self) -> Iterator[dict]:
 		sle = frappe.qb.DocType("Stock Ledger Entry")
+		entry = frappe.qb.DocType("Serial and Batch Entry")
+		batch = frappe.qb.DocType("Batch")
 		item = self._get_item_query()  # used as derived table in sle query
-		to_date = get_datetime(self.filters.get("to_date") + " 23:59:59")
 
 		sle_query = (
 			frappe.qb.from_(sle)
-			.from_(item)
+			.inner_join(item)
+			.on(sle.item_code == item.name)
+			# bundle entries stream with their entry, so they are never all held at once
+			.left_join(entry)
+			.on(entry.parent == sle.serial_and_batch_bundle)
+			.left_join(batch)
+			.on(entry.batch_no == batch.name)
 			.select(
 				item.name,
 				item.item_name,
@@ -1110,18 +1304,32 @@ class FIFOSlots:
 				sle.warehouse,
 				sle.storage_location,
 				sle.is_adjustment_entry,
+				sle.name.as_("sle_name"),
+				entry.serial_no.as_("bundle_serial_no"),
+				entry.batch_no.as_("bundle_batch_no"),
+				batch.use_batchwise_valuation,
+				Abs(entry.qty).as_("bundle_qty"),
+				Abs(entry.stock_value_difference).as_("bundle_stock_value_difference"),
 			)
 			.where(
-				(sle.item_code == item.name)
-				& (sle.company == self.filters.get("company"))
-				& (sle.posting_datetime <= to_date)
+				(sle.company == self.filters.get("company"))
+				& self._get_period_condition(sle, item.has_serial_no)
 				& (sle.is_cancelled != 1)
 			)
 		)
 
+		sle_query = self._apply_warehouse_conditions(sle_query, sle)
+		sle_query = sle_query.orderby(sle.posting_datetime, sle.creation, sle.name, entry.idx)
+
+		return sle_query.run(as_dict=True, as_iterator=True)
+
+	def _apply_warehouse_conditions(self, query, table):
+		query = self._apply_permission_conditions(query, table)
+
 		if self.filters.get("warehouse"):
-			sle_query = self._get_warehouse_conditions(sle, sle_query)
-		elif self.filters.get("warehouse_type"):
+			return self._get_warehouse_conditions(table, query)
+
+		if self.filters.get("warehouse_type"):
 			warehouses = frappe.get_all(
 				"Warehouse",
 				filters={"warehouse_type": self.filters.get("warehouse_type"), "is_group": 0},
@@ -1129,83 +1337,70 @@ class FIFOSlots:
 			)
 
 			if warehouses:
-				sle_query = sle_query.where(sle.warehouse.isin(warehouses))
+				query = query.where(table.warehouse.isin(warehouses))
 
-		sle_query = sle_query.orderby(sle.posting_datetime, sle.creation)
+		return query
 
-		return sle_query.run(as_dict=True, as_iterator=True)
+	def _apply_permission_conditions(self, query, table):
+		if self.ignore_permissions:
+			return query
 
-	def _get_bundle_wise_serial_nos(self) -> dict:
-		bundle = frappe.qb.DocType("Serial and Batch Bundle")
-		entry = frappe.qb.DocType("Serial and Batch Entry")
+		if warehouses := get_allowed_docs_for_doctype(get_user_permissions().get("Warehouse", []), "Item"):
+			query = query.where(table.warehouse.isin(warehouses))
 
-		to_date = get_datetime(self.filters.get("to_date") + " 23:59:59")
-		query = (
-			frappe.qb.from_(bundle)
-			.join(entry)
-			.on(bundle.name == entry.parent)
-			.select(bundle.name, entry.serial_no)
-			.where(
-				(bundle.docstatus == 1)
-				& (entry.serial_no.isnotnull())
-				& (bundle.company == self.filters.get("company"))
-				& (bundle.posting_datetime <= to_date)
-			)
-		)
+		if companies := get_allowed_docs_for_doctype(
+			get_user_permissions().get("Company", []), "Stock Ledger Entry"
+		):
+			query = query.where(table.company.isin(companies))
 
-		query = self._apply_filter(query, bundle, "item_code")
+		return query
 
-		if self.filters.get("warehouse"):
-			query = self._get_warehouse_conditions(bundle, query)
+	@staticmethod
+	def _group_bundle_entries(rows: Iterator[dict]) -> Iterator[dict]:
+		"Yields each stock ledger entry once, with the serial and batch nos of its bundle."
+		for _sle_name, entries in groupby(rows, key=itemgetter("sle_name")):
+			row = next(entries)
+			row.bundle_serial_nos, row.bundle_batch_nos = [], []
 
-		bundle_wise_serial_nos = frappe._dict({})
-		for bundle_name, serial_no in query.run():
-			bundle_wise_serial_nos.setdefault(bundle_name, []).append(serial_no)
+			# only the first row is kept, so a large bundle never holds all its rows at once
+			for entry in chain([row], entries):
+				if entry.bundle_serial_no:
+					row.bundle_serial_nos.append(entry.bundle_serial_no)
+				if entry.bundle_batch_no:
+					row.bundle_batch_nos.append(
+						[
+							entry.bundle_batch_no.upper(),
+							entry.use_batchwise_valuation,
+							entry.bundle_qty,
+							entry.bundle_stock_value_difference,
+						]
+					)
 
-		return bundle_wise_serial_nos
+			yield row
 
-	def _get_bundle_wise_batch_nos(self, sabb_name=None) -> dict:
-		bundle = frappe.qb.DocType("Serial and Batch Bundle")
+	def _get_bundle_batch_nos(self, bundle: str) -> list:
 		entry = frappe.qb.DocType("Serial and Batch Entry")
 		batch = frappe.qb.DocType("Batch")
 
-		to_date = get_datetime(self.filters.get("to_date") + " 23:59:59")
-		query = (
-			frappe.qb.from_(bundle)
-			.join(entry)
-			.on(bundle.name == entry.parent)
+		rows = (
+			frappe.qb.from_(entry)
 			.join(batch)
 			.on(entry.batch_no == batch.name)
 			.select(
-				bundle.name,
 				entry.batch_no,
 				batch.use_batchwise_valuation,
-				Abs(entry.qty).as_("qty"),
-				Abs(entry.stock_value_difference).as_("stock_value_difference"),
+				Abs(entry.qty),
+				Abs(entry.stock_value_difference),
 			)
-			.where(
-				(bundle.docstatus == 1)
-				& (entry.batch_no.isnotnull())
-				& (bundle.company == self.filters.get("company"))
-				& (bundle.posting_datetime <= to_date)
-			)
+			.where(entry.parent == bundle)
+			.orderby(entry.idx)
+			.run()
 		)
 
-		query = self._apply_filter(query, bundle, "item_code")
-
-		if self.filters.get("warehouse"):
-			query = self._get_warehouse_conditions(bundle, query)
-
-		if sabb_name:
-			query = query.where(bundle.name == sabb_name)
-
-		bundle_wise_batch_nos = frappe._dict({})
-		for bundle_name, batch_no, use_batchwise_valuation, qty, stock_value_difference in query.run():
-			bundle_wise_batch_nos.setdefault(bundle_name, []).append(
-				[batch_no.upper(), use_batchwise_valuation, qty, stock_value_difference]
-			)
-
-		return bundle_wise_batch_nos
+		return [
+			[batch_no.upper(), use_batchwise_valuation, qty, stock_value_difference]
+			for batch_no, use_batchwise_valuation, qty, stock_value_difference in rows
+		]
 
 	def _get_item_query(self) -> str:
 		item_table = frappe.qb.DocType("Item")
@@ -1219,6 +1414,7 @@ class FIFOSlots:
 			"item_group",
 			"has_serial_no",
 			"has_batch_no",
+			"valuation_method",
 		)
 
 		item = self._apply_filter(item, item_table, "item_code")
@@ -1274,3 +1470,8 @@ class FIFOSlots:
 			)
 			if sr_item and sr_item.qty and sr_item.current_qty:
 				self.stock_reco_voucher_wise_count[row.voucher_detail_no] = sr_item.current_qty
+	def _get_bundle_wise_details(self, stock_ledger_entries: list | None) -> tuple[dict, dict]:
+		if stock_ledger_entries is not None:
+			return frappe._dict({}), frappe._dict({})
+
+		return self._get_bundle_wise_serial_nos(), self._get_bundle_wise_batch_nos()

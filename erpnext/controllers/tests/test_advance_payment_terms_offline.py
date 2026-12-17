@@ -150,6 +150,7 @@ class TestOrderDatePaymentTerms(unittest.TestCase):
 			conversion_rate=1,
 		)
 		doc.get_payment_order_date = lambda: controller.AccountsController.get_payment_order_date(doc)
+		doc.set_term_outstanding = controller.AccountsController.set_term_outstanding.__get__(doc)
 		with patch.object(frappe, "db", Mock(get_value=Mock(return_value=0))):
 			controller.AccountsController.set_payment_schedule(doc)
 		self.assertEqual(getdate(row.due_date), getdate("2026-11-09"))
@@ -167,6 +168,7 @@ class TestOrderDatePaymentTerms(unittest.TestCase):
 			conversion_rate=1,
 		)
 		doc.get_payment_order_date = lambda: controller.AccountsController.get_payment_order_date(doc)
+		doc.set_term_outstanding = controller.AccountsController.set_term_outstanding.__get__(doc)
 		with (
 			patch.object(frappe, "db", Mock(get_value=Mock(return_value=0))),
 			self.assertRaises(frappe.ValidationError),
@@ -239,6 +241,7 @@ class TestOrderDatePaymentTerms(unittest.TestCase):
 				)
 				for name in (
 					"set_payment_schedule",
+					"set_term_outstanding",
 					"get_payment_order_date",
 					"get_order_details",
 					"set_due_date",
@@ -247,7 +250,7 @@ class TestOrderDatePaymentTerms(unittest.TestCase):
 					"get_frozen_payment_terms",
 				):
 					method = getattr(controller.AccountsController, name)
-					doc[name] = lambda method=method: method(doc)
+					doc[name] = method.__get__(doc)
 				doc.validate_advance_entries = Mock()
 				doc.validate_payment_schedule_amount = Mock()
 				source = Document(transaction_date="2026-11-10", check_permission=Mock())

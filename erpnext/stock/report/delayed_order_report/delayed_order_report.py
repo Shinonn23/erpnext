@@ -2,13 +2,18 @@
 # For license information, please see license.txt
 
 
+import frappe
 from frappe import _
+from frappe.utils import flt, getdate
 
+from erpnext.accounts.report.utils import validate_date_range
 from erpnext.stock.report.delayed_item_report.delayed_item_report import DelayedItemReport
 from erpnext.stock.report.storage_location_utils import add_location_column, location_key
 
 
 def execute(filters=None):
+	validate_date_range(filters)
+
 	columns, data = [], []
 
 	columns, data = DelayedOrderReport(filters).run()

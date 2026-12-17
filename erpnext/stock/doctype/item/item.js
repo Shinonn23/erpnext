@@ -47,7 +47,17 @@ frappe.ui.form.on("Item", {
 		}
 	},
 
+	restrict_to_companies(frm) {
+		if (!frm.doc.restrict_to_companies) {
+			frm.set_value("allowed_companies", []);
+		}
+	},
+
 	setup: function (frm) {
+		frm.set_query("item_group", () => ({ filters: { is_group: 0 } }));
+		frm.set_query("allowed_companies", () => ({
+			query: "erpnext.stock.doctype.company_restriction.company_restriction.company_query",
+		}));
 		frm.add_fetch("attribute", "numeric_values", "numeric_values");
 		frm.add_fetch("attribute", "from_range", "from_range");
 		frm.add_fetch("attribute", "to_range", "to_range");
@@ -289,15 +299,16 @@ frappe.ui.form.on("Item", {
 		erpnext.item.render_item_prices(frm);
 
 		frm.add_custom_button(__("Duplicate"), function () {
-			var new_item = frappe.model.copy_doc(frm.doc);
-			// Duplicate item could have different name, causing "copy paste" error.
-			if (new_item.item_name === new_item.item_code) {
-				new_item.item_name = null;
-			}
-			if (new_item.item_code === new_item.description || new_item.item_code === new_item.description) {
-				new_item.description = null;
-			}
-			frappe.set_route("Form", "Item", new_item.name);
+			// frm.copy_doc skips link triggers, so stock_uom does not clear the copied UOMs
+			frm.copy_doc((new_item) => {
+				// Duplicate item could have different name, causing "copy paste" error.
+				if (new_item.item_name === new_item.item_code) {
+					new_item.item_name = null;
+				}
+				if (new_item.item_code === new_item.description) {
+					new_item.description = null;
+				}
+			});
 		}, __("Actions"), "Item");
 
 		const stock_exists = frm.doc.__onload && frm.doc.__onload.stock_exists ? 1 : 0;
@@ -330,6 +341,7 @@ frappe.ui.form.on("Item", {
 
 		frappe.call({
 			method: "erpnext.stock.doctype.item.item.get_asset_naming_series",
+			type: "GET",
 			callback: function (r) {
 				frm.set_value("is_stock_item", frm.doc.is_fixed_asset ? 0 : 1);
 				frm.events.set_asset_naming_series(frm, r.message);
@@ -992,10 +1004,7 @@ $.extend(erpnext.item, {
 			],
 		});
 
-		dialog.set_primary_action(__("Create"), function () {
-			var data = dialog.get_values();
-			if (!data) return;
-
+		dialog.set_primary_action(__("Create"), function (data) {
 			// call the server to make the variant
 			data.template = frm.doc.name;
 			frappe.call({
@@ -1334,15 +1343,13 @@ $.extend(erpnext.item, {
 			fields: fields,
 		});
 
-		d.set_primary_action(__("Create"), function () {
-			var args = d.get_values();
-			if (!args) return;
+		d.set_primary_action(__("Create"), function (args) {
 			frappe.call({
 				method: "erpnext.controllers.item_variant.get_variant",
 				btn: d.get_primary_btn(),
 				args: {
 					template: frm.doc.name,
-					args: d.get_values(),
+					args: args,
 				},
 				callback: function (r) {
 					// returns variant item
@@ -1369,7 +1376,7 @@ $.extend(erpnext.item, {
 							method: "erpnext.controllers.item_variant.create_variant",
 							args: {
 								item: frm.doc.name,
-								args: d.get_values(),
+								args: args,
 								use_template_image: args.use_template_image,
 							},
 							callback: function (r) {
@@ -1405,6 +1412,7 @@ $.extend(erpnext.item, {
 					var term = e.target.value;
 					frappe.call({
 						method: "erpnext.stock.doctype.item.item.get_item_attribute",
+						type: "GET",
 						args: {
 							parent: i,
 							attribute_value: term,
@@ -1474,6 +1482,7 @@ frappe.ui.form.on("UOM Conversion Detail", {
 		if (row.uom) {
 			frappe.call({
 				method: "erpnext.stock.doctype.item.item.get_uom_conv_factor",
+				type: "GET",
 				args: {
 					uom: row.uom,
 					stock_uom: frm.doc.stock_uom,
@@ -1510,7 +1519,7 @@ frappe.tour["Item"] = [
 	},
 	{
 		fieldname: "include_item_in_manufacturing",
-		title: "Include Item in Manufacturing",
+		title: __("Include Item in Manufacturing"),
 		description: __(
 			"This is for raw material Items that'll be used to create finished goods. If the Item is an additional service like 'washing' that'll be used in the BOM, keep this unchecked."
 		),

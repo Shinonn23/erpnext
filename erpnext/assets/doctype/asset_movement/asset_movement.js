@@ -75,7 +75,7 @@ function hidden_movement_values(frm, row) {
 		to_employee: frm.doc.purpose === "Transfer" ? row.from_employee || null : null,
 		target_department: null,
 	};
-	if (!frm.doc.is_borrowing_transaction && !frm.doc.borrowing) {
+	if (!frm.doc.is_borrowing_transaction && !frm.doc.borrowing && (row.asset || !row.service_equipment)) {
 		for (const fieldname of ["source_location", "target_location"]) {
 			if (!shown.has(fieldname)) values[fieldname] = null;
 		}

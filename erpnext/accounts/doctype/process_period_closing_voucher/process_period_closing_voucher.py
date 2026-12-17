@@ -16,6 +16,7 @@ from erpnext.accounts.doctype.account_closing_balance.account_closing_balance im
 from erpnext.accounts.doctype.period_closing_voucher.period_closing_voucher import (
 	get_gl_entry_dimension_fields,
 )
+from erpnext.accounts.doctype.period_closing_voucher.period_closing_voucher import has_balance
 
 
 class ProcessPeriodClosingVoucher(Document):
@@ -44,8 +45,40 @@ class ProcessPeriodClosingVoucher(Document):
 		self.db_set("status", "Cancelled")
 
 	def validate(self):
+		self.validate_parent_pcv()
+		if frappe.db.get_value(
+			self.doctype,
+			{"parent_pcv": self.parent_pcv, "docstatus": ["!=", 2], "name": ["!=", self.name]},
+			for_update=True,
+		):
+			frappe.throw(_("A Process Period Closing Voucher already exists for {0}").format(self.parent_pcv))
+
 		self.status = "Queued"
 		self.populate_processing_tables()
+
+	def validate_processing(self, statuses):
+		if self.docstatus != 1:
+			frappe.throw(_("Process Period Closing Voucher must be submitted before processing"))
+
+		if self.status not in statuses:
+			return False
+
+		self.validate_parent_pcv()
+		return True
+
+	def validate_parent_pcv(self):
+		pcv = frappe.get_doc("Period Closing Voucher", self.parent_pcv)
+		if pcv.docstatus != 1:
+			frappe.throw(_("Period Closing Voucher {0} must be submitted before processing").format(pcv.name))
+
+		if (
+			pcv.gle_processing_status == "Completed"
+			or frappe.db.exists(
+				"GL Entry", {"voucher_type": pcv.doctype, "voucher_no": pcv.name, "is_cancelled": 0}
+			)
+			or frappe.db.exists("Account Closing Balance", {"period_closing_voucher": pcv.name})
+		):
+			frappe.throw(_("Period Closing Voucher {0} has already been processed").format(pcv.name))
 
 	def populate_processing_tables(self):
 		self.generate_pcv_dates()
@@ -140,13 +173,17 @@ def start_pcv_processing(docname: str):
 	# checked before the status is read: otherwise an unentitled caller learns it from whether this throws.
 	frappe.has_permission("Process Period Closing Voucher", "write", doc=docname, throw=True)
 
-	if frappe.db.get_value("Process Period Closing Voucher", docname, "status") in ["Queued", "Running"]:
+	if frappe.get_lazy_doc("Process Period Closing Voucher", docname).validate_processing(
+		["Queued", "Running"]
+	):
 		initialize_parallel_threads(docname)
 
 
 @frappe.whitelist(methods=["POST"])
 def pause_pcv_processing(docname: str):
 	frappe.has_permission("Process Period Closing Voucher", ptype="write", doc=docname, throw=True)
+	if not frappe.get_lazy_doc("Process Period Closing Voucher", docname).validate_processing(["Running"]):
+		return
 
 	ppcv = qb.DocType("Process Period Closing Voucher")
 	qb.update(ppcv).set(ppcv.status, "Paused").where(ppcv.name.eq(docname)).run()
@@ -164,13 +201,15 @@ def pause_pcv_processing(docname: str):
 @frappe.whitelist(methods=["POST"])
 def cancel_pcv_processing(docname: str):
 	frappe.has_permission("Process Period Closing Voucher", ptype="cancel", doc=docname, throw=True)
+	if frappe.db.get_value("Process Period Closing Voucher", docname, "docstatus") != 2:
+		frappe.throw(_("Cancel the Process Period Closing Voucher document to stop processing"))
 
 	ppcv = qb.DocType("Process Period Closing Voucher")
 	qb.update(ppcv).set(ppcv.status, "Cancelled").where(ppcv.name.eq(docname)).run()
 
 	if queued_dates := frappe.db.get_all(
 		"Process Period Closing Voucher Detail",
-		filters={"parent": docname, "status": "Queued"},
+		filters={"parent": docname, "status": ["in", ["Queued", "Running", "Paused"]]},
 		pluck="name",
 	):
 		ppcvd = qb.DocType("Process Period Closing Voucher Detail")
@@ -180,6 +219,10 @@ def cancel_pcv_processing(docname: str):
 @frappe.whitelist(methods=["POST"])
 def resume_pcv_processing(docname: str):
 	frappe.has_permission("Process Period Closing Voucher", ptype="write", doc=docname, throw=True)
+	if not frappe.get_lazy_doc("Process Period Closing Voucher", docname).validate_processing(
+		["Paused", "Running"]
+	):
+		return
 
 	ppcv = qb.DocType("Process Period Closing Voucher")
 	qb.update(ppcv).set(ppcv.status, "Running").where(ppcv.name.eq(docname)).run()
@@ -201,6 +244,8 @@ def resume_pcv_processing(docname: str):
 def schedule_next_date(docname: str):
 	# marks a row Running and enqueues a long job, so it needs the same write check as the sibling controls
 	frappe.has_permission("Process Period Closing Voucher", ptype="write", doc=docname, throw=True)
+	if not frappe.get_lazy_doc("Process Period Closing Voucher", docname).validate_processing(["Running"]):
+		return
 
 	timeout = frappe.db.get_single_value("Accounts Settings", "pcv_job_timeout") or 3600
 	ppcvd = qb.DocType("Process Period Closing Voucher Detail")
@@ -387,6 +432,9 @@ def get_daily_closing_balances(company, date, report_type, parentfield, dimensio
 
 
 def process_individual_date(docname: str, row_name, date, report_type, parentfield):
+	if not frappe.get_lazy_doc("Process Period Closing Voucher", docname).validate_processing(["Running"]):
+		return
+
 	current_date_status = frappe.db.get_value(
 		"Process Period Closing Voucher Detail",
 		row_name,

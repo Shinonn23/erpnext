@@ -28,17 +28,20 @@ frappe.ui.form.on("Plaid Settings", {
 							__("Bank Transaction")
 						);
 
-						frappe.msgprint({
-							title: __("Sync Started"),
-							message: __(
-								"The sync has started in the background, please check the {0} list for new records.",
-								[bank_transaction_link]
-							),
-							alert: 1,
-						});
-					},
-				});
-			}).addClass("btn-primary");
+							frappe.msgprint({
+								title: __("Sync Started"),
+								message: __(
+									"The sync has started in the background, please check the {0} list for new records.",
+									[bank_transaction_link]
+								),
+								alert: 1,
+							});
+						},
+					});
+				},
+				null,
+				"primary"
+			);
 		}
 	},
 });

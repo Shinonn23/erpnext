@@ -130,6 +130,8 @@
   "valuation_method",
   "column_break_32",
   "stock_adjustment_account",
+  "default_purchase_price_variance_account",
+  "default_manufacturing_variance_account",
   "demo_consumable_expense_account",
   "stock_received_but_not_billed",
   "free_goods_cost_clearing_account",
@@ -521,6 +523,26 @@
    "label": "Stock Adjustment Account",
    "no_copy": 1,
    "options": "Account"
+  },
+  {
+   "description": "Used for items valued at Standard Cost: the difference between the purchase price and the standard rate is booked here.",
+   "fieldname": "default_purchase_price_variance_account",
+   "fieldtype": "Link",
+   "ignore_user_permissions": 1,
+   "label": "Default Purchase Price Variance Account",
+   "no_copy": 1,
+   "options": "Account",
+   "show_description_on_click": 1
+  },
+  {
+   "description": "For Standard Cost items: the Manufacture/Repack consumed cost vs standard rate difference is booked here.",
+   "fieldname": "default_manufacturing_variance_account",
+   "fieldtype": "Link",
+   "ignore_user_permissions": 1,
+   "label": "Default Manufacturing Variance Account",
+   "no_copy": 1,
+   "options": "Account",
+   "show_description_on_click": 1
   },
   {
    "fieldname": "demo_consumable_expense_account",
@@ -1134,7 +1156,7 @@
  "image_field": "company_logo",
  "is_tree": 1,
  "links": [],
- "modified": "2026-11-08 12:00:00.000000",
+ "modified": "2026-11-27 10:00:00.000000",
  "modified_by": "Administrator",
  "module": "Setup",
  "name": "Company",

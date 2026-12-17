@@ -147,3 +147,31 @@ def get_active_vouchers_for_period(filters: dict | None = None) -> list[dict]:
 		uniq_vouchers.extend(pl_vouchers)
 
 	return uniq_vouchers
+
+
+def get_submitted_vouchers(voucher_type: str, names: set) -> set:
+	dt = qb.DocType(voucher_type)
+	return set(
+		qb.from_(dt).select(dt.name).where(dt.docstatus.eq(1) & dt.name.isin(list(names))).run(pluck=True)
+	)
+
+
+
+def get_ledger_vouchers(ledger, is_active, voucher_type, voucher_no, filters: dict) -> list[dict]:
+	"""Return distinct vouchers referenced by the given type/number fields of active ledger rows."""
+	return (
+		qb.from_(ledger)
+		.select(voucher_type.as_("voucher_type"), voucher_no.as_("voucher_no"))
+		.distinct()
+		.where(
+			is_active
+			& ledger.company.eq(filters.company)
+			& ledger.posting_date[filters.from_date : filters.to_date]
+			& voucher_type.notnull()
+			& voucher_type.ne("")
+			& voucher_no.notnull()
+			& voucher_no.ne("")
+		)
+		.where(Criterion.all(build_query_filters(filters, voucher_no)))
+		.run(as_dict=True)
+	)

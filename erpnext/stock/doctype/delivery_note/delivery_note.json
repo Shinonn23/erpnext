@@ -947,6 +947,7 @@
    "fieldname": "driver",
    "fieldtype": "Link",
    "label": "Driver",
+   "no_copy": 1,
    "options": "Driver",
    "print_hide": 1
   },
@@ -955,6 +956,7 @@
    "fieldtype": "Data",
    "in_global_search": 1,
    "label": "Transport Receipt No",
+   "no_copy": 1,
    "oldfieldname": "lr_no",
    "oldfieldtype": "Data",
    "print_hide": 1,
@@ -965,6 +967,7 @@
    "fieldname": "vehicle_no",
    "fieldtype": "Data",
    "label": "Vehicle No",
+   "no_copy": 1,
    "print_hide": 1
   },
   {
@@ -986,6 +989,7 @@
    "fieldname": "driver_name",
    "fieldtype": "Data",
    "label": "Driver Name",
+   "no_copy": 1,
    "print_hide": 1
   },
   {
@@ -993,6 +997,7 @@
    "fieldname": "lr_date",
    "fieldtype": "Date",
    "label": "Transport Receipt Date",
+   "no_copy": 1,
    "oldfieldname": "lr_date",
    "oldfieldtype": "Date",
    "print_hide": 1,
@@ -1218,8 +1223,6 @@
    "width": "50%"
   },
   {
-   "fetch_from": "sales_partner.commission_rate",
-   "fetch_if_empty": 1,
    "fieldname": "commission_rate",
    "fieldtype": "Float",
    "label": "Commission Rate (%)",
@@ -1270,7 +1273,8 @@
    "fieldname": "inter_company_reference",
    "fieldtype": "Link",
    "label": "Inter Company Reference",
-   "options": "Purchase Receipt"
+   "options": "Purchase Receipt",
+   "search_index": 1
   },
   {
    "fieldname": "borrowing",
@@ -1487,6 +1491,7 @@
    "fieldname": "delivery_trip",
    "fieldtype": "Link",
    "label": "Delivery Trip",
+   "no_copy": 1,
    "options": "Delivery Trip",
    "print_hide": 1
   },
@@ -1782,7 +1787,7 @@
  "idx": 146,
  "is_submittable": 1,
  "links": [],
- "modified": "2026-11-20 23:48:19.662469",
+ "modified": "2026-12-11 13:00:00.000000",
  "modified_by": "Administrator",
  "module": "Stock",
  "name": "Delivery Note",

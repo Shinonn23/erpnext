@@ -28,6 +28,7 @@ frappe.ui.form.on("Request for Quotation", {
 				is_group: 0,
 			},
 		}));
+		frm.set_query("supplier", "suppliers", () => erpnext.queries.supplier(frm.doc));
 
 		frm.set_indicator_formatter("item_code", function (doc) {
 			return !doc.qty && frm.doc.has_unit_price_items ? "yellow" : "";
@@ -336,9 +337,11 @@ frappe.ui.form.on("Request for Quotation Supplier", {
 		var d = locals[cdt][cdn];
 		frappe.call({
 			method: "erpnext.accounts.party.get_party_details",
+			type: "QUERY",
 			args: {
 				party: d.supplier,
 				party_type: "Supplier",
+				company: frm.doc.company,
 			},
 			callback: function (r) {
 				if (r.message) {
@@ -491,6 +494,7 @@ erpnext.buying.RequestforQuotationController = class RequestforQuotationControll
 							frappe
 								.call({
 									method: "erpnext.buying.doctype.request_for_quotation.request_for_quotation.get_supplier_tag",
+									type: "GET",
 								})
 								.then((r) => {
 									dialog.set_df_property("tag", "options", r.message);

@@ -46,21 +46,32 @@ def get_data(filters):
 
 def get_filter_conditions(filters):
 	filter_conditions = [
-		["Serial and Batch Bundle", "docstatus", "=", 1],
-		["Serial and Batch Bundle", "is_cancelled", "=", 0],
+		["Serial and Batch Entry", "docstatus", "=", 1],
+		["Serial and Batch Entry", "is_cancelled", "=", 0],
 	]
+
+	# show reserving bundles only when asked for
+	if not filters.get("voucher_type"):
+		filter_conditions.append(
+			["Serial and Batch Bundle", "voucher_type", "not in", RESERVING_VOUCHER_TYPES]
+		)
 
 	for field in ["voucher_type", "voucher_no", "item_code", "warehouse", "company"]:
 		if filters.get(field):
-			if field == "voucher_no":
+			if field == "warehouse":
+				filter_conditions.append(
+					["Serial and Batch Entry", field, "descendants of (inclusive)", filters.get(field)]
+				)
+			elif field == "voucher_no":
 				filter_conditions.append(["Serial and Batch Bundle", field, "in", filters.get(field)])
 			else:
-				filter_conditions.append(["Serial and Batch Bundle", field, "=", filters.get(field)])
+				doctype = "Serial and Batch Entry" if field == "item_code" else "Serial and Batch Bundle"
+				filter_conditions.append([doctype, field, "=", filters.get(field)])
 
 	if filters.get("from_date") and filters.get("to_date"):
 		filter_conditions.append(
 			[
-				"Serial and Batch Bundle",
+				"Serial and Batch Entry",
 				"posting_datetime",
 				"between",
 				[filters.get("from_date"), filters.get("to_date")],
@@ -141,7 +152,7 @@ def get_columns(filters, data):
 			]
 		)
 
-	if not filters.get("warehouse"):
+	if not filters.get("warehouse") or frappe.get_cached_value("Warehouse", filters.warehouse, "is_group"):
 		columns.append(
 			{
 				"label": _("Warehouse"),
@@ -164,15 +175,11 @@ def get_columns(filters, data):
 		)
 
 	if not item_details or item_details.get("has_batch_no"):
-		columns.extend(
-			[
-				{"label": _("Batch No"), "fieldname": "batch_no", "fieldtype": "Data", "width": 120},
-				{"label": _("Batch Qty"), "fieldname": "qty", "fieldtype": "Float", "width": 120},
-			]
-		)
+		columns.append({"label": _("Batch No"), "fieldname": "batch_no", "fieldtype": "Data", "width": 120})
 
 	columns.extend(
 		[
+			{"label": _("Qty"), "fieldname": "qty", "fieldtype": "Float", "width": 120},
 			{"label": _("Incoming Rate"), "fieldname": "incoming_rate", "fieldtype": "Float", "width": 120},
 			{
 				"label": _("Change in Stock Value"),
@@ -205,7 +212,13 @@ def get_voucher_type(doctype, txt, searchfield, start, page_len, filters):
 
 @frappe.whitelist()
 @frappe.validate_and_sanitize_search_inputs
-def get_serial_nos(doctype, txt, searchfield, start, page_len, filters):
+def get_serial_nos(doctype: str, txt: str, searchfield: str, start: int, page_len: int, filters: dict):
+	if not has_filter_scope(filters):
+		return []
+
+	if not frappe.has_permission("Serial No", "select"):
+		return []
+
 	query_filters = {}
 
 	if txt:
@@ -214,7 +227,12 @@ def get_serial_nos(doctype, txt, searchfield, start, page_len, filters):
 	if filters.get("voucher_no"):
 		serial_batch_bundle = frappe.get_cached_value(
 			"Serial and Batch Bundle",
-			{"voucher_no": ("in", filters.get("voucher_no")), "docstatus": 1, "is_cancelled": 0},
+			{
+				"voucher_type": filters["voucher_type"],
+				"voucher_no": ("in", filters.get("voucher_no")),
+				"docstatus": 1,
+				"is_cancelled": 0,
+			},
 			"name",
 		)
 
@@ -228,12 +246,18 @@ def get_serial_nos(doctype, txt, searchfield, start, page_len, filters):
 
 	else:
 		query_filters["item_code"] = filters.get("item_code")
-		return frappe.get_all("Serial No", filters=query_filters, as_list=True)
+		return frappe.get_list("Serial No", filters=query_filters, as_list=True)
 
 
 @frappe.whitelist()
 @frappe.validate_and_sanitize_search_inputs
-def get_batch_nos(doctype, txt, searchfield, start, page_len, filters):
+def get_batch_nos(doctype: str, txt: str, searchfield: str, start: int, page_len: int, filters: dict):
+	if not has_filter_scope(filters):
+		return []
+
+	if not frappe.has_permission("Batch", "select"):
+		return []
+
 	query_filters = {}
 
 	if filters.get("voucher_no") and txt:
@@ -242,7 +266,12 @@ def get_batch_nos(doctype, txt, searchfield, start, page_len, filters):
 	if filters.get("voucher_no"):
 		serial_batch_bundle = frappe.get_cached_value(
 			"Serial and Batch Bundle",
-			{"voucher_no": ("in", filters.get("voucher_no")), "docstatus": 1, "is_cancelled": 0},
+			{
+				"voucher_type": filters["voucher_type"],
+				"voucher_no": ("in", filters.get("voucher_no")),
+				"docstatus": 1,
+				"is_cancelled": 0,
+			},
 			"name",
 		)
 
@@ -259,4 +288,26 @@ def get_batch_nos(doctype, txt, searchfield, start, page_len, filters):
 			query_filters["name"] = ["like", f"%{txt}%"]
 
 		query_filters["item"] = filters.get("item_code")
-		return frappe.get_all("Batch", filters=query_filters, as_list=True)
+		return frappe.get_list("Batch", filters=query_filters, as_list=True)
+
+
+def has_filter_scope(filters):
+	if not filters.get("item_code") and not filters.get("voucher_no"):
+		return False
+
+	if filters.get("voucher_no") and not filters.get("voucher_type"):
+		return False
+
+	voucher_nos = filters.get("voucher_no") or []
+	if isinstance(voucher_nos, str):
+		voucher_nos = [voucher_nos]
+
+	for voucher_no in voucher_nos:
+		frappe.has_permission(filters["voucher_type"], "read", voucher_no, throw=True)
+
+	if filters.get("item_code"):
+		frappe.has_permission("Item", "read", filters["item_code"], throw=True)
+
+	return True
+
+from erpnext.stock.serial_batch_bundle import RESERVING_VOUCHER_TYPES

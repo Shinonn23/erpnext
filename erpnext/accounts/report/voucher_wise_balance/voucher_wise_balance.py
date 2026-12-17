@@ -8,8 +8,17 @@ from pypika.terms import ExistsCriterion
 
 from erpnext.accounts.report.dimension_filters import get_dimension_filters
 
+from erpnext.accounts.report.trial_balance.trial_balance import validate_company_permission
+from erpnext.accounts.report.utils import validate_date_range
+
 
 def execute(filters=None):
+	validate_date_range(filters)
+
+	if not (filters or {}).get("company"):
+		frappe.throw(_("{0} is mandatory").format(_("Company")))
+	validate_company_permission(filters.company)
+
 	columns = get_columns()
 	data = get_data(filters)
 	return columns, data
@@ -52,19 +61,20 @@ def get_data(filters):
 	gle = frappe.qb.DocType("GL Entry")
 	query = (
 		frappe.qb.from_(gle)
-		.select(gle.voucher_type, gle.voucher_no, Sum(gle.debit).as_("debit"), Sum(gle.credit).as_("credit"))
+		.select(
+			gle.voucher_type,
+			gle.voucher_no,
+			Sum(gle.debit).as_("debit"),
+			Sum(gle.credit).as_("credit"),
+		)
 		.where(gle.is_cancelled == 0)
 		.groupby(gle.company, gle.voucher_type, gle.voucher_no)
 	)
-	query = apply_filters(query, filters, gle)
-	gl_entries = query.run(as_dict=True)
-	unmatched = [entry for entry in gl_entries if entry.debit != entry.credit]
-	return unmatched
+	return apply_filters(query, filters, gle).run(as_dict=True)
 
 
 def apply_filters(query, filters, gle):
-	if filters.get("company"):
-		query = query.where(gle.company == filters.company)
+	query = query.where(gle.company == filters.company)
 	if filters.get("voucher_type"):
 		query = query.where(gle.voucher_type == filters.voucher_type)
 	if filters.get("from_date"):

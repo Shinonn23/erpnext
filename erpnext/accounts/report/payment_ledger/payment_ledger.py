@@ -14,6 +14,7 @@ from erpnext.accounts.doctype.accounting_dimension.accounting_dimension import (
 )
 from erpnext.accounts.ledger_permissions import check_ledger_voucher_permissions
 from erpnext.accounts.report.dimension_filters import apply_dimension_filters
+from erpnext.accounts.report.utils import validate_date_range
 
 
 class PaymentLedger:
@@ -200,7 +201,13 @@ class PaymentLedger:
 			)
 		)
 		self.columns.append(
-			dict(label=_("Party"), fieldname="party", fieldtype="data", options=options, width="100")
+			dict(
+				label=_("Party"),
+				fieldname="party",
+				fieldtype="Dynamic Link",
+				options="party_type",
+				width="100",
+			)
 		)
 		self.columns.append(
 			dict(
@@ -276,4 +283,6 @@ class PaymentLedger:
 
 
 def execute(filters=None):
+	validate_date_range(filters, "period_start_date", "period_end_date")
+
 	return PaymentLedger(filters).run()

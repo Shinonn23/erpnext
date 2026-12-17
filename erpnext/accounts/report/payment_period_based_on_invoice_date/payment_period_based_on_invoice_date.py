@@ -4,18 +4,24 @@
 
 import frappe
 from frappe import _, qb
+from frappe.core.doctype.user_permission.user_permission import get_user_permissions
+from frappe.permissions import get_allowed_docs_for_doctype
 from frappe.query_builder import Criterion
-from frappe.query_builder.functions import Abs
-from frappe.utils import flt, getdate
+from frappe.query_builder.terms import ValueWrapper
+from frappe.utils import getdate
 
 from erpnext.accounts.doctype.accounting_dimension.accounting_dimension import (
 	company_uses_profit_and_loss_dimensions,
 )
 from erpnext.accounts.report.accounts_receivable.accounts_receivable import ReceivablePayableReport
 from erpnext.accounts.report.dimension_filters import apply_dimension_filters
+from erpnext.accounts.report.utils import validate_date_range
+from erpnext.accounts.utils import build_qb_match_conditions
 
 
 def execute(filters=None):
+	validate_date_range(filters)
+
 	if not filters:
 		filters = {}
 
@@ -25,7 +31,12 @@ def execute(filters=None):
 	entries = get_entries(filters)
 	invoice_details = get_invoice_posting_date_map(filters)
 
-	report = ReceivablePayableReport(filters)
+	# Only four range columns are defined (range1-range4, the last being "90 Above").
+	# Three thresholds yield exactly four buckets, so payments more than 90 days after
+	# the invoice land in range4 instead of an unread range5.
+	report_filters = frappe._dict(filters)
+	report_filters.range = "30, 60, 90"
+	report = ReceivablePayableReport(report_filters)
 
 	data = []
 	for d in entries:
@@ -144,12 +155,14 @@ def get_conditions(filters):
 	conditions = []
 
 	conditions.append(ple.delinked.eq(0))
+	conditions.append(ple.voucher_type.isin(["Payment Entry", "Journal Entry"]))
 	if filters.payment_type == _("Outgoing"):
-		conditions.append(ple.party_type.eq("Supplier"))
+		party_type = "Supplier"
 		conditions.append(ple.against_voucher_type.eq("Purchase Invoice"))
 	else:
-		conditions.append(ple.party_type.eq("Customer"))
+		party_type = "Customer"
 		conditions.append(ple.against_voucher_type.eq("Sales Invoice"))
+	conditions.append(ple.party_type.eq(party_type))
 
 	if filters.party:
 		conditions.append(ple.party.eq(filters.party))
@@ -163,7 +176,17 @@ def get_conditions(filters):
 	if filters.get("company"):
 		conditions.append(ple.company.eq(filters.get("company")))
 
+	conditions.extend(build_qb_match_conditions("Payment Ledger Entry"))
+	if allowed_parties := get_allowed_parties(party_type):
+		conditions.append(ple.party.isin(allowed_parties))
+
 	return conditions
+
+
+def get_allowed_parties(party_type: str) -> list[str] | None:
+	"""Parties the user is restricted to; the party is a dynamic link, which match conditions skip."""
+	party_permissions = get_user_permissions().get(party_type, [])
+	return get_allowed_docs_for_doctype(party_permissions, "Payment Ledger Entry") or None
 
 
 def get_entries(filters):
@@ -178,7 +201,8 @@ def get_entries(filters):
 			ple.party_type,
 			ple.party,
 			ple.posting_date,
-			Abs(ple.amount).as_("amount"),
+			# a payment reduces the invoice's outstanding, a refund adds to it
+			(ple.amount * -1).as_("amount"),
 			ple.remarks,
 			ple.against_voucher_no,
 		)

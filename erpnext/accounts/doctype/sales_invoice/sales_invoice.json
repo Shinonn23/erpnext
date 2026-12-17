@@ -1692,6 +1692,7 @@
    "hide_days": 1,
    "hide_seconds": 1,
    "label": "Inter Company Invoice Reference",
+   "no_copy": 1,
    "options": "Purchase Invoice",
    "read_only": 1,
    "search_index": 1
@@ -1861,8 +1862,6 @@
    "width": "50%"
   },
   {
-   "fetch_from": "sales_partner.commission_rate",
-   "fetch_if_empty": 1,
    "fieldname": "commission_rate",
    "fieldtype": "Float",
    "hide_days": 1,

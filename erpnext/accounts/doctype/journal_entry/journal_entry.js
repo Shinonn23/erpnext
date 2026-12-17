@@ -197,6 +197,7 @@ frappe.ui.form.on("Journal Entry", {
 					company: args.company,
 				},
 				method: "erpnext.accounts.doctype.journal_entry.journal_entry.make_inter_company_journal_entry",
+				type: "GET",
 				callback: function (r) {
 					if (r.message) {
 						var doc = frappe.model.sync(r.message)[0];
@@ -214,6 +215,7 @@ frappe.ui.form.on("Journal Entry", {
 
 	posting_date: function (frm) {
 		if (!frm.doc.multi_currency || !frm.doc.posting_date) return;
+		if (frm.doc.voucher_type === "Exchange Gain Or Loss") return;
 
 		$.each(frm.doc.accounts || [], function (i, row) {
 			erpnext.journal_entry.set_exchange_rate(frm, row.doctype, row.name);
@@ -422,6 +424,7 @@ erpnext.accounts.JournalEntry = class JournalEntry extends frappe.ui.form.Contro
 
 		return frappe.call({
 			method: "erpnext.accounts.doctype.journal_entry.journal_entry.get_outstanding",
+			type: "GET",
 			args: { args: args },
 			callback: function (r) {
 				if (r.message) {
@@ -442,6 +445,7 @@ erpnext.accounts.JournalEntry = class JournalEntry extends frappe.ui.form.Contro
 					row.account = d.account;
 					row.party = d.party;
 					row.party_type = d.party_type;
+					row.account_currency = d.account_currency;
 					row.exchange_rate = d.exchange_rate;
 				}
 			});
@@ -633,6 +637,7 @@ $.extend(erpnext.journal_entry, {
 		} else if (!row.exchange_rate || row.exchange_rate == 1 || row.account_type == "Bank") {
 			frappe.call({
 				method: "erpnext.accounts.doctype.journal_entry.journal_entry.get_exchange_rate",
+				type: "GET",
 				args: {
 					posting_date: frm.doc.posting_date,
 					account: row.account,
@@ -690,18 +695,26 @@ $.extend(erpnext.journal_entry, {
 			if (!frm.doc.posting_date) frappe.throw(__("Please select Posting Date first"));
 
 			d.account_type = null;
+			const { account_currency, exchange_rate } = d;
 			return frappe.call({
 				method: "erpnext.accounts.doctype.journal_entry.journal_entry.get_account_details_and_party_type",
+				type: "GET",
 				args: {
 					account,
 					date: frm.doc.posting_date,
 					company: frm.doc.company,
 					debit: flt(d.debit_in_account_currency),
 					credit: flt(d.credit_in_account_currency),
-					exchange_rate: d.exchange_rate,
 				},
 				callback: function (r) {
 					if (r.message && d.account === account && d.parent === frm.doc.name) {
+						// keep a set rate only while the currency stays the same
+						if (
+							r.message.account_currency == account_currency &&
+							![0, 1].includes(flt(exchange_rate))
+						) {
+							r.message.exchange_rate = exchange_rate;
+						}
 						$.extend(d, r.message);
 						erpnext.journal_entry.set_amount_on_last_row(frm, dt, dn);
 						erpnext.journal_entry.set_debit_credit_in_company_currency(frm, dt, dn);

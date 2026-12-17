@@ -45,11 +45,7 @@ frappe.ui.form.on("Purchase Order", {
 
 		frm.set_query("fg_item", "items", function () {
 			return {
-				filters: {
-					is_stock_item: 1,
-					is_sub_contracted_item: 1,
-					default_bom: ["!=", ""],
-				},
+				query: "erpnext.controllers.queries.subcontracted_item_query",
 			};
 		});
 	},
@@ -107,6 +103,7 @@ frappe.ui.form.on("Purchase Order", {
 				() => {
 					frm.call({
 						method: "erpnext.controllers.subcontracting_controller.get_materials_from_supplier",
+						type: "QUERY",
 						freeze: true,
 						freeze_message: __("Creating Stock Entry"),
 						args: {
@@ -151,6 +148,7 @@ frappe.ui.form.on("Purchase Order", {
 	get_subcontracting_boms_for_finished_goods: function (fg_item) {
 		return frappe.call({
 			method: "erpnext.subcontracting.doctype.subcontracting_bom.subcontracting_bom.get_subcontracting_boms_for_finished_goods",
+			type: "QUERY",
 			args: {
 				fg_items: fg_item,
 			},
@@ -160,6 +158,7 @@ frappe.ui.form.on("Purchase Order", {
 	get_subcontracting_boms_for_service_item: function (service_item) {
 		return frappe.call({
 			method: "erpnext.subcontracting.doctype.subcontracting_bom.subcontracting_bom.get_subcontracting_boms_for_service_item",
+			type: "QUERY",
 			args: {
 				service_item: service_item,
 			},
@@ -575,7 +574,7 @@ erpnext.buying.PurchaseOrderController = class PurchaseOrderController extends (
 					},
 					get_query_filters: {
 						docstatus: 1,
-						status: ["not in", ["Stopped", "Expired"]],
+						status: ["not in", ["Stopped", "Ordered", "Expired"]],
 					},
 					allow_child_item_selection: true,
 					child_fieldname: "items",
@@ -589,6 +588,7 @@ erpnext.buying.PurchaseOrderController = class PurchaseOrderController extends (
 			__("Update Rate as per Last Purchase"),
 			function () {
 				frappe.call({
+					type: "QUERY",
 					method: "get_last_purchase_rate",
 					doc: me.frm.doc,
 					callback: function (r, rt) {
@@ -611,6 +611,7 @@ erpnext.buying.PurchaseOrderController = class PurchaseOrderController extends (
 				}
 				frappe.call({
 					method: "erpnext.buying.utils.get_linked_material_requests",
+					type: "QUERY",
 					args: {
 						items: my_items,
 					},
@@ -714,8 +715,7 @@ erpnext.buying.PurchaseOrderController = class PurchaseOrderController extends (
 					reqd: 1,
 				},
 			],
-			primary_action: function () {
-				var data = d.get_values();
+			primary_action: function (data) {
 				let reason_for_hold = "Reason for hold: " + data.reason_for_hold;
 
 				frappe.call({

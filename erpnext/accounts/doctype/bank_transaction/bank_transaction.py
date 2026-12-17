@@ -5,9 +5,10 @@ import frappe
 from frappe import _
 from frappe.model.docstatus import DocStatus
 from frappe.model.document import Document
-from frappe.utils import flt, getdate
+from frappe.utils import flt, fmt_money, getdate
 
 
+# nosemgrep: frappe-semgrep-rules.rules.frappe-modifying-but-not-comitting-other-method -- set_status uses db_set once submitted or cancelled
 class BankTransaction(Document):
 	# begin: auto-generated types
 	# This code is auto-generated. Do not modify anything in this block.
@@ -56,6 +57,7 @@ class BankTransaction(Document):
 		self.db_set("status", "Cancelled")
 
 	def validate(self):
+		self.set_status()
 		self.validate_included_fee()
 		self.validate_duplicate_references()
 		self.validate_currency()
@@ -80,13 +82,14 @@ class BankTransaction(Document):
 					)
 
 	def set_status(self):
-		if self.docstatus == 2:
+		if self.docstatus.is_draft():
+			self.status = "Pending"
+		elif self.docstatus.is_cancelled():
 			self.db_set("status", "Cancelled")
-		elif self.docstatus == 1:
-			if self.unallocated_amount > 0:
-				self.db_set("status", "Unreconciled")
-			elif self.unallocated_amount <= 0:
-				self.db_set("status", "Reconciled")
+		elif self.unallocated_amount > 0:
+			self.db_set("status", "Unreconciled")
+		else:
+			self.db_set("status", "Reconciled")
 
 	def validate_duplicate_references(self):
 		"""Make sure the same voucher is not allocated twice within the same Bank Transaction"""
@@ -205,7 +208,12 @@ class BankTransaction(Document):
 			)
 
 			if allocable_amount < 0:
-				frappe.throw(_("Voucher {0} is over-allocated by {1}").format(allocable_amount))
+				frappe.throw(
+					_("Voucher {0} is over-allocated by {1}").format(
+						frappe.bold(payment_entry.payment_entry),
+						frappe.bold(fmt_money(abs(allocable_amount), currency=self.currency)),
+					)
+				)
 
 			if remaining_amount <= 0:
 				self.remove(payment_entry)
@@ -235,7 +243,7 @@ class BankTransaction(Document):
 
 	@frappe.whitelist()
 	def remove_payment_entries(self):
-		for payment_entry in self.payment_entries:
+		for payment_entry in list(self.payment_entries):
 			self.remove_payment_entry(payment_entry)
 
 		self.save()  # runs before_update_after_submit
@@ -365,7 +373,7 @@ def get_doctypes_for_bank_reconciliation():
 	return frappe.get_hooks("bank_reconciliation_doctypes")
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def unreconcile_transaction(transaction_name: str | int):
 	"""
 	Unreconcile an entire bank transaction - this does not handle individual entries but clears the entire transaction
@@ -394,7 +402,7 @@ def unreconcile_transaction(transaction_name: str | int):
 		frappe.get_doc(voucher["doctype"], voucher["name"]).cancel()
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def unreconcile_transaction_entry(bank_transaction_id: str | int, voucher_type: str, voucher_id: str | int):
 	"""
 	Removes a single payment entry from a bank transaction - for example only undoing one voucher instead of undoing the entire transaction

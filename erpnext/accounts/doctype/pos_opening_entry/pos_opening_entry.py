@@ -4,7 +4,7 @@
 
 import frappe
 from frappe import _
-from frappe.utils import cint, get_link_to_form
+from frappe.utils import cint, flt, get_link_to_form
 
 from erpnext.controllers.status_updater import StatusUpdater
 
@@ -39,6 +39,7 @@ class POSOpeningEntry(StatusUpdater):
 		self.validate_pos_profile_and_cashier()
 		self.check_open_pos_exists()
 		self.check_user_already_assigned()
+		self.validate_balance_details()
 		self.validate_payment_method_account()
 		self.set_status()
 

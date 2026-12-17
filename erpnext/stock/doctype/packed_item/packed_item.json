@@ -9,6 +9,7 @@
   "item_code",
   "item_name",
   "delivered_by_supplier",
+  "reserve_stock",
   "column_break_5",
   "description",
   "section_break_6",
@@ -39,13 +40,16 @@
   "projected_qty",
   "ordered_qty",
   "packed_qty",
+  "received_qty",
   "requested_qty",
   "column_break_16",
   "incoming_rate",
   "picked_qty",
   "page_break",
   "prevdoc_doctype",
-  "parent_detail_docname"
+  "parent_detail_docname",
+  "sales_order_packed_item",
+  "return_against_packed_item"
  ],
  "fields": [
   {
@@ -99,6 +103,7 @@
    "fieldname": "warehouse",
    "fieldtype": "Link",
    "label": "From Warehouse",
+   "mandatory_depends_on": "eval:doc.reserve_stock",
    "oldfieldname": "warehouse",
    "oldfieldtype": "Link",
    "options": "Warehouse"
@@ -214,6 +219,25 @@
    "search_index": 1
   },
   {
+   "fieldname": "sales_order_packed_item",
+   "fieldtype": "Data",
+   "hidden": 1,
+   "label": "Sales Order Packed Item",
+   "no_copy": 1,
+   "print_hide": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "return_against_packed_item",
+   "fieldtype": "Data",
+   "hidden": 1,
+   "label": "Return Against Packed Item",
+   "no_copy": 1,
+   "print_hide": 1,
+   "read_only": 1,
+   "search_index": 1
+  },
+  {
    "depends_on": "batch_no",
    "fieldname": "actual_batch_qty",
    "fieldtype": "Float",
@@ -271,6 +295,17 @@
    "read_only": 1
   },
   {
+   "default": "0",
+   "depends_on": "eval: doc.received_qty",
+   "fieldname": "received_qty",
+   "fieldtype": "Float",
+   "label": "Received Qty",
+   "no_copy": 1,
+   "non_negative": 1,
+   "print_hide": 1,
+   "read_only": 1
+  },
+  {
    "depends_on": "eval:doc.use_serial_batch_fields === 0 || doc.docstatus === 1",
    "fieldname": "serial_and_batch_bundle",
    "fieldtype": "Link",
@@ -315,6 +350,16 @@
    "non_negative": 1,
    "print_hide": 1,
    "read_only": 1
+  },
+  {
+   "default": "0",
+   "depends_on": "eval:parent.reserve_stock",
+   "fieldname": "reserve_stock",
+   "fieldtype": "Check",
+   "label": "Reserve Stock",
+   "no_copy": 1,
+   "print_hide": 1,
+   "report_hide": 1
   },
   {
    "fieldname": "inventory_dimension",

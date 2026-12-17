@@ -74,7 +74,9 @@
    "fieldname": "calendar_event",
    "fieldtype": "Link",
    "label": "Calendar Event",
-   "options": "Event"
+   "no_copy": 1,
+   "options": "Event",
+   "read_only": 1
   },
   {
    "fieldname": "col_br_2",
@@ -140,7 +142,7 @@
  ],
  "icon": "clipboard-clock",
  "links": [],
- "modified": "2026-07-20 02:00:00.000000",
+ "modified": "2026-12-12 21:48:18.124171",
  "modified_by": "Administrator",
  "module": "CRM",
  "name": "Appointment",
@@ -187,6 +189,7 @@
    "delete": 1,
    "email": 1,
    "export": 1,
+   "if_owner": 1,
    "print": 1,
    "read": 1,
    "report": 1,
