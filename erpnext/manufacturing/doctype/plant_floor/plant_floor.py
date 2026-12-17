@@ -2,6 +2,7 @@
 # For license information, please see license.txt
 
 import frappe
+from frappe import _
 from frappe.model.document import Document
 from frappe.query_builder import Order
 from frappe.query_builder.functions import Sum
@@ -198,6 +199,14 @@ def get_stock_details(warehouse, start=0, item_code=None, item_group=None):
 		query = query.where(bin_table.item_code == item_code)
 
 	if item_group:
-		query = query.where(item_table.item_group == item_group)
+		lft, rgt = frappe.db.get_value("Item Group", item_group, ["lft", "rgt"])
+		item_group_table = frappe.qb.DocType("Item Group")
+		query = query.where(
+			item_table.item_group.isin(
+				frappe.qb.from_(item_group_table)
+				.select(item_group_table.name)
+				.where((item_group_table.lft >= lft) & (item_group_table.rgt <= rgt))
+			)
+		)
 
 	return query.run(as_dict=True)

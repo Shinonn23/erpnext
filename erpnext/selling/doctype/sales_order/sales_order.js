@@ -19,6 +19,7 @@ frappe.ui.form.on("Sales Order", {
 			"Payment Entry": "Payment",
 			"Work Order": "Work Order",
 			"Production Plan": "Production Plan",
+			"Maintenance Schedule": "Maintenance Schedule",
 		};
 		frm.add_fetch("customer", "tax_id", "tax_id");
 
@@ -27,7 +28,10 @@ frappe.ui.form.on("Sales Order", {
 			let color;
 			if (!doc.qty && frm.doc.has_unit_price_items) {
 				color = "yellow";
-			} else if (doc.stock_qty - doc.delivered_qty <= doc.actual_qty) {
+			} else if (
+				flt(doc.stock_qty - doc.delivered_qty * doc.conversion_factor, precision("stock_qty", doc)) <=
+				doc.actual_qty
+			) {
 				color = "green";
 			} else {
 				color = "orange";
@@ -62,6 +66,11 @@ frappe.ui.form.on("Sales Order", {
 			frm.doc.items.forEach((d) => {
 				frappe.model.set_value(d.doctype, d.name, "delivery_date", frm.doc.delivery_date);
 			});
+		}
+	},
+	order_type(frm) {
+		if (frm.doc.order_type !== "Maintenance" && frm.doc.skip_delivery_note) {
+			frm.set_value("skip_delivery_note", 0);
 		}
 	},
 	transaction_date(frm) {
@@ -114,6 +123,7 @@ frappe.ui.form.on("Sales Order", {
 					() => frm.events.cancel_stock_reservation_entries(frm),
 					__("Stock Reservation")
 				);
+
 			}
 
 			if (
@@ -139,6 +149,7 @@ frappe.ui.form.on("Sales Order", {
 			if (frm.doc.docstatus === 0 && !frm.doc.is_subcontracted) {
 				frappe.call({
 					method: "erpnext.selling.doctype.sales_order.sales_order.get_stock_reservation_status",
+					type: "GET",
 					callback: function (r) {
 						if (!r.message) {
 							frm.set_value("reserve_stock", 0);
@@ -259,13 +270,19 @@ frappe.ui.form.on("Sales Order", {
 					default: frm.doc.set_warehouse,
 					get_query: () => {
 						return {
-							filters: [["Warehouse", "is_group", "!=", 1]],
+							filters: [
+								["Warehouse", "is_group", "!=", 1],
+								["Warehouse", "company", "=", frm.doc.company],
+							],
 						};
 					},
 					onchange: () => {
 						if (dialog.get_value("set_warehouse")) {
 							dialog.fields_dict.items.df.data.forEach((row) => {
-								row.warehouse = dialog.get_value("set_warehouse");
+								// a bundle component reserves in its packed row's warehouse
+								if (!row.is_packed_item) {
+									row.warehouse = dialog.get_value("set_warehouse");
+								}
 							});
 							dialog.fields_dict.items.grid.refresh();
 						}
@@ -293,12 +310,7 @@ frappe.ui.form.on("Sales Order", {
 						if (sales_order_item) {
 							frm.doc.items.forEach((item) => {
 								if (item.name === sales_order_item) {
-									let unreserved_qty =
-										(flt(item.stock_qty) -
-											(item.stock_reserved_qty
-												? flt(item.stock_reserved_qty)
-												: flt(item.delivered_qty) * flt(item.conversion_factor))) /
-										flt(item.conversion_factor);
+									let unreserved_qty = get_unreserved_qty(item);
 
 									if (unreserved_qty > 0) {
 										dialog.fields_dict.items.df.data.forEach((row) => {
@@ -313,6 +325,7 @@ frappe.ui.form.on("Sales Order", {
 										item_code: item.item_code,
 										warehouse: dialog.get_value("set_warehouse") || item.warehouse,
 										qty_to_reserve: Math.max(unreserved_qty, 0),
+										is_packed_item: 0,
 									});
 									dialog.fields_dict.items.grid.refresh();
 									dialog.set_value("add_item", undefined);
@@ -333,9 +346,8 @@ frappe.ui.form.on("Sales Order", {
 					fields: [
 						{
 							fieldname: "sales_order_item",
-							fieldtype: "Link",
-							label: __("Sales Order Item"),
-							options: "Sales Order Item",
+							fieldtype: "Data",
+							label: __("Item"),
 							reqd: 1,
 							in_list_view: 1,
 							get_query: () => {
@@ -379,9 +391,13 @@ frappe.ui.form.on("Sales Order", {
 							options: "Warehouse",
 							reqd: 1,
 							in_list_view: 1,
+							read_only_depends_on: "eval:doc.is_packed_item",
 							get_query: () => {
 								return {
-									filters: [["Warehouse", "is_group", "!=", 1]],
+									filters: [
+										["Warehouse", "is_group", "!=", 1],
+										["Warehouse", "company", "=", frm.doc.company],
+									],
 								};
 							},
 						},
@@ -391,6 +407,12 @@ frappe.ui.form.on("Sales Order", {
 							label: __("Qty"),
 							reqd: 1,
 							in_list_view: 1,
+						},
+						{
+							fieldname: "is_packed_item",
+							fieldtype: "Check",
+							label: __("Is Packed Item"),
+							hidden: 1,
 						},
 					],
 				},
@@ -424,12 +446,7 @@ frappe.ui.form.on("Sales Order", {
 
 		frm.doc.items.forEach((item) => {
 			if (item.reserve_stock) {
-				let unreserved_qty =
-					(flt(item.stock_qty) -
-						(item.stock_reserved_qty
-							? flt(item.stock_reserved_qty)
-							: flt(item.delivered_qty) * flt(item.conversion_factor))) /
-					flt(item.conversion_factor);
+				let unreserved_qty = get_unreserved_qty(item);
 
 				if (unreserved_qty > 0) {
 					dialog.fields_dict.items.df.data.push({
@@ -438,13 +455,41 @@ frappe.ui.form.on("Sales Order", {
 						item_code: item.item_code,
 						warehouse: item.warehouse,
 						qty_to_reserve: unreserved_qty,
+						is_packed_item: 0,
 					});
 				}
 			}
 		});
 
-		dialog.fields_dict.items.grid.refresh();
-		dialog.show();
+		frappe.call({
+			type: "QUERY",
+			doc: frm.doc,
+			method: "has_unreserved_stock",
+			args: {
+				table_name: "packed_items",
+			},
+			callback: (r) => {
+				if (r.message) {
+					frm.doc.packed_items.forEach((item) => {
+						if (item.reserve_stock && r.message[item.name]) {
+							const unreserved_qty = r.message[item.name];
+							if (unreserved_qty > 0) {
+								dialog.fields_dict.items.df.data.push({
+									__checked: 1,
+									sales_order_item: item.name,
+									item_code: item.item_code,
+									warehouse: item.warehouse,
+									qty_to_reserve: unreserved_qty,
+									is_packed_item: 1,
+								});
+							}
+						}
+					});
+				}
+				dialog.fields_dict.items.grid.refresh();
+				dialog.show();
+			},
+		});
 	},
 
 	cancel_stock_reservation_entries(frm) {
@@ -529,6 +574,7 @@ frappe.ui.form.on("Sales Order", {
 		frappe
 			.call({
 				method: "erpnext.stock.doctype.stock_reservation_entry.stock_reservation_entry.get_stock_reservation_entries_for_voucher",
+				type: "GET",
 				args: {
 					voucher_type: frm.doctype,
 					voucher_no: frm.docname,
@@ -774,6 +820,7 @@ frappe.ui.form.on("Sales Order", {
 	get_subcontracting_boms_for_finished_goods: function (fg_item) {
 		return frappe.call({
 			method: "erpnext.subcontracting.doctype.subcontracting_bom.subcontracting_bom.get_subcontracting_boms_for_finished_goods",
+			type: "QUERY",
 			args: {
 				fg_items: fg_item,
 			},
@@ -783,9 +830,18 @@ frappe.ui.form.on("Sales Order", {
 	get_subcontracting_boms_for_service_item: function (service_item) {
 		return frappe.call({
 			method: "erpnext.subcontracting.doctype.subcontracting_bom.subcontracting_bom.get_subcontracting_boms_for_service_item",
+			type: "QUERY",
 			args: {
 				service_item: service_item,
 			},
+		});
+	},
+
+	reserve_stock(frm) {
+		["items", "packed_items"].forEach((table) => {
+			(frm.doc[table] || []).forEach((row) => {
+				frappe.model.set_value(row.doctype, row.name, "reserve_stock", frm.doc.reserve_stock);
+			});
 		});
 	},
 });
@@ -859,6 +915,7 @@ frappe.ui.form.on("Sales Order Item", {
 		}
 
 		frappe.call({
+			type: "QUERY",
 			method: "get_delivery_schedule",
 			doc: frm.doc,
 			args: {
@@ -1001,7 +1058,7 @@ erpnext.selling.SalesOrderController = class SalesOrderController extends erpnex
 					}
 
 					if (doc.is_subcontracted) {
-						if (!doc.items.every((item) => item.qty == item.subcontracted_qty)) {
+						if (doc.items.some((item) => flt(item.subcontracted_qty) < flt(item.stock_qty))) {
 							this.frm.add_custom_button(
 								__("Subcontracting Inward Order"),
 								() => {
@@ -1137,28 +1194,18 @@ erpnext.selling.SalesOrderController = class SalesOrderController extends erpnex
 						this.frm.add_custom_button(__("Project"), () => this.make_project(), __("Create"));
 					}
 
-					if (
-						doc.docstatus === 1 &&
-						!doc.inter_company_order_reference &&
-						frappe.model.can_create("Purchase Order")
-					) {
-						let me = this;
-						let internal = me.frm.doc.is_internal_customer;
-						if (internal) {
-							let button_label =
-								me.frm.doc.company === me.frm.doc.represents_company
-									? __("Internal Purchase Order")
-									: __("Inter Company Purchase Order");
+					if (doc.docstatus === 1 && doc.is_internal_customer) {
+						let button_label =
+							doc.company === doc.represents_company
+								? __("Internal Purchase Order")
+								: __("Inter Company Purchase Order");
 
-							me.frm.add_custom_button(
-								button_label,
-								function () {
-									me.make_inter_company_order();
-								},
-								__("Create"),
-								"Purchase Order"
-							);
-						}
+						this.add_inter_company_button(
+							button_label,
+							"Purchase Order",
+							"sales_order_item",
+							() => this.make_inter_company_order()
+						);
 					}
 				}
 				// Payment Entry
@@ -1242,6 +1289,7 @@ erpnext.selling.SalesOrderController = class SalesOrderController extends erpnex
 		var me = this;
 		me.frm.call({
 			method: "erpnext.selling.doctype.sales_order.sales_order.get_work_order_items",
+			type: "GET",
 			args: {
 				sales_order: this.frm.docname,
 			},
@@ -1380,6 +1428,7 @@ erpnext.selling.SalesOrderController = class SalesOrderController extends erpnex
 		var me = this;
 		this.frm.call({
 			method: "erpnext.selling.doctype.sales_order.sales_order.get_work_order_items",
+			type: "GET",
 			args: {
 				sales_order: this.frm.docname,
 				for_raw_material_request: 1,
@@ -1455,8 +1504,7 @@ erpnext.selling.SalesOrderController = class SalesOrderController extends erpnex
 		var d = new frappe.ui.Dialog({
 			title: __("Items for Raw Material Request"),
 			fields: fields,
-			primary_action: function () {
-				var data = d.get_values();
+			primary_action: function (data) {
 				me.frm.call({
 					method: "erpnext.selling.doctype.sales_order.sales_order.make_raw_material_request",
 					args: {
@@ -1769,8 +1817,7 @@ erpnext.selling.SalesOrderController = class SalesOrderController extends erpnex
 					reqd: 1,
 				},
 			],
-			primary_action: function () {
-				var data = d.get_values();
+			primary_action: function (data) {
 				frappe.call({
 					method: "frappe.desk.form.utils.add_comment",
 					args: {
@@ -1827,4 +1874,15 @@ function prevent_past_delivery_dates(frm) {
 			minDate: new Date(frm.doc.transaction_date),
 		});
 	}
+}
+
+function get_unreserved_qty(item) {
+	// stock_reserved_qty is what is still reserved, so the delivered qty comes off as well
+	const unreserved_stock_qty =
+		flt(item.stock_qty) -
+		flt(item.delivered_qty) * flt(item.conversion_factor) -
+		flt(item.stock_reserved_qty);
+	// left unrounded so the server gets back the stock qty it computes itself
+	if (flt(unreserved_stock_qty, precision("stock_qty", item)) <= 0) return 0;
+	return unreserved_stock_qty / flt(item.conversion_factor);
 }

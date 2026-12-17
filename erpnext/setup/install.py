@@ -30,6 +30,7 @@ def after_install():
 	create_print_setting_custom_fields()
 	create_marketing_campaign_custom_fields()
 	create_address_and_contact_custom_fields()
+	setup_company_address_permissions()
 	create_custom_company_links()
 	add_all_roles_to("Administrator")
 	create_default_success_action()
@@ -43,7 +44,7 @@ def after_install():
 	update_pegged_currencies()
 	create_letter_head()
 	toggle_hidden_fields()
-	grant_address_read_to_accounts_manager()
+	# nosemgrep: frappe-semgrep-rules.rules.frappe-manual-commit -- after_install
 	frappe.db.commit()
 
 
@@ -160,6 +161,7 @@ def create_address_and_contact_custom_fields():
 					"fieldtype": "Check",
 					"default": "0",
 					"insert_after": "linked_with",
+					"permlevel": 1,
 				},
 			],
 			"Contact": [
@@ -172,6 +174,17 @@ def create_address_and_contact_custom_fields():
 			],
 		}
 	)
+
+
+def setup_company_address_permissions():
+	"""Only Accounts Manager and System Manager may mark an address as the company's own (permlevel 1)."""
+	from frappe.permissions import add_permission, update_permission_property
+
+	grant_address_read_to_accounts_manager()
+
+	for role in ("System Manager", "Accounts Manager"):
+		add_permission("Address", role, 1)
+		update_permission_property("Address", role, 1, "write", 1)
 
 
 def create_default_success_action():
@@ -370,12 +383,20 @@ def toggle_hidden_fields():
 		toggle_sales_discount_section,
 		toggle_subscription_sections,
 	)
+	from erpnext.selling.doctype.selling_settings.selling_settings import (
+		toggle_tracking_sales_commissions_section,
+		toggle_utm_analytics_section,
+	)
 
 	acc_settings = frappe.get_doc("Accounts Settings")
 	toggle_accounting_dimension_sections(not acc_settings.enable_accounting_dimensions)
 	toggle_sales_discount_section(not acc_settings.enable_discounts_and_margin)
 	toggle_subscription_sections(not acc_settings.enable_subscription)
 	toggle_loyalty_point_program_section(not acc_settings.enable_loyalty_point_program)
+
+	selling_settings = frappe.get_doc("Selling Settings")
+	toggle_tracking_sales_commissions_section(not selling_settings.enable_tracking_sales_commissions)
+	toggle_utm_analytics_section(not selling_settings.enable_utm)
 
 
 DEFAULT_ROLE_PROFILES = {
@@ -474,3 +495,18 @@ def after_app_uninstall(app_name=None):
 		disable_frappe_crm_data_synchronization_on_crm_uninstall()
 
 		frappe.db.commit()  # nosemgrep
+
+	if app_name == "mint":
+		delete_mint_rule_link_fields()
+		frappe.db.commit()  # nosemgrep
+
+
+def delete_mint_rule_link_fields():
+	# Mint leaves its rule link field on Bank Transaction after uninstall, breaking saves and list views
+	if frappe.db.exists("DocType", "Mint Bank Transaction Rule"):
+		return
+
+	for name in frappe.get_all(
+		"Custom Field", filters={"options": "Mint Bank Transaction Rule"}, pluck="name"
+	):
+		frappe.delete_doc("Custom Field", name, ignore_permissions=True)

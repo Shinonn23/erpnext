@@ -21,6 +21,7 @@ from erpnext.accounts.report.dimension_filters import (
 	apply_dimension_filters,
 	without_accounting_dimensions,
 )
+from erpnext.accounts.report.utils import validate_date_range
 
 TREE_DOCTYPES = frozenset(
 	["Customer Group", "Territory", "Supplier Group", "Sales Partner", "Sales Person", "Cost Center"]
@@ -57,6 +58,7 @@ class PartyLedgerSummaryReport:
 		return columns, data
 
 	def validate_filters(self):
+		validate_date_range(self.filters)
 		if not self.filters.get("company"):
 			frappe.throw(_("{0} is mandatory").format(_("Company")))
 
@@ -427,12 +429,13 @@ class PartyLedgerSummaryReport:
 			{
 				"is_return": 1,
 				"docstatus": 1,
-				"posting_date": ["between", [self.filters.from_date, self.filters.to_date]],
+				# refunds in the period can be against returns posted before it
+				"posting_date": ["<=", self.filters.to_date],
 				f"{scrub(self.filters.party_type)}": ["in", self.parties],
 			},
 		)
 
-		self.return_invoices = frappe.get_all(doctype, filters=filters, pluck="name")
+		self.return_invoices = set(frappe.get_all(doctype, filters=filters, pluck="name"))
 
 	def get_party_adjustment_amounts(self):
 		account_type = "Expense Account" if self.filters.party_type == "Customer" else "Income Account"
@@ -521,7 +524,7 @@ def get_children(doctype, value):
 	all_children = []
 
 	for d in value:
-		all_children += get_descendants_of(doctype, value)
+		all_children += get_descendants_of(doctype, d)
 		all_children.append(d)
 
 	return list(set(all_children))

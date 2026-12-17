@@ -6,9 +6,13 @@ import frappe
 from frappe import _
 from frappe.model.document import Document
 from frappe.utils import cint, cstr, flt, get_datetime, get_link_to_form
+from frappe.query_builder.functions import IfNull
 
 from erpnext.assets.doctype.asset_activity.asset_activity import add_asset_activity
 from erpnext.assets.doctype.location.location import validate_asset_location
+
+LOCATION_PURPOSES = ("Receipt", "Transfer", "Transfer and Issue")
+CUSTODIAN_PURPOSES = ("Issue", "Receipt", "Transfer and Issue")
 
 
 class AssetMovement(Document):
@@ -462,15 +466,17 @@ class AssetMovement(Document):
 		return current_location, current_employee
 
 	def update_asset_location_and_custodian(self, asset_id, location, employee):
+		"""Return the changed location and the previous custodian (None if the custodian is unchanged)."""
 		asset = frappe.get_doc("Asset", asset_id)
 		location_changed = location and location != asset.location
 		if location_changed:
 			validate_asset_location(location, for_update=True)
 
-		if cstr(employee) != asset.custodian:
+		if cstr(employee) != cstr(asset.custodian):
 			frappe.db.set_value("Asset", asset_id, "custodian", cstr(employee))
 		if location_changed:
 			frappe.db.set_value("Asset", asset_id, "location", location)
+			changed_location = location
 
 	def update_asset_department(self, movement_item):
 		if not cint(movement_item.change_department):

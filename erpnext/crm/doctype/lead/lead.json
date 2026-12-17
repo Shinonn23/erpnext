@@ -172,7 +172,7 @@
    "options": "Gender"
   },
   {
-   "depends_on": "eval:doc.source == 'Existing Customer'",
+   "depends_on": "eval:doc.utm_source == 'Existing Customer'",
    "fieldname": "customer",
    "fieldtype": "Link",
    "label": "From Customer",

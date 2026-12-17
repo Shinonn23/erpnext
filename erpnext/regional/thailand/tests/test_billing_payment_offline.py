@@ -18,11 +18,15 @@ class Row(frappe._dict):
 
 
 class Payment(frappe._dict):
+	meta = frappe._dict(get_field=lambda fieldname: frappe._dict(precision=2))
 	set_amounts = PaymentEntry.set_amounts
 	set_received_amount = PaymentEntry.set_received_amount
 	set_amounts_in_company_currency = PaymentEntry.set_amounts_in_company_currency
 	set_total_allocated_amount = PaymentEntry.set_total_allocated_amount
 	calculate_base_allocated_amount_for_reference = PaymentEntry.calculate_base_allocated_amount_for_reference
+	get_base_unallocated_amount = PaymentEntry.get_base_unallocated_amount
+	get_unallocated_amount_rounding = PaymentEntry.get_unallocated_amount_rounding
+	get_exchange_rate = PaymentEntry.get_exchange_rate
 	set_unallocated_amount = PaymentEntry.set_unallocated_amount
 	get_included_taxes = PaymentEntry.get_included_taxes
 	set_exchange_gain_loss = PaymentEntry.set_exchange_gain_loss

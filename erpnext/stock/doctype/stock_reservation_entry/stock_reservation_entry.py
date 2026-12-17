@@ -7,12 +7,16 @@ from typing import Literal
 import frappe
 from frappe import _
 from frappe.model.document import Document
-from frappe.query_builder import Case
+from frappe.query_builder import Case, Order
 from frappe.query_builder.functions import Sum
-from frappe.utils import cint, flt, nowdate, nowtime, parse_json
+from frappe.utils import ceil, cint, floor, flt, nowdate, nowtime, parse_json
 
 from erpnext.stock.doctype.storage_location.storage_location import validate_storage_location_warehouse
+from erpnext.stock.doctype.serial_and_batch_bundle.serial_and_batch_bundle import get_batch_qty_for_stock
 from erpnext.stock.utils import _get_stock_balance, get_or_make_bin
+
+# a reservation from these is limited to its own source row
+SOURCE_ROW_LIMITED_VOUCHER_TYPES = ("Stock Entry", "Production Plan")
 
 
 class StockReservationEntry(Document):
@@ -82,6 +86,7 @@ class StockReservationEntry(Document):
 
 		self.validate_amended_doc()
 		self.validate_mandatory()
+		self.validate_voucher()
 		self.validate_group_warehouse()
 		validate_disabled_warehouse(self.warehouse)
 		validate_warehouse_company(self.warehouse, self.company)
@@ -96,6 +101,37 @@ class StockReservationEntry(Document):
 				title=_("Restricted Storage Location"),
 			)
 		self.validate_uom_is_integer()
+
+	def before_insert(self) -> None:
+		self.delivered_qty = self.consumed_qty = self.transferred_qty = 0
+
+	def validate_voucher(self) -> None:
+		if self.voucher_type == "Sales Order" and not frappe.get_single_value(
+			"Stock Settings", "enable_stock_reservation"
+		):
+			frappe.throw(
+				_("Please enable {0} in the {1}.").format(
+					frappe.bold(_("Stock Reservation")), frappe.bold(_("Stock Settings"))
+				)
+			)
+
+		if frappe.db.get_value(self.voucher_type, self.voucher_no, "docstatus") != 1:
+			frappe.throw(
+				_("{0} {1} must be submitted to reserve stock against it.").format(
+					_(self.voucher_type), frappe.bold(self.voucher_no)
+				)
+			)
+
+		if self.voucher_type == "Sales Order" and not self.is_row_of_voucher():
+			frappe.throw(
+				_("Item {0} is not a row of {1} {2}.").format(
+					frappe.bold(self.item_code), _(self.voucher_type), frappe.bold(self.voucher_no)
+				)
+			)
+
+	def is_row_of_voucher(self) -> bool:
+		filters = {"name": self.voucher_detail_no, "parent": self.voucher_no, "item_code": self.item_code}
+		return bool(frappe.db.exists("Sales Order Item", filters) or frappe.db.exists("Packed Item", filters))
 
 	def before_submit(self) -> None:
 		self.validate_warehouse_policy()
@@ -131,6 +167,31 @@ class StockReservationEntry(Document):
 	def before_cancel(self) -> None:
 		self.validate_warehouse_policy()
 		self.validate_reserved_entries()
+		self.validate_order_usage()
+
+	def validate_order_usage(self) -> None:
+		"""Stock an order has transferred or consumed is released by closing the order, not by cancelling its reservation."""
+		if self.voucher_type not in ("Work Order", "Subcontracting Order") or not (
+			flt(self.transferred_qty) or flt(self.consumed_qty)
+		):
+			return
+
+		status = frappe.db.get_value(self.voucher_type, self.voucher_no, "status")
+		# a closed Subcontracting Order keeps its used reservations and can be re-opened
+		if status == "Cancelled" or (status == "Closed" and self.voucher_type == "Work Order"):
+			return
+
+		if (
+			self.from_voucher_type == "Stock Entry"
+			and frappe.db.get_value("Stock Entry", self.from_voucher_no, "docstatus") == 2
+		):
+			return
+
+		frappe.throw(
+			_(
+				"Stock Reservation Entry {0} is already used by {1} {2}. Close the {1} to release the unused stock."
+			).format(frappe.bold(self.name), _(self.voucher_type), frappe.bold(self.voucher_no))
+		)
 
 	def before_update_after_submit(self) -> None:
 		self.validate_warehouse_policy()
@@ -169,59 +230,104 @@ class StockReservationEntry(Document):
 			)
 
 	def update_unreserved_qty_in_sre(self):
-		if self.voucher_type == "Delivery Note":
+		if self.voucher_type != "Delivery Note":
+			self.give_back_to_from_voucher(self.get_serial_batch_entries())
+
+	def give_back_to_from_voucher(self, released: frappe._dict) -> None:
+		"""Return `released` serial and batch qty to the reservations this one was taken from and recount them."""
+		if not (self.from_voucher_type and self.from_voucher_detail_no):
 			return
 
-		if self.from_voucher_type and self.from_voucher_detail_no:
-			sre = frappe.qb.DocType("Stock Reservation Entry")
-			delivered_qty = (
-				frappe.qb.from_(sre)
-				.select(Sum(sre.reserved_qty))
-				.where(
-					(sre.docstatus == 1)
-					& (sre.item_code == self.item_code)
-					& (sre.from_voucher_type == self.from_voucher_type)
-					& (sre.from_voucher_no == self.from_voucher_no)
-					& (sre.from_voucher_detail_no == self.from_voucher_detail_no)
-				)
-			).run(as_list=True)[0][0] or 0
+		if self.has_batch_no or self.has_serial_no:
+			self.give_back_serial_batch(released)
 
-			sres = self.get_from_voucher_reservation_entries()
-			for row in sres:
-				if delivered_qty < 0.0:
-					break
+		self.update_delivered_qty_in_from_voucher_reservations()
 
-				status = "Reserved"
+	def update_delivered_qty_in_from_voucher_reservations(self):
+		"""Recount the delivered qty of the reservations this one was taken from, each by its own reservation mode."""
+		sres = self.get_from_voucher_reservation_entries()
+		open_qty = get_serial_batch_open_qty([row.name for row in sres])
+		counted_qty = 0.0
+		for row in sres:
+			if row.name in open_qty:
+				delivered_qty = row.reserved_qty - open_qty[row.name]
+				set_delivered_qty(row, delivered_qty)
+				counted_qty += delivered_qty
 
-				if self.has_batch_no or self.has_serial_no:
-					serial_batch_data = self.get_serial_batch_entries()
-					update_serial_batch_delivered_qty(serial_batch_data, row.name, is_cancelled=True)
+		self.spread_used_qty([row for row in sres if row.name not in open_qty], counted_qty)
 
-				if row.reserved_qty > delivered_qty:
-					frappe.db.set_value(
-						"Stock Reservation Entry",
-						row.name,
-						{"delivered_qty": delivered_qty, "status": status},
-					)
+		for warehouse in {row.warehouse for row in sres}:
+			frappe.get_cached_doc("Bin", get_or_make_bin(self.item_code, warehouse)).update_reserved_stock()
 
-					delivered_qty = 0.0
-				else:
-					frappe.db.set_value(
-						"Stock Reservation Entry",
-						row.name,
-						{"delivered_qty": row.reserved_qty, "status": "Delivered"},
-					)
+	def spread_used_qty(self, sres: list, counted_qty: float = 0) -> None:
+		"""Spread the used qty of reservations taken from the source row, less `counted_qty`, over these reservations oldest first."""
+		if not sres:
+			return
 
-					delivered_qty -= row.reserved_qty
+		sre = frappe.qb.DocType("Stock Reservation Entry")
+		used_qty = sre.delivered_qty + sre.transferred_qty + sre.consumed_qty
+		delivered_qty = (
+			frappe.qb.from_(sre)
+			.select(Sum(Case().when(sre.docstatus == 1, sre.reserved_qty).else_(used_qty)))
+			.where(
+				(sre.docstatus.isin([1, 2]))
+				& (sre.item_code == self.item_code)
+				& (sre.from_voucher_type == self.from_voucher_type)
+				& (sre.from_voucher_no == self.from_voucher_no)
+				& (sre.from_voucher_detail_no == self.from_voucher_detail_no)
+			)
+		).run(as_list=True)[0][0] or 0
+		delivered_qty = max(delivered_qty - counted_qty, 0)
+
+		for row in sres:
+			qty = min(row.reserved_qty, delivered_qty)
+			set_delivered_qty(row, qty)
+			delivered_qty -= qty
+
+	def release_reversed_usage(self, field: str, row_wise_serial_batch: dict) -> None:
+		"""Give the source reservations back the transfer or consumption a cancelled entry reversed on this cancelled reservation."""
+		if (self.has_batch_no or self.has_serial_no) and self.reservation_based_on == "Serial and Batch":
+			before = self.get_delivered_serial_batch_entries()
+			self.consume_serial_batch_for_material_transfer(row_wise_serial_batch)
+			self.db_set(field, self.matched_serial_batch_qty, update_modified=False)
+			after = self.get_delivered_serial_batch_entries()
+			released = frappe._dict(
+				serial_nos=[
+					serial_no for serial_no in before.serial_nos if serial_no not in after.serial_nos
+				],
+				batches={batch_no: qty - after.batches[batch_no] for batch_no, qty in before.batches.items()},
+			)
+			self.give_back_serial_batch(released)
+
+		self.update_delivered_qty_in_from_voucher_reservations()
+
+	def give_back_serial_batch(self, released: frappe._dict) -> None:
+		"""Lower the delivered serial and batch qty of the source reservations by `released` once."""
+		sources = self.get_from_voucher_reservation_entries()
+		move_serial_batch_delivered_qty(
+			{row.name: row.delivered_qty for row in sources}, released, release=True
+		)
+
+	def get_delivered_serial_batch_entries(self) -> frappe._dict:
+		serial_nos = []
+		batches = defaultdict(float)
+		for entry in self.sb_entries:
+			if entry.serial_no and flt(entry.delivered_qty):
+				serial_nos.append(entry.serial_no)
+			elif entry.batch_no:
+				batches[entry.batch_no] += flt(entry.delivered_qty)
+
+		return frappe._dict({"serial_nos": serial_nos, "batches": batches})
 
 	def get_serial_batch_entries(self):
 		serial_nos = []
 		batches = defaultdict(float)
 		for entry in self.sb_entries:
 			if entry.serial_no:
-				serial_nos.append(entry.serial_no)
+				if flt(entry.qty) and not flt(entry.delivered_qty):
+					serial_nos.append(entry.serial_no)
 			elif entry.batch_no:
-				batches[entry.batch_no] += entry.qty
+				batches[entry.batch_no] += flt(entry.qty) - flt(entry.delivered_qty)
 
 		return frappe._dict(
 			{
@@ -231,16 +337,29 @@ class StockReservationEntry(Document):
 		)
 
 	def get_from_voucher_reservation_entries(self):
-		return frappe.get_all(
-			"Stock Reservation Entry",
-			fields=["name", "delivered_qty", "reserved_qty"],
-			filters={
-				"voucher_type": self.from_voucher_type,
-				"voucher_no": self.from_voucher_no,
-				"voucher_detail_no": self.from_voucher_detail_no,
-				"item_code": self.item_code,
-			},
-		)
+		"""Reservations this one was taken from, oldest first, locked until the transaction ends."""
+		sre = frappe.qb.DocType("Stock Reservation Entry")
+		return (
+			frappe.qb.from_(sre)
+			.select(
+				sre.name,
+				sre.docstatus,
+				sre.voucher_qty,
+				sre.reserved_qty,
+				sre.delivered_qty,
+				sre.transferred_qty,
+				sre.consumed_qty,
+				sre.warehouse,
+			)
+			.where(
+				(sre.voucher_type == self.from_voucher_type)
+				& (sre.voucher_no == self.from_voucher_no)
+				& (sre.voucher_detail_no == self.from_voucher_detail_no)
+				& (sre.item_code == self.item_code)
+			)
+			.orderby(sre.creation)
+			.for_update()
+		).run(as_dict=True)
 
 	def validate_amended_doc(self) -> None:
 		"""Raises an exception if document is amended."""
@@ -284,7 +403,7 @@ class StockReservationEntry(Document):
 		if cint(frappe.db.get_value("UOM", self.stock_uom, "must_be_whole_number", cache=True)):
 			if cint(self.reserved_qty) != flt(self.reserved_qty, self.precision("reserved_qty")):
 				msg = _(
-					"Reserved Qty ({0}) cannot be a fraction. To allow this, disable '{1}' in UOM {3}."
+					"Reserved Qty ({0}) cannot be a fraction. To allow this, disable '{1}' in UOM {2}."
 				).format(
 					flt(self.reserved_qty, self.precision("reserved_qty")),
 					frappe.bold(_("Must be Whole Number")),
@@ -366,10 +485,14 @@ class StockReservationEntry(Document):
 
 	def validate_reservation_based_on_serial_and_batch(self) -> None:
 		"""Validates `Reserved Qty`, `Serial and Batch Nos` when `Reservation Based On` is `Serial and Batch`."""
-		if self.voucher_type in ["Work Order", "Subcontracting Order"]:
-			if not self.from_voucher_type:
-				self.validate_with_allowed_qty(self.reserved_qty)
-			return
+		is_production_voucher = self.voucher_type in ["Work Order", "Subcontracting Order"]
+		if is_production_voucher:
+			if self.from_voucher_type:
+				return
+
+			self.validate_with_allowed_qty(self.reserved_qty)
+			if not self.sb_entries:
+				return
 
 		if self.reservation_based_on == "Serial and Batch":
 			allow_partial_reservation = frappe.get_single_value("Stock Settings", "allow_partial_reservation")
@@ -494,6 +617,9 @@ class StockReservationEntry(Document):
 				msg = _("Please select Serial/Batch Nos to reserve or change Reservation Based On to Qty.")
 				frappe.throw(msg)
 
+			if is_production_voucher:
+				return
+
 			# Should be called after validating Serial and Batch Nos.
 			if self.voucher_type != "Subcontracting Inward Order":
 				self.validate_with_allowed_qty(qty_to_be_reserved)
@@ -573,28 +699,9 @@ class StockReservationEntry(Document):
 
 	def update_status(self, status: str | None = None, update_modified: bool = True) -> None:
 		"""Updates status based on Voucher Qty, Reserved Qty and Delivered Qty."""
-
-		if not status:
-			if self.docstatus == 2:
-				status = "Cancelled"
-			elif self.docstatus == 1:
-				if self.transferred_qty:
-					status = "Closed"
-					if self.transferred_qty < self.reserved_qty:
-						status = "Partially Used"
-
-				elif self.reserved_qty == (self.delivered_qty or self.consumed_qty):
-					status = "Delivered"
-				elif self.delivered_qty and self.delivered_qty < self.reserved_qty:
-					status = "Partially Delivered"
-				elif self.reserved_qty >= self.voucher_qty:
-					status = "Reserved"
-				else:
-					status = "Partially Reserved"
-			else:
-				status = "Draft"
-
-		frappe.db.set_value(self.doctype, self.name, "status", status, update_modified=update_modified)
+		frappe.db.set_value(
+			self.doctype, self.name, "status", status or get_status(self), update_modified=update_modified
+		)
 
 	def can_be_updated(self) -> None:
 		"""Raises an exception if `Stock Reservation Entry` is not allowed to be updated."""
@@ -611,8 +718,11 @@ class StockReservationEntry(Document):
 			)
 			frappe.throw(msg)
 
-		if self.delivered_qty > 0:
-			msg = _("Stock Reservation Entry cannot be updated as it has been delivered.")
+		used_qty = flt(self.delivered_qty) + flt(self.consumed_qty) + flt(self.transferred_qty)
+		if flt(used_qty, self.precision("reserved_qty")) > 0 and not self.is_child_table_same("sb_entries"):
+			msg = _(
+				"Serial and Batch Reservation cannot be updated as the Stock Reservation Entry has already been delivered, consumed or transferred."
+			)
 			frappe.throw(msg)
 
 	def validate_with_allowed_qty(self, qty_to_be_reserved: float) -> None:
@@ -631,13 +741,35 @@ class StockReservationEntry(Document):
 		total_reserved_qty = self.get_total_reserved_qty()
 
 		voucher_delivered_qty = 0
-		if self.voucher_type == "Sales Order":
-			delivered_qty, conversion_factor = frappe.db.get_value(
-				"Sales Order Item", self.voucher_detail_no, ["delivered_qty", "conversion_factor"]
+		# the row's deliveries do not reduce a limit set by the source row
+		if (
+			self.voucher_type == "Sales Order"
+			and self.from_voucher_type not in SOURCE_ROW_LIMITED_VOUCHER_TYPES
+		):
+			voucher_detail_no = self.voucher_detail_no
+			is_packed_item = not frappe.db.exists("Sales Order Item", self.voucher_detail_no)
+			if is_packed_item:
+				voucher_detail_no = frappe.get_value(
+					"Packed Item", self.voucher_detail_no, "parent_detail_docname"
+				)
+
+			delivered_qty, conversion_factor, stock_qty = frappe.db.get_value(
+				"Sales Order Item", voucher_detail_no, ["delivered_qty", "conversion_factor", "stock_qty"]
 			)
 			voucher_delivered_qty = flt(delivered_qty) * flt(conversion_factor)
+			if is_packed_item:
+				# the row's delivered qty is in bundle units; scale it to component units
+				voucher_delivered_qty *= flt(self.voucher_qty) / (flt(stock_qty) or 1)
+		elif (
+			self.voucher_type == "Work Order"
+			and not self.from_voucher_type
+			and self.get("_action") == "submit"
+		):
+			voucher_delivered_qty = self.get_work_order_row_used_qty()
 
 		allowed_qty = min(self.available_qty, (self.voucher_qty - voucher_delivered_qty - total_reserved_qty))
+		if self.voucher_type == "Sales Order" and self.from_voucher_type in SOURCE_ROW_LIMITED_VOUCHER_TYPES:
+			allowed_qty = min(allowed_qty, self.get_sales_order_row_pending_qty())
 		allowed_qty = flt(allowed_qty, self.precision("reserved_qty"))
 		qty_to_be_reserved = flt(qty_to_be_reserved, self.precision("reserved_qty"))
 
@@ -692,13 +824,55 @@ class StockReservationEntry(Document):
 			msg = _("Reserved Qty should be greater than Delivered Qty.")
 			frappe.throw(msg)
 
+	def get_sales_order_row_pending_qty(self) -> float:
+		"""Stock qty of the Sales Order row not delivered yet and not held by other entries."""
+		stock_qty, delivered_qty, conversion_factor = frappe.db.get_value(
+			"Sales Order Item", self.voucher_detail_no, ["stock_qty", "delivered_qty", "conversion_factor"]
+		)
+		reserved_qty = get_sre_reserved_qty_for_voucher_detail_no(
+			self.item_code, self.voucher_type, self.voucher_no, self.voucher_detail_no, ignore_sre=self.name
+		)
+		return flt(stock_qty) - flt(delivered_qty) * flt(conversion_factor) - reserved_qty
+
+	def get_work_order_row_used_qty(self) -> float:
+		"""Qty of the Work Order row a Subcontracting Order took over or moved to WIP without a reservation."""
+		subcontracted_qty, transferred_qty = frappe.db.get_value(
+			"Work Order Item", self.voucher_detail_no, ["subcontracted_qty", "transferred_qty"]
+		)
+		if not flt(transferred_qty):
+			return flt(subcontracted_qty)
+
+		return flt(subcontracted_qty) + max(flt(transferred_qty) - self.get_qty_reserved_in_wip(), 0)
+
+	def get_qty_reserved_in_wip(self) -> float:
+		"""Qty of the row item reserved in WIP, by its Material Transfers for Manufacture or by hand."""
+		wip_warehouse = frappe.db.get_value("Work Order", self.voucher_no, "wip_warehouse")
+		sre = frappe.qb.DocType("Stock Reservation Entry")
+		ste = frappe.qb.DocType("Stock Entry")
+		reserved_qty = (
+			frappe.qb.from_(sre)
+			.left_join(ste)
+			.on((sre.from_voucher_type == "Stock Entry") & (ste.name == sre.from_voucher_no))
+			.select(Sum(sre.reserved_qty))
+			.where(
+				(sre.docstatus == 1)
+				& (sre.item_code == self.item_code)
+				& (sre.voucher_type == self.voucher_type)
+				& (sre.voucher_no == self.voucher_no)
+				& (sre.voucher_detail_no == self.voucher_detail_no)
+				& ((sre.warehouse == wip_warehouse) | (ste.purpose == "Material Transfer for Manufacture"))
+			)
+		).run()
+
+		return flt(reserved_qty[0][0])
+
 	def get_total_reserved_qty(self) -> float:
 		"""Returns the qty other entries hold against the voucher row."""
 		if self.voucher_type in ["Work Order", "Subcontracting Order"] and not self.from_voucher_type:
 			return self.get_row_reserved_qty()
 
 		from_voucher_detail_no = None
-		if self.from_voucher_type in ["Stock Entry", "Production Plan"]:
+		if self.from_voucher_type in SOURCE_ROW_LIMITED_VOUCHER_TYPES:
 			from_voucher_detail_no = self.from_voucher_detail_no
 
 		return get_sre_reserved_qty_for_voucher_detail_no(
@@ -707,7 +881,7 @@ class StockReservationEntry(Document):
 			self.voucher_no,
 			self.voucher_detail_no,
 			ignore_sre=self.name,
-			warehouse=self.warehouse,
+			warehouse=None if self.voucher_type == "Sales Order" else self.warehouse,
 			from_voucher_detail_no=from_voucher_detail_no,
 			storage_location=self.storage_location,
 		)
@@ -741,15 +915,23 @@ class StockReservationEntry(Document):
 
 				if entry.serial_no in data.serial_nos:
 					entry.delivered_qty = flt(1)
+					data.serial_nos.remove(entry.serial_no)
 
-				elif entry.batch_no in data.batch_nos:
-					entry.delivered_qty = flt(data.batch_nos[entry.batch_no])
+				elif not entry.serial_no and entry.batch_no in data.batch_nos:
+					entry.delivered_qty = min(flt(entry.qty), data.batch_nos[entry.batch_no])
+					data.batch_nos[entry.batch_no] -= entry.delivered_qty
 
 			entry.db_update()
 
 	@property
 	def matched_serial_batch_qty(self):
 		return sum(min(flt(entry.delivered_qty), flt(entry.qty)) for entry in self.sb_entries)
+
+
+def clear_reserve_stock_if_disabled(doc: Document) -> None:
+	"""Uncheck Reserve Stock on a voucher when stock reservation is disabled."""
+	if not frappe.get_single_value("Stock Settings", "enable_stock_reservation"):
+		doc.reserve_stock = 0
 
 
 def validate_stock_reservation_settings(voucher: object) -> None:
@@ -879,6 +1061,7 @@ def get_available_serial_nos_to_reserve(
 				& (sre.item_code == item_code)
 				& (sre.warehouse == warehouse)
 				& (sre.delivered_qty < sre.reserved_qty)
+				& (sb_entry.delivered_qty < sb_entry.qty)
 				& (sre.reservation_based_on == "Serial and Batch")
 			)
 		)
@@ -993,6 +1176,27 @@ def get_sre_reserved_qty_details_for_voucher(voucher_type: str, voucher_no: str)
 	return frappe._dict(data)
 
 
+def get_undelivered_picked_qty_details(sales_order: str) -> dict:
+	"""Returns the undelivered picked qty per Sales Order Item from submitted Pick Lists."""
+
+	pick_list_item = frappe.qb.DocType("Pick List Item")
+	data = (
+		frappe.qb.from_(pick_list_item)
+		.select(
+			pick_list_item.sales_order_item,
+			Sum(pick_list_item.picked_qty - pick_list_item.delivered_qty),
+		)
+		.where(
+			(pick_list_item.docstatus == 1)
+			& (pick_list_item.sales_order == sales_order)
+			& (pick_list_item.picked_qty > pick_list_item.delivered_qty)
+		)
+		.groupby(pick_list_item.sales_order_item)
+	).run(as_list=True)
+
+	return frappe._dict(data)
+
+
 def get_sre_reserved_warehouses_for_voucher(
 	voucher_type: str, voucher_no: str, voucher_detail_no: str | None = None
 ) -> list:
@@ -1067,6 +1271,19 @@ def get_sre_reserved_qty_for_voucher_detail_no(
 	reserved_qty = query.run(as_list=True)
 
 	return flt(reserved_qty[0][0])
+
+
+def get_sre_held_qty_for_voucher_detail_nos(voucher_detail_nos: list[str]) -> dict[str, float]:
+	"""Qty the reservations of each voucher row still hold in any warehouse; consumed stock stays counted."""
+	sre = frappe.qb.DocType("Stock Reservation Entry")
+	data = (
+		frappe.qb.from_(sre)
+		.select(sre.voucher_detail_no, Sum(sre.reserved_qty - sre.transferred_qty - sre.delivered_qty))
+		.where((sre.docstatus == 1) & sre.voucher_detail_no.isin(voucher_detail_nos))
+		.groupby(sre.voucher_detail_no)
+	).run(as_list=True)
+
+	return {voucher_detail_no: flt(qty) for voucher_detail_no, qty in data}
 
 
 def get_sre_reserved_serial_nos_details(
@@ -1184,8 +1401,11 @@ def get_sre_details_for_voucher(voucher_type: str, voucher_no: str) -> list[dict
 	).run(as_dict=True)
 
 
-def get_serial_batch_entries_for_voucher(sre_name: str) -> list[dict]:
+def get_serial_batch_entries_for_voucher(sre_names: str | list[str]) -> list[dict]:
 	"""Returns a list of `Serial and Batch Entries` for the provided voucher."""
+
+	if isinstance(sre_names, str):
+		sre_names = [sre_names]
 
 	sre = frappe.qb.DocType("Stock Reservation Entry")
 	sb_entry = frappe.qb.DocType("Serial and Batch Entry")
@@ -1199,16 +1419,16 @@ def get_serial_batch_entries_for_voucher(sre_name: str) -> list[dict]:
 			sb_entry.batch_no,
 			(sb_entry.qty - sb_entry.delivered_qty).as_("qty"),
 		)
-		.where((sre.docstatus == 1) & (sre.name == sre_name) & (sre.delivered_qty < sre.reserved_qty))
+		.where((sre.docstatus == 1) & (sre.name.isin(sre_names)) & (sre.delivered_qty < sre.reserved_qty))
 		.where(sb_entry.qty > sb_entry.delivered_qty)
 		.orderby(sb_entry.creation)
 	).run(as_dict=True)
 
 
-def get_ssb_bundle_for_voucher(sre: dict) -> object:
+def get_ssb_bundle_for_voucher(sre_list) -> object:
 	"""Returns a new `Serial and Batch Bundle` against the provided SRE."""
 
-	sb_entries = get_serial_batch_entries_for_voucher(sre["name"])
+	sb_entries = get_serial_batch_entries_for_voucher([sre.name for sre in sre_list])
 
 	if sb_entries:
 		bundle = frappe.new_doc("Serial and Batch Bundle")
@@ -1218,18 +1438,61 @@ def get_ssb_bundle_for_voucher(sre: dict) -> object:
 		bundle.posting_time = nowtime()
 
 		for field in ("item_code", "warehouse", "has_serial_no", "has_batch_no"):
-			setattr(bundle, field, sre[field])
+			setattr(bundle, field, sre_list[0][field])
 
+		bundle.company = sre_list[0].get("company") or frappe.get_cached_value(
+			"Stock Reservation Entry", sre_list[0]["name"], "company"
+		)
+
+		round_to_ledger_qty(sb_entries)
 		for sb_entry in sb_entries:
 			bundle.append("entries", sb_entry)
 
+		if frappe.flags.in_test:
+			bundle.flags.ignore_mandatory = True
+
 		bundle.save()
 
-		return bundle.name
+		return bundle
+
+
+def round_to_ledger_qty(sb_entries: list[dict]) -> None:
+	"""Round the reserved total as the stock ledger posts it, on the last entry.
+
+	The other entries keep their reserved qty, so each reservation still matches what it delivers.
+	"""
+	qty_before_last = sum(flt(entry.qty) for entry in sb_entries[:-1])
+	total = flt(
+		qty_before_last + flt(sb_entries[-1].qty), frappe.get_precision("Serial and Batch Entry", "qty")
+	)
+	sb_entries[-1].qty = total - qty_before_last
+
+
+def get_qty_up_to_rounding(qty: float, full_qty: float) -> float:
+	"""``full_qty`` when ``qty`` falls short of it only by rounding."""
+	precision = frappe.get_precision("Serial and Batch Entry", "qty")
+	return full_qty if flt(full_qty - qty, precision) == 0 else qty
+
+
+def get_qty_to_undeliver(delivered_qty: float, qty: float) -> float:
+	"""Undeliver ``qty`` and leave the delivered qty as the stock ledger posts it, with no rounding residue."""
+	precision = frappe.get_precision("Serial and Batch Entry", "qty")
+	return delivered_qty - flt(delivered_qty - min(delivered_qty, qty), precision)
+
+
+def get_whole_sales_unit_qty(item, stock_qty: float, max_qty: float | None = None) -> float:
+	conversion_factor = flt(item.get("conversion_factor")) or 1
+	if conversion_factor == 1 or not frappe.get_cached_value("UOM", item.get("uom"), "must_be_whole_number"):
+		return stock_qty
+
+	if max_qty is not None:
+		stock_qty = min(ceil(flt(flt(stock_qty) / conversion_factor, 6)) * conversion_factor, max_qty)
+
+	return floor(flt(flt(stock_qty) / conversion_factor, 6)) * conversion_factor
 
 
 def has_reserved_stock(voucher_type: str, voucher_no: str, voucher_detail_no: str | None = None) -> bool:
-	"""Returns True if there is any Stock Reservation Entry for the given voucher."""
+	"""Returns True if any Stock Reservation Entry of the given voucher still holds stock."""
 
 	if _get_stock_reservation_entries_for_voucher(
 		voucher_type, voucher_no, voucher_detail_no, fields=["name"], ignore_status=True
@@ -1240,7 +1503,7 @@ def has_reserved_stock(voucher_type: str, voucher_no: str, voucher_detail_no: st
 
 
 class StockReservation:
-	def __init__(self, doc, items=None, kwargs=None, notify=True):
+	def __init__(self, doc, items=None, kwargs=None):
 		if isinstance(doc, str):
 			doc = parse_json(doc)
 			doc = frappe.get_doc("Work Order", doc.get("name"))
@@ -1298,6 +1561,7 @@ class StockReservation:
 		if sre_names:
 			for sre_name in sre_names:
 				sre_doc = frappe.get_doc("Stock Reservation Entry", sre_name.name)
+				sre_doc.flags.ignore_permissions = True
 				sre_doc.cancel()
 
 		if sre_names and names:
@@ -1312,10 +1576,14 @@ class StockReservation:
 			items = self.doc.get(self.table_name)
 
 		child_doctype = frappe.scrub(self.doc.doctype + " Item")
+		allow_partial_reservation = frappe.get_single_value("Stock Settings", "allow_partial_reservation")
 
 		is_sre_created = False
+		# a bundle can be split over several entries, so each takes what the earlier ones left
+		picked_qty = defaultdict(float)
 		for item in items:
 			sre = frappe.new_doc("Stock Reservation Entry")
+			sre.flags.ignore_permissions = True
 			if isinstance(item, dict):
 				item = frappe._dict(item)
 
@@ -1357,6 +1625,14 @@ class StockReservation:
 			if not self.qty_to_be_reserved:
 				continue
 
+			if self.qty_to_be_reserved < qty and not allow_partial_reservation:
+				frappe.msgprint(
+					_("Enable Allow Partial Reservation in the Stock Settings to reserve partial stock."),
+					title=_("Partial Stock Reservation"),
+					indicator="yellow",
+				)
+				continue
+
 			sre.item_code = item_code
 			sre.warehouse = warehouse
 			sre.storage_location = storage_location
@@ -1375,14 +1651,12 @@ class StockReservation:
 			sre.from_voucher_detail_no = item.get("from_voucher_detail_no")
 			sre.from_voucher_type = item.get("from_voucher_type")
 			sre.reservation_based_on = sre.reservation_based_on or "Qty"
-			if item_details.has_batch_no or item_details.has_serial_no:
-				sre.reservation_based_on = "Serial and Batch"
 
 			sre.save()
 
 			if item.get("serial_and_batch_bundles"):
 				sre.reservation_based_on = "Serial and Batch"
-				self.set_serial_batch(sre, item.serial_and_batch_bundles)
+				self.set_serial_batch(sre, item.serial_and_batch_bundles, picked_qty)
 
 			sre.submit()
 			is_sre_created = True
@@ -1415,28 +1689,37 @@ class StockReservation:
 		return item.get(self.storage_location_field) or item.get("storage_location")
 
 	def get_voucher_qty(self, item, voucher_detail_no):
-		"""Returns the voucher row's full requirement for a direct reservation."""
-		if item.get("from_voucher_type"):
+		"""Returns the voucher row's full requirement, unless the limit is scoped to the source row."""
+		if item.get("from_voucher_type") in SOURCE_ROW_LIMITED_VOUCHER_TYPES:
 			return None
 
 		rows = self.doc.get(self.table_name, {"name": voucher_detail_no})
 		return rows[0].get(self.qty_field) if rows else None
 
-	def set_serial_batch(self, sre, serial_batch_bundles):
+	def set_serial_batch(self, sre, serial_batch_bundles, picked_qty):
 		bundle_details = frappe.get_all(
 			"Serial and Batch Entry",
-			fields=["serial_no", "batch_no", "qty"],
+			fields=["name", "serial_no", "batch_no", "qty"],
 			filters={"parent": ("in", serial_batch_bundles)},
 			order_by="creation",
 		)
 
+		qty_to_reserve = sre.reserved_qty
 		for detail in bundle_details:
+			qty = flt(
+				min(abs(detail.qty) - picked_qty[detail.name], qty_to_reserve), sre.precision("reserved_qty")
+			)
+			if qty <= 0:
+				continue
+
+			picked_qty[detail.name] += qty
+			qty_to_reserve -= qty
 			sre.append(
 				"sb_entries",
 				{
 					"serial_no": detail.serial_no,
 					"batch_no": detail.batch_no,
-					"qty": abs(detail.qty),
+					"qty": qty,
 					"warehouse": sre.warehouse,
 				},
 			)
@@ -1571,10 +1854,10 @@ class StockReservation:
 				entry.qty -= qty_to_reserve
 
 				entries_to_reserve[key]["qty_to_reserve"] += qty_to_reserve
-				if row.has_batch_no:
+				if row.batch_no:
 					entries_to_reserve[key]["batches"][row.batch_no] += qty_to_reserve
 
-				if row.has_serial_no:
+				if row.serial_no:
 					entries_to_reserve[key]["serial_nos"].append(row.serial_no)
 
 				if row.name:
@@ -1605,6 +1888,7 @@ class StockReservation:
 				)
 				continue
 			sre = frappe.new_doc("Stock Reservation Entry")
+			sre.flags.ignore_permissions = True
 			sre.company = self.doc.company
 			sre.voucher_type = entry.voucher_type
 			sre.voucher_no = entry.voucher_no
@@ -1622,22 +1906,19 @@ class StockReservation:
 			sre.submit()
 
 	def update_delivered_qty(self, data):
-		for name, delivered_qty in data.get("sre_names").items():
-			doctype = frappe.qb.DocType("Stock Reservation Entry")
-			query = (
-				frappe.qb.update(doctype)
-				.set(doctype.delivered_qty, doctype.delivered_qty + delivered_qty)
-				.set(
-					doctype.status,
-					Case().when((doctype.reserved_qty == doctype.delivered_qty), "Closed").else_("Reserved"),
-				)
-				.where(doctype.name == name)
+		for name, qty in data.get("sre_names").items():
+			sre = frappe.get_doc("Stock Reservation Entry", name, for_update=True)
+			delivered_qty = flt(sre.delivered_qty + qty, sre.precision("delivered_qty"))
+			sre.db_set(
+				{
+					"delivered_qty": delivered_qty,
+					"status": "Closed" if delivered_qty >= sre.reserved_qty else "Reserved",
+				}
 			)
+			sre.update_reserved_qty_in_voucher()
 
-			query.run()
-
-			if data.serial_nos or data.batches:
-				update_serial_batch_delivered_qty(data, name)
+		if data.serial_nos or data.batches:
+			move_serial_batch_delivered_qty(data.get("sre_names"), data)
 
 	def make_stock_reservation_entry(self, row):
 		fields = [
@@ -1652,6 +1933,7 @@ class StockReservation:
 		]
 
 		sre = frappe.new_doc("Stock Reservation Entry")
+		sre.flags.ignore_permissions = True
 		for row_field in fields:
 			sre.set(row_field, row.get(row_field))
 
@@ -1791,6 +2073,7 @@ class StockReservation:
 		elif to_doctype == "Subcontracting Order":
 			query = query.select(
 				child_doctype.stock_reserved_qty,
+				child_doctype.required_qty,
 				child_doctype.required_qty.as_("qty"),
 				child_doctype.reserve_warehouse.as_("source_warehouse"),
 			)
@@ -2052,6 +2335,71 @@ def create_stock_reservation_entries_for_so_items(
 		frappe.msgprint(_("Stock Reservation Entries Created"), alert=True, indicator="green")
 
 
+def set_reserved_serial_batch_entries(sre, bundle, qty_to_reserve, has_serial_no, has_batch_no):
+	picked_qty = 0
+	for entry in frappe.get_doc("Serial and Batch Bundle", bundle).entries:
+		if picked_qty >= qty_to_reserve:
+			break
+
+		qty = 1 if has_serial_no else min(abs(entry.qty), qty_to_reserve - picked_qty)
+		sre.append(
+			"sb_entries",
+			{
+				"serial_no": entry.serial_no,
+				"batch_no": entry.batch_no,
+				"qty": qty,
+				"warehouse": entry.warehouse,
+			},
+		)
+		picked_qty += qty
+
+	if picked_qty < qty_to_reserve:
+		add_available_serial_batch_entries(sre, qty_to_reserve - picked_qty, has_serial_no, has_batch_no)
+
+
+def add_available_serial_batch_entries(sre, qty_needed, has_serial_no, has_batch_no):
+	if has_serial_no:
+		add_available_serial_entries(sre, qty_needed, has_batch_no)
+	else:
+		add_available_batch_entries(sre, qty_needed)
+
+
+def add_available_serial_entries(sre, qty_needed, has_batch_no):
+	taken = {row.serial_no for row in sre.sb_entries}
+	for serial in get_available_serial_nos_to_reserve(sre.item_code, sre.warehouse, has_batch_no):
+		if qty_needed <= 0:
+			return
+		if serial[0] in taken:
+			continue
+
+		batch_no = serial[2] if has_batch_no and len(serial) > 2 else None
+		sre.append(
+			"sb_entries", {"serial_no": serial[0], "batch_no": batch_no, "qty": 1, "warehouse": sre.warehouse}
+		)
+		qty_needed -= 1
+
+
+def add_available_batch_entries(sre, qty_needed):
+	from erpnext.stock.doctype.serial_and_batch_bundle.serial_and_batch_bundle import get_auto_batch_nos
+
+	taken = {}
+	for row in sre.sb_entries:
+		taken[row.batch_no] = taken.get(row.batch_no, 0) + flt(row.qty)
+
+	for batch in get_auto_batch_nos(frappe._dict(item_code=sre.item_code, warehouse=sre.warehouse)):
+		qty = min(flt(batch.qty) - taken.get(batch.batch_no, 0), qty_needed)
+		if qty <= 0:
+			continue
+
+		if existing := next((row for row in sre.sb_entries if row.batch_no == batch.batch_no), None):
+			existing.qty = flt(existing.qty) + qty
+		else:
+			sre.append("sb_entries", {"batch_no": batch.batch_no, "qty": qty, "warehouse": sre.warehouse})
+		qty_needed -= qty
+		if qty_needed <= 0:
+			return
+
+
 def cancel_stock_reservation_entries(
 	voucher_type: str | None = None,
 	voucher_no: str | None = None,
@@ -2150,29 +2498,134 @@ def _get_stock_reservation_entries_for_voucher(
 		query = query.where(sre.voucher_detail_no == voucher_detail_no)
 
 	if ignore_status:
-		query = query.where(sre.delivered_qty < sre.reserved_qty)
+		query = query.where(sre.delivered_qty + sre.transferred_qty + sre.consumed_qty < sre.reserved_qty)
 
 	return query.run(as_dict=True)
 
 
-def update_serial_batch_delivered_qty(row, name, is_cancelled=False):
-	if row.serial_nos:
-		doctype = frappe.qb.DocType("Serial and Batch Entry")
-		query = (
-			frappe.qb.update(doctype)
-			.set(doctype.delivered_qty, (doctype.delivered_qty + (1 if not is_cancelled else -1)))
-			.where((doctype.parent == name) & (doctype.serial_no.isin(row.serial_nos)))
+def get_serial_batch_open_qty(sre_names: list[str]) -> dict[str, float]:
+	"""Undelivered serial and batch qty of each reservation that has serial and batch entries, read under a lock."""
+	if not sre_names:
+		return {}
+
+	sb_entry = frappe.qb.DocType("Serial and Batch Entry")
+	open_qty = defaultdict(float)
+	for parent, qty in (
+		frappe.qb.from_(sb_entry)
+		.select(sb_entry.parent, sb_entry.qty - sb_entry.delivered_qty)
+		.where((sb_entry.parenttype == "Stock Reservation Entry") & sb_entry.parent.isin(sre_names))
+		.for_update()
+	).run():
+		open_qty[parent] += flt(qty)
+
+	return open_qty
+
+
+def set_delivered_qty(sre: frappe._dict, delivered_qty: float) -> None:
+	sre.delivered_qty = delivered_qty
+	frappe.db.set_value(
+		"Stock Reservation Entry", sre.name, {"delivered_qty": delivered_qty, "status": get_status(sre)}
+	)
+
+
+def get_status(sre) -> str:
+	"""Status of a reservation from its docstatus and quantities."""
+	if sre.docstatus == 2:
+		return "Cancelled"
+	if sre.docstatus != 1:
+		return "Draft"
+	precision = frappe.get_precision("Stock Reservation Entry", "reserved_qty")
+	if sre.transferred_qty:
+		# a supplier warehouse reservation is both consumed and returned
+		used_qty = flt(flt(sre.transferred_qty) + flt(sre.consumed_qty), precision)
+		return "Partially Used" if used_qty < flt(sre.reserved_qty, precision) else "Closed"
+	if flt(sre.delivered_qty) + flt(sre.consumed_qty) >= flt(sre.reserved_qty):
+		return "Delivered"
+	precision = frappe.get_precision("Stock Reservation Entry", "reserved_qty")
+	# float residue of serial / batch qty arithmetic is not a delivery
+	if flt(sre.delivered_qty, precision):
+		return "Partially Delivered"
+	if sre.consumed_qty:
+		return "Partially Used"
+	if flt(sre.reserved_qty, precision) >= flt(sre.voucher_qty, precision):
+		return "Reserved"
+	return "Partially Reserved"
+
+
+def move_serial_batch_delivered_qty(
+	limits: dict[str, float], serial_batch: frappe._dict, release: bool = False
+) -> None:
+	"""Mark serial and batch qty delivered on these reservations once, oldest first, or give it back newest first.
+
+	`limits` holds the most each reservation may take or give back.
+	"""
+	if not limits:
+		return
+
+	entries = get_open_serial_batch_entries(list(limits), release)
+	moved_qty = allocate_serial_batch_qty(entries, limits, serial_batch)
+	add_serial_batch_delivered_qty({name: -qty if release else qty for name, qty in moved_qty.items()})
+
+
+def get_open_serial_batch_entries(sre_names: list[str], release: bool) -> list[dict]:
+	"""Rows of these reservations with qty still to deliver, oldest reservation first, or to give back, newest first, locked until the transaction ends."""
+	sre = frappe.qb.DocType("Stock Reservation Entry")
+	sb_entry = frappe.qb.DocType("Serial and Batch Entry")
+	open_qty = sb_entry.delivered_qty if release else sb_entry.qty - sb_entry.delivered_qty
+	return (
+		frappe.qb.from_(sb_entry)
+		.inner_join(sre)
+		.on(sre.name == sb_entry.parent)
+		.select(
+			sb_entry.name,
+			sb_entry.parent,
+			sb_entry.serial_no,
+			sb_entry.batch_no,
+			open_qty.as_("open_qty"),
 		)
+		.where(
+			(sb_entry.parenttype == "Stock Reservation Entry")
+			& sb_entry.parent.isin(sre_names)
+			& (open_qty > 0)
+		)
+		.orderby(sre.creation, order=Order.desc if release else Order.asc)
+		.orderby(sb_entry.idx)
+		.for_update()
+	).run(as_dict=True)
 
-		query.run()
 
-	elif row.batches:
-		for batch_no, qty in row.batches.items():
-			doctype = frappe.qb.DocType("Serial and Batch Entry")
-			query = (
-				frappe.qb.update(doctype)
-				.set(doctype.delivered_qty, (doctype.delivered_qty + (qty if not is_cancelled else -1 * qty)))
-				.where((doctype.parent == name) & (doctype.batch_no == batch_no))
-			)
+def allocate_serial_batch_qty(
+	entries: list[dict], limits: dict[str, float], serial_batch: frappe._dict
+) -> dict[str, float]:
+	"""Qty to move on each row, within its open qty, the serial and batch qty to move and its reservation's limit."""
+	limits = defaultdict(float, limits)
+	serial_nos = set(serial_batch.get("serial_nos") or [])
+	batches = defaultdict(float, serial_batch.get("batches") or {})
+	moved_qty = {}
+	for entry in entries:
+		qty = 0
+		if entry.serial_no and entry.serial_no in serial_nos and limits[entry.parent] >= entry.open_qty:
+			qty = entry.open_qty
+			serial_nos.remove(entry.serial_no)
+		elif not entry.serial_no and entry.batch_no:
+			qty = min(entry.open_qty, batches[entry.batch_no], limits[entry.parent])
+			batches[entry.batch_no] -= qty
 
-		query.run()
+		limits[entry.parent] -= qty
+		if qty > 0:
+			moved_qty[entry.name] = qty
+
+	return moved_qty
+
+
+def add_serial_batch_delivered_qty(deltas: dict[str, float]) -> None:
+	"""Add each delta to its row's delivered qty, one statement per distinct delta."""
+	rows_by_delta = defaultdict(list)
+	for name, delta in deltas.items():
+		rows_by_delta[delta].append(name)
+
+	sb_entry = frappe.qb.DocType("Serial and Batch Entry")
+	for delta, names in rows_by_delta.items():
+		frappe.qb.update(sb_entry).set(sb_entry.delivered_qty, sb_entry.delivered_qty + delta).where(
+			sb_entry.name.isin(names)
+		).run()

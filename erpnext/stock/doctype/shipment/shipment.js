@@ -4,7 +4,7 @@
 frappe.ui.form.on("Shipment", {
 	address_query: function (frm, link_doctype, link_name, is_your_company_address) {
 		return {
-			query: "frappe.contacts.doctype.address.address.address_query",
+			query: "erpnext.accounts.custom.address.address_query",
 			filters: {
 				link_doctype: link_doctype,
 				link_name: link_name,
@@ -94,30 +94,54 @@ frappe.ui.form.on("Shipment", {
 		frm.set_value("pickup", frm.doc[pickup_from]);
 	},
 	set_pickup_company_address: function (frm) {
-		frappe.db.get_value(
-			"Address",
-			{
-				address_title: frm.doc.pickup_company,
-				is_your_company_address: 1,
+		const company = frm.doc.pickup_company;
+		frappe.call({
+			method: "erpnext.accounts.custom.address.address_query",
+			type: "QUERY",
+			args: {
+				doctype: "Address",
+				txt: "",
+				searchfield: "name",
+				start: 0,
+				page_len: 1,
+				filters: {
+					address_title: company,
+					link_doctype: "Company",
+					link_name: company,
+					is_your_company_address: 1,
+				},
 			},
-			"name",
-			(r) => {
-				frm.set_value("pickup_address_name", r.name);
-			}
-		);
+			callback(r) {
+				if (frm.doc.pickup_company === company) {
+					frm.set_value("pickup_address_name", r.message?.[0]?.[0] || "");
+				}
+			},
+		});
 	},
 	set_delivery_company_address: function (frm) {
-		frappe.db.get_value(
-			"Address",
-			{
-				address_title: frm.doc.delivery_company,
-				is_your_company_address: 1,
+		const company = frm.doc.delivery_company;
+		frappe.call({
+			method: "erpnext.accounts.custom.address.address_query",
+			type: "QUERY",
+			args: {
+				doctype: "Address",
+				txt: "",
+				searchfield: "name",
+				start: 0,
+				page_len: 1,
+				filters: {
+					address_title: company,
+					link_doctype: "Company",
+					link_name: company,
+					is_your_company_address: 1,
+				},
 			},
-			"name",
-			(r) => {
-				frm.set_value("delivery_address_name", r.name);
-			}
-		);
+			callback(r) {
+				if (frm.doc.delivery_company === company) {
+					frm.set_value("delivery_address_name", r.message?.[0]?.[0] || "");
+				}
+			},
+		});
 	},
 	pickup_from_type: function (frm) {
 		if (frm.doc.material_request && frm.doc.material_request_direction === "Pickup") return;
@@ -174,6 +198,7 @@ frappe.ui.form.on("Shipment", {
 	get_contact_display: function (frm, contact_name, contact_type) {
 		frappe.call({
 			method: "frappe.contacts.doctype.contact.contact.get_contact_details",
+			type: "GET",
 			args: { contact: contact_name },
 			callback: function (r) {
 				if (r.message) {
@@ -236,6 +261,7 @@ frappe.ui.form.on("Shipment", {
 		if (frm.doc.pickup_contact_person) {
 			frappe.call({
 				method: "erpnext.stock.doctype.shipment.shipment.get_company_contact",
+				type: "GET",
 				args: { user: frm.doc.pickup_contact_person },
 				callback: function ({ message }) {
 					const r = message;
@@ -257,6 +283,7 @@ frappe.ui.form.on("Shipment", {
 			if (frm.doc.pickup_from_type === "Company") {
 				frappe.call({
 					method: "erpnext.stock.doctype.shipment.shipment.get_company_contact",
+					type: "GET",
 					args: { user: frappe.session.user },
 					callback: function ({ message }) {
 						const r = message;
@@ -278,11 +305,11 @@ frappe.ui.form.on("Shipment", {
 		}
 	},
 	set_company_contact: function (frm, delivery_type) {
-		frappe.db.get_value(
-			"User",
-			{ name: frappe.session.user },
-			["full_name", "email", "phone", "mobile_no"],
-			(r) => {
+		frappe.call({
+			type: "GET",
+			method: "erpnext.stock.doctype.shipment.shipment.get_company_contact",
+			args: { user: frappe.session.user },
+			callback: ({ message: r }) => {
 				if (!(r.full_name && r.email && (r.phone || r.mobile_no))) {
 					if (delivery_type == "Delivery") {
 						frm.set_value("delivery_company", "");
@@ -319,8 +346,8 @@ frappe.ui.form.on("Shipment", {
 						frm.set_value("pickup_contact_email", r.email);
 					}
 				}
-			}
-		);
+			},
+		});
 		frm.set_value("pickup_contact_person", frappe.session.user);
 	},
 	pickup_company: function (frm) {
@@ -366,6 +393,7 @@ frappe.ui.form.on("Shipment", {
 	set_address_name: function (frm, ref_doctype, ref_docname, delivery_type) {
 		frappe.call({
 			method: "erpnext.stock.doctype.shipment.shipment.get_address_name",
+			type: "GET",
 			args: {
 				ref_doctype: ref_doctype,
 				docname: ref_docname,
@@ -384,6 +412,7 @@ frappe.ui.form.on("Shipment", {
 	set_contact_name: function (frm, ref_doctype, ref_docname, delivery_type) {
 		frappe.call({
 			method: "erpnext.stock.doctype.shipment.shipment.get_contact_name",
+			type: "GET",
 			args: {
 				ref_doctype: ref_doctype,
 				docname: ref_docname,

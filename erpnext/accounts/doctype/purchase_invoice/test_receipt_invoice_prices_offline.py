@@ -1,6 +1,7 @@
 """Focused native mapping and receipt limits, without a site or database writes."""
 
 import ast
+from functools import cache
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import TestCase
@@ -15,15 +16,31 @@ class Doc(frappe._dict):
 		return 2
 
 
+@cache
+def parsed_controller(path):
+	return ast.parse(path.read_text())
+
+
 def method(path, name, **namespace):
 	root = Path(__file__).resolve().parents[3]
 	node = next(
 		n
-		for n in ast.walk(ast.parse((root / path).read_text()))
+		for n in ast.walk(parsed_controller(root / path))
 		if isinstance(n, ast.FunctionDef) and n.name == name
 	)
 	exec(compile(ast.Module([node], []), path, "exec"), namespace)
 	return namespace[name]
+
+
+# Mapping now delegates transaction-side detection to the native controller.
+# Bind the actual method into the isolated document fixture rather than stubbing
+# its answer, so cross-side behavior remains covered by the production logic.
+Doc.is_same_transaction_side = method(
+	"controllers/accounts_controller.py",
+	"is_same_transaction_side",
+	PURCHASE_TRANSACTION_TYPES={"Purchase Order", "Purchase Receipt", "Purchase Invoice"},
+	SALES_TRANSACTION_TYPES={"Sales Order", "Delivery Note", "Sales Invoice"},
+)
 
 
 MAPPING_PAIRS = (
@@ -55,6 +72,20 @@ class TestReceiptInvoicePrices(TestCase):
 			PURCHASE_TRANSACTION_TYPES={"Purchase Order", "Purchase Receipt", "Purchase Invoice"},
 			SALES_TRANSACTION_TYPES={"Sales Order", "Delivery Note", "Sales Invoice"},
 		)
+
+	def test_cross_side_sources_leave_discount_terms_unchanged(self):
+		apply = self.discount_mapper()
+		for source_type, target_type in (("Purchase Order", "Sales Invoice"), ("Sales Order", "Purchase Invoice")):
+			with self.subTest(source=source_type, target=target_type):
+				source = self.source(source_type, "SOURCE", discount=100)
+				target = Doc(
+					doctype=target_type, discount_amount=17, additional_discount_percentage=2,
+					apply_discount_on="Grand Total",
+				)
+				apply(target, source)
+				self.assertEqual(target.discount_amount, 17)
+				self.assertEqual(target.additional_discount_percentage, 2)
+				self.assertEqual(target.apply_discount_on, "Grand Total")
 
 	def test_partial_fixed_discount_maps_as_the_same_effective_percentage(self):
 		apply = self.discount_mapper()

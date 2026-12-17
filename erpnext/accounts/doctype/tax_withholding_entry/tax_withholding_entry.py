@@ -421,7 +421,9 @@ class TaxWithholdingController:
 		entries.extend(self._adjust_under_over_withheld(under_entries, over_entries, category))
 
 		# Case 4: Lower Deduction Certificate processing
-		if category.ldc_unutilized_amount:
+		if self._is_return_against_invoice():
+			entries.extend(self._process_return_ldc_entries(under_entries, category))
+		elif category.ldc_unutilized_amount:
 			entries.extend(self._process_ldc_entries(under_entries, over_entries, category))
 
 		# Case 5: Regular tax withholding processing
@@ -518,6 +520,77 @@ class TaxWithholdingController:
 			constraint=category.ldc_unutilized_amount,
 			default_obj=ldc_config,
 		)
+
+	def _is_return_against_invoice(self) -> bool:
+		return bool(self.doc.get("is_return") and self.doc.get("return_against"))
+
+	def _process_return_ldc_entries(self, under_entries: deque, category: dict) -> list:
+		"""Reverse a return at each certificate rate applied on the original invoice, up to the
+		amount deducted under that certificate, so that its limit is given back."""
+		current_entry = under_entries[0] if under_entries else None
+		if not (current_entry and current_entry.taxable_name == self.doc.name):
+			return []
+
+		entries = []
+		for ldc_entry in self._get_original_ldc_entries(category):
+			if flt(current_entry.taxable_amount, self.precision) >= 0:
+				break
+			entries.extend(self._reverse_ldc_entry(current_entry, ldc_entry, category))
+
+		if not flt(current_entry.taxable_amount, self.precision):
+			under_entries.popleft()
+
+		return entries
+
+	def _reverse_ldc_entry(self, current_entry: dict, ldc_entry: dict, category: dict) -> list:
+		ldc_part = current_entry.copy()
+		ldc_part.taxable_amount = max(current_entry.taxable_amount, -ldc_entry.taxable_amount)
+		current_entry.taxable_amount -= ldc_part.taxable_amount
+
+		return self._merge_entries(
+			deque([ldc_part]),
+			deque(),
+			category,
+			tax_rate=ldc_entry.tax_rate,
+			default_obj={
+				"under_withheld_reason": "Lower Deduction Certificate",
+				"lower_deduction_certificate": ldc_entry.lower_deduction_certificate,
+			},
+		)
+
+	def _get_original_ldc_entries(self, category: dict) -> list:
+		"""Certificate, rate and net taxable amount deducted under it for the original invoice
+		and its earlier returns, including deductions made through later documents."""
+		entry = frappe.qb.DocType(DOCTYPE)
+		taxable_amount = Sum(entry.taxable_amount)
+
+		return (
+			frappe.qb.from_(entry)
+			.select(
+				entry.lower_deduction_certificate,
+				entry.tax_rate,
+				taxable_amount.as_("taxable_amount"),
+			)
+			.where(entry.taxable_doctype == self.doc.doctype)
+			.where(entry.taxable_name.isin(self._get_original_and_return_names()))
+			.where(entry.tax_withholding_category == category.name)
+			.where(IfNull(entry.lower_deduction_certificate, "") != "")
+			.where(entry.status == "Settled")
+			.where(entry.docstatus == 1)
+			.groupby(entry.lower_deduction_certificate, entry.tax_rate)
+			.having(taxable_amount > 0)
+			.orderby(entry.lower_deduction_certificate)
+			.orderby(entry.tax_rate)
+			.run(as_dict=True)
+		)
+
+	def _get_original_and_return_names(self) -> list[str]:
+		returns = frappe.get_all(
+			self.doc.doctype,
+			filters={"return_against": self.doc.return_against, "docstatus": 1},
+			pluck="name",
+		)
+		return [self.doc.return_against, *returns]
 
 	def _update_taxable_amounts(self):
 		if not self.doc.base_net_total:
@@ -733,6 +806,7 @@ class TaxWithholdingController:
 				for_update = False
 
 			tax_row.add_deduct_tax = add_deduct_tax
+			tax_row._fixed_base_tax_amount = base_amount
 			# Set item-wise tax breakup for this tax row
 			self._set_item_wise_tax_for_tds(
 				tax_row, account_head, category_withholding_map, for_update=for_update
@@ -1103,15 +1177,19 @@ class TaxWithholdingController:
 
 	def _clear_existing_tax_amounts(self):
 		for row in self.doc.taxes:
-			if row.is_tax_withholding_account and row.tax_amount:
+			if row.is_tax_withholding_account:
 				row.tax_amount = 0
 				row.base_tax_amount_after_discount_amount = 0
+				row._fixed_base_tax_amount = None
 
 	def calculate_taxes_and_totals(self):
 		self.doc.calculate_taxes_and_totals()
 
 	def get_conversion_rate(self):
 		return self.doc.get("conversion_rate") or 1
+
+	def get_tax_row_conversion_rate(self):
+		return self.get_conversion_rate()
 
 	def on_validate(self):
 		if self._is_tax_withholding_applicable():
@@ -1216,6 +1294,10 @@ class PaymentTaxWithholding(TaxWithholdingController):
 			return self.doc.source_exchange_rate or 1
 		else:
 			return self.doc.target_exchange_rate or 1
+
+	def get_tax_row_conversion_rate(self):
+		# Advance Taxes and Charges rows are in company currency
+		return 1
 
 	def calculate_taxes_and_totals(self):
 		self.doc.apply_taxes()

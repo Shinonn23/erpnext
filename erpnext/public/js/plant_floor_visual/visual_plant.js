@@ -12,6 +12,19 @@ class VisualPlantFloor {
 		}
 	}
 
+	bind_realtime() {
+		frappe.realtime.doctype_subscribe("Workstation");
+		if (this.workstation_status_handler) {
+			frappe.realtime.off("list_update", this.workstation_status_handler);
+		}
+		this.workstation_status_handler = (data) => {
+			if (data.doctype === "Workstation" && frappe.get_route()[0] === "visual-plant-floor") {
+				this.render_plant_visualization();
+			}
+		};
+		frappe.realtime.on("list_update", this.workstation_status_handler);
+	}
+
 	make() {
 		this.wrapper.append(`
 			<div class="plant-floor">
@@ -34,6 +47,7 @@ class VisualPlantFloor {
 	prepare_data() {
 		frappe.call({
 			method: "erpnext.manufacturing.doctype.workstation.workstation.get_workstations",
+			type: "GET",
 			args: {
 				plant_floor: this.plant_floor,
 			},
@@ -124,6 +138,7 @@ class VisualPlantFloor {
 		if (plant_floor) {
 			frappe.call({
 				method: "erpnext.manufacturing.doctype.workstation.workstation.get_workstations",
+				type: "GET",
 				args: {
 					plant_floor: plant_floor,
 					workstation_type: this.workstation_type.get_value(),
@@ -145,42 +160,17 @@ class VisualPlantFloor {
 		});
 
 		$(template).appendTo(this.wrapper.find(".plant-floor-container"));
+
+		this.wrapper.find(".workstation-image").on("click", (e) => {
+			let workstation = $(e.currentTarget).closest(".workstation-wrapper").attr("data-workstation");
+			frappe.set_route("Form", "Workstation", workstation);
+		});
 	}
 
 	prepare_menu() {
 		this.page.add_menu_item(__("Refresh"), () => {
 			this.render_plant_visualization();
 		});
-	}
-
-	update_status(data) {
-		let workstation_card$ = this.wrapper.find(`.workstation-wrapper[data-workstation="${data.name}"]`);
-		workstation_card$.find(".workstation-image-container").empty();
-		let workstation_image = workstation_card$.find(".workstation-image");
-		workstation_image.removeClass("workstation-off");
-
-		if (data.status_image) {
-			workstation_card$
-				.find(".workstation-image-container")
-				.append(`<img class="workstation-image-cls" src="${data.status_image}" />`);
-		} else {
-			workstation_card$
-				.find(".workstation-image-container")
-				.append(
-					`<div class="workstation-image-cls workstation-abbr" style="margin:6px; height:82px">${frappe.get_abbr(
-						frappe.utils.escape_html(data.name),
-						2
-					)}</div>`
-				);
-		}
-
-		if (data.status !== "Production") {
-			workstation_image.addClass("workstation-off");
-		}
-
-		workstation_card$.find(".indicator-pill").removeClass(data.old_color);
-		workstation_card$.find(".indicator-pill").addClass(data.color);
-		workstation_card$.find(".workstation-status-title").text(data.status);
 	}
 }
 

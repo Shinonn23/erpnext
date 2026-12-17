@@ -4,7 +4,7 @@ import { test } from "node:test";
 import vm from "node:vm";
 
 const source = fs.readFileSync(
-  new URL("../../regulatory_affairs/item.js", import.meta.url),
+  new URL("../../../../connect_diagnostics_setup/connect_diagnostics_setup/public/js/regulatory_item.js", import.meta.url),
   "utf8"
 );
 

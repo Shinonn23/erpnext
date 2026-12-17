@@ -44,8 +44,21 @@ class StockEntryType(Document):
 
 	def validate(self):
 		self.validate_standard_type()
+		self.validate_add_to_transit()
 		if self.add_to_transit and self.purpose != "Material Transfer":
 			self.add_to_transit = 0
+
+	def on_trash(self):
+		if self.is_standard:
+			frappe.throw(_("Standard Stock Entry Type {0} cannot be deleted").format(frappe.bold(self.name)))
+
+	def validate_add_to_transit(self):
+		if self.is_standard and self.add_to_transit:
+			frappe.throw(
+				_(
+					"Add to Transit cannot be enabled on the standard Stock Entry Type {0}. Create a separate Stock Entry Type for transit transfers."
+				).format(frappe.bold(self.name))
+			)
 
 	def validate_standard_type(self):
 		if self.is_standard and self.name not in [
@@ -204,22 +217,20 @@ class ManufactureEntry:
 		batches = frappe._dict()
 
 		if _avl_dict.serial_nos:
-			serial_nos = _avl_dict.serial_nos[: cint(qty)]
+			serial_nos = [sn for sn, sn_qty in _avl_dict.serial_nos.items() if sn_qty > 0][: cint(qty)]
 			qty -= len(serial_nos)
 			for sn in serial_nos:
-				_avl_dict.serial_nos.remove(sn)
+				del _avl_dict.serial_nos[sn]
 
 		elif _avl_dict.batches:
-			batches = frappe._dict()
+			precision = frappe.get_precision("Serial and Batch Entry", "qty")
 			for batch_no, batch_qty in _avl_dict.batches.items():
 				if qty <= 0:
 					break
-				if batch_qty <= qty:
+				batch_qty = flt(min(batch_qty, qty), precision)
+				if batch_qty > 0:
 					batches[batch_no] = batch_qty
-					qty -= batch_qty
-				else:
-					batches[batch_no] = qty
-					qty = 0
+					qty = flt(qty - batch_qty, precision)
 
 			for _used_batch_no in batches:
 				_avl_dict.batches[_used_batch_no] -= batches[_used_batch_no]
@@ -268,12 +279,21 @@ class ManufactureEntry:
 				stock_entry_detail.storage_location,
 				stock_entry_detail.to_storage_location,
 				stock_entry.purpose,
+				stock_entry.is_return,
 			)
 			.where(
 				(stock_entry.job_card == self.job_card)
 				& (stock_entry_detail.serial_and_batch_bundle.isnotnull())
 				& (stock_entry.docstatus == 1)
-				& (stock_entry.purpose.isin(["Material Transfer for Manufacture", "Manufacture"]))
+				& (
+					stock_entry.purpose.isin(
+						[
+							"Material Transfer for Manufacture",
+							"Manufacture",
+							"Material Consumption for Manufacture",
+						]
+					)
+				)
 			)
 			.orderby(stock_entry.posting_date, stock_entry.posting_time)
 		).run(as_dict=True)

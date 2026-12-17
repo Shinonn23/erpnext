@@ -28,6 +28,10 @@ from erpnext.accounts.report.financial_statements import (
 	snapshot_has_dimension_columns,
 )
 from erpnext.accounts.report.utils import convert_to_presentation_currency, get_currency
+from erpnext.accounts.report.utils import (
+	has_gl_entry_restrictions,
+	validate_date_range,
+)
 from erpnext.accounts.utils import get_account_currency
 
 DEBIT_CREDIT_DICT = {
@@ -75,7 +79,7 @@ def validate_filters(filters, account_details):
 	if not filters.get("company"):
 		frappe.throw(_("{0} is mandatory").format(_("Company")))
 
-	if not filters.get("from_date") and not filters.get("to_date"):
+	if not filters.get("from_date") or not filters.get("to_date"):
 		frappe.throw(
 			_("{0} and {1} are mandatory").format(frappe.bold(_("From Date")), frappe.bold(_("To Date")))
 		)
@@ -99,8 +103,7 @@ def validate_filters(filters, account_details):
 	if filters.get("voucher_no") and filters.get("categorize_by") in ["Categorize by Voucher"]:
 		frappe.throw(_("Can not filter based on Voucher No, if grouped by Voucher"))
 
-	if filters.from_date > filters.to_date:
-		frappe.throw(_("From Date must be before To Date"))
+	validate_date_range(filters)
 
 	for dimension in ("project", *ADDITIONAL_NATIVE_DIMENSIONS):
 		if filters.get(dimension):
@@ -161,7 +164,11 @@ def set_account_currency(filters):
 				)
 
 		filters["account_currency"] = account_currency or filters.company_currency
-		if filters.account_currency != filters.company_currency and not filters.presentation_currency:
+		if (
+			filters.account_currency != filters.company_currency
+			and not filters.presentation_currency
+			and not filters.get("show_amount_in_company_currency")
+		):
 			filters.presentation_currency = filters.account_currency
 
 	return filters
@@ -243,10 +250,19 @@ def get_gl_entries(filters, accounting_dimensions):
 		if gl_entry.party_type and gl_entry.party:
 			gl_entry.party_name = party_name_map.get(gl_entry.party_type, {}).get(gl_entry.party)
 
-	if filters.get("presentation_currency"):
-		return convert_to_presentation_currency(gl_entries, currency_map, filters)
-	else:
+	return convert_gl_entries_currency(gl_entries, currency_map, filters)
+
+
+def convert_gl_entries_currency(gl_entries, currency_map, filters):
+	if not filters.get("presentation_currency"):
 		return gl_entries
+
+	return convert_to_presentation_currency(
+		gl_entries,
+		currency_map,
+		filters,
+		use_account_currency=not filters.get("convert_at_reporting_date_rate"),
+	)
 
 
 def get_conditions(filters):
@@ -530,21 +546,25 @@ def get_totals_dict():
 	)
 
 
-def get_group_by_field(group_by):
+def get_group_by_fields(group_by: str | None) -> tuple[str, ...]:
 	if group_by == "Categorize by Party":
-		return "party"
+		return ("party_type", "party")
 	elif group_by in ["Categorize by Voucher (Consolidated)", "Categorize by Account"]:
-		return "account"
+		return ("account",)
 	else:
-		return "voucher_no"
+		return ("voucher_type", "voucher_no")
+
+
+def get_group_by_value(gle: dict, group_by_fields: tuple[str, ...]) -> tuple:
+	return tuple(gle.get(field) for field in group_by_fields)
 
 
 def initialize_gle_map(gl_entries, filters):
 	gle_map = {}
-	group_by = get_group_by_field(filters.get("categorize_by"))
+	group_by = get_group_by_fields(filters.get("categorize_by"))
 
 	for gle in gl_entries:
-		group_by_value = gle.get(group_by)
+		group_by_value = get_group_by_value(gle, group_by)
 		if group_by_value not in gle_map:
 			gle_map[group_by_value] = _dict(
 				totals=get_totals_dict(),
@@ -556,7 +576,7 @@ def initialize_gle_map(gl_entries, filters):
 def get_accountwise_gle(filters, accounting_dimensions, gl_entries, gle_map):
 	entries = []
 	consolidated_gle = {}
-	group_by = get_group_by_field(filters.get("categorize_by"))
+	group_by = get_group_by_fields(filters.get("categorize_by"))
 	group_by_voucher_consolidated = filters.get("categorize_by") == "Categorize by Voucher (Consolidated)"
 
 	if filters.get("show_net_values_in_party_account"):
@@ -608,7 +628,7 @@ def get_accountwise_gle(filters, accounting_dimensions, gl_entries, gle_map):
 
 	totals = get_totals_dict()
 	for gle in gl_entries:
-		group_by_value = gle.get(group_by)
+		group_by_value = get_group_by_value(gle, group_by)
 		gle.voucher_subtype = _(gle.voucher_subtype)
 		gle.remarks = _(gle.remarks)
 		gle.party_type = _(gle.party_type)
@@ -884,7 +904,13 @@ def get_columns(filters):
 					{"label": _(dim.label), "options": dim.label, "fieldname": dim.fieldname, "width": 100}
 				)
 		columns.append(
-			{"label": _("Cost Center"), "options": "Cost Center", "fieldname": "cost_center", "width": 100}
+			{
+				"label": _("Cost Center"),
+				"fieldname": "cost_center",
+				"fieldtype": "Link",
+				"options": "Cost Center",
+				"width": 100,
+			}
 		)
 
 	columns.extend(
@@ -911,6 +937,9 @@ def get_columns(filters):
 
 
 def execute_snapshot_report(filters):
+	if has_gl_entry_restrictions():
+		return execute(filters)
+
 	from frappe.database.duckdb.database import get_latest_sync
 
 	if conn := get_latest_sync("GL Entry"):
@@ -1069,9 +1098,7 @@ def get_gl_entries_duckdb(filters, accounting_dimensions, conn):
 		if gl_entry.party_type and gl_entry.party:
 			gl_entry.party_name = party_name_map.get(gl_entry.party_type, {}).get(gl_entry.party)
 
-	if filters.get("presentation_currency"):
-		return convert_to_presentation_currency(gl_entries, currency_map, filters)
-	return gl_entries
+	return convert_gl_entries_currency(gl_entries, currency_map, filters)
 
 
 def _build_gl_conditions_duckdb(filters):

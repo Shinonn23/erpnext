@@ -11,6 +11,7 @@ from frappe.utils import flt
 
 from erpnext.accounts.doctype.pos_invoice_merge_log.pos_invoice_merge_log import (
 	consolidate_pos_invoices,
+	is_merge_job_running,
 	unconsolidate_pos_invoices,
 )
 from erpnext.controllers.status_updater import StatusUpdater
@@ -218,6 +219,31 @@ class POSClosingEntry(StatusUpdater):
 
 		frappe.throw(error_list, title=_("Invalid Sales Invoices"), as_list=True)
 
+	def before_submit(self):
+		self.validate_session_invoices_are_included()
+
+	def validate_session_invoices_are_included(self):
+		included_invoices = {d.pos_invoice for d in self.pos_invoices} | {
+			d.sales_invoice for d in self.sales_invoices
+		}
+		session_invoices = get_session_invoices(
+			self.period_start_date, frappe.utils.now_datetime(), self.pos_profile, self.user
+		)
+		missing_invoices = [d.name for d in session_invoices if d.name not in included_invoices]
+		if not missing_invoices:
+			return
+
+		invoice_list = ", ".join(frappe.bold(name) for name in missing_invoices[:10])
+		if len(missing_invoices) > 10:
+			invoice_list += " " + _("and {0} more").format(len(missing_invoices) - 10)
+
+		frappe.throw(
+			_(
+				"Invoices {0} of this POS session are not in this POS Closing Entry. Create the POS Closing Entry again to include them."
+			).format(invoice_list),
+			title=_("Missing Invoices"),
+		)
+
 	def on_submit(self):
 		consolidate_pos_invoices(closing_entry=self)
 		frappe.publish_realtime(
@@ -228,8 +254,11 @@ class POSClosingEntry(StatusUpdater):
 
 		self.update_sales_invoices_closing_entry()
 
+	def onload(self):
+		self.set_onload("is_stuck_in_queue", self.is_stuck_in_queue())
+
 	def before_cancel(self):
-		if self.status != "Failed":
+		if not self.can_retry():
 			self.check_pce_is_cancellable()
 
 	def on_cancel(self):
@@ -237,9 +266,35 @@ class POSClosingEntry(StatusUpdater):
 
 		self.update_sales_invoices_closing_entry(cancel=True)
 
-	@frappe.whitelist()
+	@frappe.whitelist(methods=["POST"])
 	def retry(self):
-		consolidate_pos_invoices(closing_entry=self)
+		self.load_from_db()
+		if self.docstatus == 0 or not self.can_retry():
+			frappe.throw(
+				_("Only a POS Closing Entry that is Failed, or Queued with no running job, can be retried")
+			)
+
+		if self.docstatus == 2:
+			self.check_permission("cancel")
+			self.check_pce_is_cancellable()
+			unconsolidate_pos_invoices(closing_entry=self)
+		else:
+			self.check_permission("submit")
+			self.validate_session_invoices_are_included()
+			consolidate_pos_invoices(closing_entry=self)
+
+	def can_retry(self):
+		if self.status == "Failed":
+			return True
+		# Locking read: the merge job may have finished after this entry was loaded.
+		return (
+			self.is_stuck_in_queue()
+			and frappe.db.get_value("POS Closing Entry", self.name, "status", for_update=True) == "Queued"
+		)
+
+	def is_stuck_in_queue(self):
+		# A killed worker skips the job's except block, so the status stays Queued with no job behind it.
+		return self.status == "Queued" and not is_merge_job_running(self.name)
 
 	def update_opening_entry(self, for_cancel=False):
 		opening_entry = frappe.get_doc("POS Opening Entry", self.pos_opening_entry)
@@ -285,21 +340,21 @@ def get_invoices(start, end, pos_profile, user):
 	check_pos_profile_access(pos_profile)
 
 	frappe.has_permission("Sales Invoice", throw=True)
-	sales_inv_query = build_invoice_query("Sales Invoice", user, pos_profile, start, end)
-
-	query = sales_inv_query
-
-	if invoice_doctype == "POS Invoice":
+	if frappe.db.get_single_value("POS Settings", "invoice_type") == "POS Invoice":
 		frappe.has_permission("POS Invoice", throw=True)
-		pos_inv_query = build_invoice_query("POS Invoice", user, pos_profile, start, end)
-		query = query + pos_inv_query
+
+	invoices = get_session_invoices(start, end, pos_profile, user)
+
+	return {"invoices": invoices, "payments": get_payments(invoices), "taxes": get_taxes(invoices)}
+
+
+def get_session_invoices(start, end, pos_profile, user):
+	query = build_invoice_query("Sales Invoice", user, pos_profile, start, end)
+	if frappe.db.get_single_value("POS Settings", "invoice_type") == "POS Invoice":
+		query = query + build_invoice_query("POS Invoice", user, pos_profile, start, end)
 
 	query = query.orderby(query.timestamp)
-	invoices = query.run(as_dict=1)
-
-	data = {"invoices": invoices, "payments": get_payments(invoices), "taxes": get_taxes(invoices)}
-
-	return data
+	return query.run(as_dict=1)
 
 
 def get_payments(invoices):

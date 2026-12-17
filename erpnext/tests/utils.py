@@ -4,8 +4,10 @@
 import unittest
 from contextlib import contextmanager
 from typing import Any, NewType
+from unittest.mock import patch
 
 import frappe
+import requests
 from frappe import _
 from frappe.core.doctype.report.report import get_report_module_dotted_path
 from frappe.custom.doctype.custom_field.custom_field import create_custom_fields
@@ -180,11 +182,13 @@ class BootStrapTestData:
 		self.make_asset_maintenance_team()
 		self.make_asset_category()
 		self.update_stock_settings()
+		self.update_manufacturing_settings()
 		self.make_item()
 		self.make_product_bundle()
 		self.make_location()
 		self.make_price_list()
 		self.make_item_price()
+		self.make_currency_exchange()
 		self.make_loyalty_program()
 		self.make_shareholder()
 		self.make_sales_taxes_template()
@@ -253,9 +257,11 @@ class BootStrapTestData:
 		stock_settings.auto_indent = 1
 		stock_settings.auto_insert_price_list_rate_if_missing = 1
 		stock_settings.update_price_list_based_on = "Rate"
-		stock_settings.set_qty_in_transactions_based_on_serial_no_input = 1
 		stock_settings.enable_serial_and_batch_no_for_item = 1
 		stock_settings.save()
+
+	def update_manufacturing_settings(self):
+		frappe.db.set_single_value("Manufacturing Settings", "enable_operations_and_job_cards", 1)
 
 	def make_records(self, key, records):
 		doctype = records[0].get("doctype")
@@ -349,7 +355,7 @@ class BootStrapTestData:
 				"selling": 0,
 			},
 		]
-		self.make_records(["price_list_name", "enabled", "selling", "buying", "currency"], records)
+		self.make_records(["price_list_name"], records)
 
 	def make_monthly_distribution(self):
 		records = [
@@ -2578,6 +2584,38 @@ class BootStrapTestData:
 				record["uom"] = frappe.get_cached_value("Item", record["item_code"], "stock_uom")
 		self.make_records(["item_code", "price_list", "price_list_rate", "uom"], records)
 
+	def make_currency_exchange(self):
+		"""Seed current-dated USD<->INR rates so foreign-currency documents
+		transacted on ``today()`` resolve an exchange rate deterministically.
+
+		Without this, ``get_exchange_rate`` finds no in-window Currency Exchange
+		record and falls back to an external API that is unreachable in CI,
+		returning ``0`` and breaking tests that create USD documents. The rates
+		mirror the latest values in the Currency Exchange ``test_records`` so
+		cost calculations stay unchanged regardless of which record is picked.
+		"""
+		records = [
+			{
+				"doctype": "Currency Exchange",
+				"date": today(),
+				"from_currency": "USD",
+				"to_currency": "INR",
+				"exchange_rate": 62.9,
+				"for_buying": 1,
+				"for_selling": 1,
+			},
+			{
+				"doctype": "Currency Exchange",
+				"date": today(),
+				"from_currency": "INR",
+				"to_currency": "USD",
+				"exchange_rate": 0.0167,
+				"for_buying": 1,
+				"for_selling": 1,
+			},
+		]
+		self.make_records(["from_currency", "to_currency", "date", "for_buying", "for_selling"], records)
+
 	def make_operation(self):
 		records = [
 			{"doctype": "Operation", "name": "_Test Operation 1", "workstation": "_Test Workstation 1"}
@@ -3050,6 +3088,8 @@ class ERPNextTestSuite(unittest.TestCase):
 		frappe.set_user("Administrator")
 		frappe.db.rollback()
 		frappe.local.request_cache.clear()
+		# values cached from rolled-back rows, e.g. a party's GL currency
+		frappe.local.cache.clear()
 		if hasattr(frappe.local, "future_sle"):
 			frappe.local.future_sle.clear()
 
@@ -3062,9 +3102,11 @@ class ERPNextTestSuite(unittest.TestCase):
 	def set_user(self, user: str):
 		try:
 			old_user = frappe.session.user
+			# nosemgrep: frappe-semgrep-rules.rules.security.frappe-setuser -- test helper restores the user
 			frappe.set_user(user)
 			yield
 		finally:
+			# nosemgrep: frappe-semgrep-rules.rules.security.frappe-setuser -- test helper restores the user
 			frappe.set_user(old_user)
 
 
@@ -3092,3 +3134,20 @@ def change_settings(doctype, settings_dict=None, /, **settings) -> None:
 	for key, value in previous_settings.items():
 		setattr(settings, key, value)
 	settings.save(ignore_permissions=True)
+
+
+def make_email_template(subject: str, response: str) -> str:
+	"""Insert a test Email Template and return its name."""
+	template = frappe.get_doc(
+		{
+			"doctype": "Email Template",
+			"name": "_Test Email Template",
+			"subject": subject,
+			"response": response,
+		}
+	).insert()
+	return template.name
+
+
+def refuse_network_call(request, **kwargs):
+	raise requests.ConnectionError(f"Tests must not make network calls: {request.url}")

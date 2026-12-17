@@ -22,7 +22,7 @@ frappe.listview_settings["Purchase Receipt"] = {
 			Closed: "green",
 		};
 		if (colors[doc.status]) {
-			return [__(doc.status), colors[doc.status], "status,=," + doc.status];
+			return [__(doc.status, null, "Purchase Receipt"), colors[doc.status], "status,=," + doc.status];
 		}
 	},
 

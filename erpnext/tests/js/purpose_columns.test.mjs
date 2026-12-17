@@ -72,7 +72,7 @@ test("a Stock Entry row opened after a type change follows the current warehouse
 
 function movement_helpers() {
   const source = read("../../assets/doctype/asset_movement/asset_movement.js");
-  const start = source.indexOf("const MOVEMENT_FIELDS_BY_PURPOSE");
+  const start = source.indexOf("function movement_fields(");
   const end = source.indexOf(
     "async function set_material_request_purpose_lock",
     start
@@ -118,6 +118,8 @@ test("service equipment and borrowing rows keep the places the system writes", (
     { ...ROW, service_equipment: "EQ" }
   );
   assert.equal("target_location" in equipment, false);
+  const asset = hidden_movement_values({ doc: { purpose: "Issue" } }, { ...ROW, asset: "ASSET", service_equipment: "EQ" });
+  assert.equal(asset.target_location, null);
   const borrowing = hidden_movement_values(
     { doc: { purpose: "Issue", is_borrowing_transaction: 1 } },
     ROW

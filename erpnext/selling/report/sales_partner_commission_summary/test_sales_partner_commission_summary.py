@@ -3,12 +3,21 @@
 
 import frappe
 from frappe import _
+from frappe.core.doctype.user_permission.test_user_permission import create_user
 from frappe.desk.query_report import run
+from frappe.permissions import add_user_permission, remove_user_permission
+from frappe.utils import getdate
 from frappe.utils.data import comma_or
 
+from erpnext.accounts.doctype.pos_closing_entry.pos_closing_entry import make_closing_entry_from_opening
+from erpnext.accounts.doctype.pos_invoice.test_pos_invoice import POSInvoiceTestMixin, create_pos_invoice
+from erpnext.accounts.doctype.sales_invoice.test_sales_invoice import create_sales_invoice
+from erpnext.controllers.sales_and_purchase_return import make_return_doc
+from erpnext.selling.doctype.sales_order.test_sales_order import make_sales_order
 from erpnext.selling.report.sales_partner_commission_summary.sales_partner_commission_summary import (
 	SALES_TRANSACTION_DOCTYPES,
 )
+from erpnext.stock.doctype.delivery_note.test_delivery_note import create_delivery_note
 from erpnext.stock.doctype.stock_entry.test_stock_entry import make_stock_entry
 from erpnext.tests.utils import ERPNextTestSuite
 
@@ -45,19 +54,11 @@ class SalesPartnerSummaryReportTestMixin(ERPNextTestSuite):
 		self.assertNotEqual(posting_date_column.get("label"), "Order Date")
 
 	def create_transactions(self, doctype):
-		from erpnext.accounts.doctype.pos_invoice.test_pos_invoice import (
-			POSInvoiceTestMixin,
-			create_pos_invoice,
-		)
-		from erpnext.accounts.doctype.sales_invoice.test_sales_invoice import create_sales_invoice
-		from erpnext.selling.doctype.sales_order.test_sales_order import make_sales_order
-		from erpnext.stock.doctype.delivery_note.test_delivery_note import create_delivery_note
-
 		make_transaction_funcs = {
 			"Sales Order": make_sales_order,
 			"Sales Invoice": create_sales_invoice,
 			"Delivery Note": create_delivery_note,
-			"POS Invoice": create_pos_invoice,
+			"POS Invoice": self.make_pos_invoice,
 		}
 		self.date_field = "transaction_date" if doctype == "Sales Order" else "posting_date"
 
@@ -220,8 +221,6 @@ class SalesPartnerSummaryReportTestMixin(ERPNextTestSuite):
 		self.cancelled_doc.cancel()
 
 	def transaction_doc_returned(self):
-		from erpnext.controllers.sales_and_purchase_return import make_return_doc
-
 		args = {
 			"item_code": "_Test Item",
 			"rate": 90,
@@ -238,6 +237,9 @@ class SalesPartnerSummaryReportTestMixin(ERPNextTestSuite):
 
 		self.to_be_returned_doc.save()
 		self.to_be_returned_doc.submit()
+
+		if self.to_be_returned_doc.doctype == "POS Invoice":
+			self.open_pos_session("2026-01-19")
 
 		self.returned_doc = make_return_doc(self.to_be_returned_doc.doctype, self.to_be_returned_doc.name)
 		self.returned_doc.posting_date = "2026-01-19"
@@ -264,6 +266,34 @@ class TestSalesPartnerCommissionSummary(SalesPartnerSummaryReportTestMixin):
 
 	def test_posting_date_column_label(self):
 		self.assert_posting_date_label()
+
+	def test_company_restriction_not_leaked(self):
+		so = make_sales_order(transaction_date="2026-01-14", do_not_save=1)
+		so.sales_partner = "_Test Sales Partner India - 1"
+		so.save()
+		so.submit()
+
+		user = create_user("sp_summary_restricted@example.com", "Sales Manager").name
+
+		# A user permitted on the order's company still sees it
+		add_user_permission("Company", "_Test Company", user)
+		try:
+			frappe.set_user(user)
+			permitted_rows = run(self.report_name, self.filters).get("result")[:-1]
+		finally:
+			frappe.set_user("Administrator")
+			remove_user_permission("Company", "_Test Company", user)
+		self.assertTrue(any(row.get("name") == so.name for row in permitted_rows))
+
+		# A user restricted to another company does not see it
+		add_user_permission("Company", "_Test Company 1", user)
+		try:
+			frappe.set_user(user)
+			restricted_rows = run(self.report_name, self.filters).get("result")[:-1]
+		finally:
+			frappe.set_user("Administrator")
+			remove_user_permission("Company", "_Test Company 1", user)
+		self.assertFalse(any(row.get("name") == so.name for row in restricted_rows))
 
 	def test_sales_order_sp_commission_summary(self):
 		self.filters["doctype"] = "Sales Order"

@@ -9,6 +9,7 @@
  "engine": "InnoDB",
  "field_order": [
   "purpose",
+  "is_made_from_valuation_comparison",
   "company",
   "naming_series",
   "stock_count",
@@ -78,6 +79,15 @@
    "label": "Purpose",
    "options": "\nOpening Stock\nStock Reconciliation\nAdjustment Entry",
    "reqd": 1
+  },
+  {
+   "default": "0",
+   "fieldname": "is_made_from_valuation_comparison",
+   "fieldtype": "Check",
+   "hidden": 1,
+   "label": "Made from Stock Valuation Comparison",
+   "no_copy": 1,
+   "read_only": 1
   },
   {
    "fieldname": "col1",

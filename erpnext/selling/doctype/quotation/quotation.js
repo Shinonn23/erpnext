@@ -203,14 +203,15 @@ erpnext.selling.QuotationController = class QuotationController extends erpnext.
 	set_dynamic_field_label() {
 		if (this.frm.doc.quotation_to == "Customer") {
 			this.frm.set_df_property("party_name", "label", "Customer");
-			this.frm.fields_dict.party_name.get_query = null;
+			this.frm.fields_dict.party_name.get_query = erpnext.queries.customer;
 		} else if (this.frm.doc.quotation_to == "Lead") {
 			this.frm.set_df_property("party_name", "label", "Lead");
 			this.frm.fields_dict.party_name.get_query = function () {
 				return { query: "erpnext.controllers.queries.lead_query" };
 			};
-		} else if (this.frm.doc.quotation_to == "Prospect") {
-			this.frm.set_df_property("party_name", "label", "Prospect");
+		} else if (this.frm.doc.quotation_to) {
+			// Prospect, CRM Deal: default search, without the Customer or Lead query
+			this.frm.set_df_property("party_name", "label", this.frm.doc.quotation_to);
 			this.frm.fields_dict.party_name.get_query = null;
 		}
 	}
@@ -262,6 +263,7 @@ erpnext.selling.QuotationController = class QuotationController extends erpnext.
 
 		frappe.call({
 			method: "erpnext.crm.doctype.lead.lead.get_lead_details",
+			type: "GET",
 			args: {
 				lead: this.frm.doc.party_name,
 				posting_date: this.frm.doc.transaction_date,

@@ -33,6 +33,8 @@ class ProductBundle(Document):
 	def validate(self):
 		self.validate_main_item()
 		self.validate_child_items()
+		self.validate_not_nested()
+		self.validate_child_items_uom()
 		self.validate_child_items_qty_non_zero()
 		self.validate_child_items_uom()
 		from erpnext.utilities.transaction_base import validate_uom_is_integer
@@ -84,6 +86,12 @@ class ProductBundle(Document):
 
 	def validate_child_items(self):
 		for item in self.items:
+			if item.item_code == self.new_item_code:
+				frappe.throw(
+					_("Row #{0}: A Product Bundle cannot contain its own parent Item {1}.").format(
+						item.idx, frappe.bold(item.item_code)
+					)
+				)
 			if frappe.db.exists("Product Bundle", {"name": item.item_code, "disabled": 0}):
 				frappe.throw(
 					_(

@@ -12,6 +12,6 @@ frappe.listview_settings["Pick List"] = {
 			Cancelled: "red",
 			Closed: "green",
 		};
-		return [__(doc.status), status_colors[doc.status], "status,=," + doc.status];
+		return [__(doc.status, null, "Pick List"), status_colors[doc.status], "status,=," + doc.status];
 	},
 };

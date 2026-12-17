@@ -11,12 +11,16 @@ from frappe.desk.reportview import get_filters_cond, get_match_cond
 from frappe.permissions import has_permission
 from frappe.query_builder import Case, Criterion
 from frappe.query_builder.functions import Coalesce, Concat, Locate, NullIf, Sum
+from frappe.query_builder import DocType
+from frappe.query_builder.functions import Lower
+from frappe.query_builder.terms import NamedParameterWrapper
 from frappe.utils import cint, nowdate, today, unique
 from pypika import Order
 
 import erpnext
-from erpnext.accounts.utils import build_qb_match_conditions
-from erpnext.selling.doctype.party_specific_item.party_specific_item import get_restricted_items_condition
+from erpnext.selling.doctype.party_specific_item.party_specific_item import get_allowed_items_condition
+from erpnext.stock.doctype.company_restriction.company_restriction import get_restriction_criterion
+from erpnext.stock.doctype.item.item import get_allowed_uoms
 from erpnext.stock.doctype.item.item_search import get_item_search_candidates
 from erpnext.stock.get_item_details import ItemDetailsCtx, _get_item_tax_template
 from erpnext.stock.item_uom import get_item_uoms, is_item_uom_restricted
@@ -33,16 +37,15 @@ def employee_query(
 	start,
 	page_len,
 	filters,
-	reference_doctype: str | None = None,
-	ignore_user_permissions: bool = False,
 ):
 	doctype = "Employee"
 	conditions = []
 	fields = get_fields(doctype, ["name", "employee_name"])
 	ignore_permissions = False
 
-	if reference_doctype and ignore_user_permissions:
-		ignore_permissions = has_ignored_field(reference_doctype, doctype) and has_permission(
+	# link search sets this only after checking that the field may skip user permissions
+	if frappe.flags.get("ignore_user_permissions_for_doctype") == doctype:
+		ignore_permissions = has_permission(
 			doctype,
 			ptype="select" if frappe.only_has_select_perm(doctype) else "read",
 		)
@@ -179,13 +182,72 @@ def tax_account_query(doctype, txt, searchfield, start, page_len, filters):
 
 @frappe.whitelist()
 @frappe.validate_and_sanitize_search_inputs
+def party_query(
+	doctype: str,
+	txt: str,
+	searchfield: str,
+	start: int,
+	page_len: int,
+	filters: dict | str | None = None,
+):
+	party_name_field = {"Customer": "customer_name", "Supplier": "supplier_name"}.get(doctype)
+	if not party_name_field:
+		frappe.throw(_("Invalid party type: {0}").format(doctype))
+
+	filters = frappe.parse_json(filters) if filters else {}
+	if not isinstance(filters, dict):
+		frappe.throw(_("Party query filters must be a dictionary"))
+
+	company = filters.pop("company", None)
+	fields = get_fields(doctype, ["name", party_name_field])
+	party = DocType(doctype)
+	search_str = f"%{txt}%"
+	txt_no_percent = txt.replace("%", "")
+	search_fields = list(dict.fromkeys([searchfield, *fields]))
+	search_conditions = [party[field].like(search_str) for field in search_fields]
+
+	query = (
+		frappe.qb.get_query(doctype, fields=fields, filters=filters, ignore_permissions=False)
+		.where(party.docstatus < 2)
+		.where(Criterion.any(search_conditions))
+		.orderby(
+			Case()
+			.when(
+				Locate(Lower(txt_no_percent), Lower(party.name)) > 0,
+				Locate(Lower(txt_no_percent), Lower(party.name)),
+			)
+			.else_(99999)
+		)
+		.orderby(
+			Case()
+			.when(
+				Locate(Lower(txt_no_percent), Lower(party[party_name_field])) > 0,
+				Locate(Lower(txt_no_percent), Lower(party[party_name_field])),
+			)
+			.else_(99999)
+		)
+		.orderby(party.idx, order=Order.desc)
+		.orderby(party.name)
+		.orderby(party[party_name_field])
+		.limit(page_len)
+		.offset(start)
+	)
+
+	if company:
+		query = query.where(get_restriction_criterion(doctype, [company]))
+
+	return query.run()
+
+
+@frappe.whitelist()
+@frappe.validate_and_sanitize_search_inputs
 def item_query(
 	doctype: str,
 	txt: str,
 	searchfield: str,
 	start: int,
 	page_len: int,
-	filters: dict | str | None,
+	filters: dict | list | str | None,
 	as_dict: bool = False,
 ):
 	doctype = "Item"
@@ -193,6 +255,8 @@ def item_query(
 
 	if isinstance(filters, str):
 		filters = json.loads(filters)
+
+	company = filters.pop("company", None) if isinstance(filters, dict) else None
 
 	# Get searchfields from meta and use in Item Link field query
 	meta = frappe.get_meta(doctype, cached=True)
@@ -236,7 +300,7 @@ def item_query(
 		if filters.get("customer") or filters.get("supplier"):
 			party_type = "Customer" if filters.get("customer") else "Supplier"
 			party = filters.get("customer") or filters.get("supplier")
-			restricted_items_cond = get_restricted_items_cond(party_type, party)
+			allowed_items_cond = get_allowed_items_cond(party_type, party)
 
 			if filters.get("customer"):
 				del filters["customer"]
@@ -245,6 +309,13 @@ def item_query(
 		else:
 			filters.pop("customer", None)
 			filters.pop("supplier", None)
+
+	company_cond = ""
+	company_params = NamedParameterWrapper()
+	if company:
+		company_cond = "and " + get_restriction_criterion("Item", [company]).get_sql(
+			with_namespace=True, quote_char="`", param_wrapper=company_params, subquery=True
+		)
 
 	description_cond = ""
 	if frappe.db.estimate_count(doctype) < 50000:
@@ -281,7 +352,7 @@ def item_query(
 			columns=columns,
 			scond=searchfields,
 			fcond=get_filters_cond(doctype, filters, conditions).replace("%", "%%"),
-			mcond=get_match_cond(doctype).replace("%", "%%"),
+			mcond=get_match_cond(doctype),
 			description_cond=description_cond,
 			candidate_cond=candidate_cond,
 			restricted_items_cond=restricted_items_cond.replace("%", "%%"),
@@ -294,20 +365,43 @@ def item_query(
 			"start": start,
 			"page_len": page_len,
 			"candidates": tuple(candidates or ()),
+			**company_params.get_parameters(),
 		},
 		as_dict=as_dict,
 	)
 
 
-def get_restricted_items_cond(party_type, party):
-	"""Return a SQL condition that excludes items reserved for other parties."""
-	restricted_items_condition = get_restricted_items_condition(party_type, party)
-	if restricted_items_condition is None:
+def get_allowed_items_cond(party_type, party):
+	"""Return a SQL condition that keeps only the items this party's rules allow."""
+	allowed_items_condition = get_allowed_items_condition(party_type, party)
+	if allowed_items_condition is None:
 		return ""
 
 	item = frappe.qb.DocType("Item")
-	restricted_items = frappe.qb.from_(item).select(item.name).where(restricted_items_condition)
-	return f"and tabItem.name not in ({restricted_items})"
+	allowed_items = frappe.qb.from_(item).select(item.name).where(allowed_items_condition)
+	return f"and tabItem.name in ({allowed_items})"
+
+
+@frappe.whitelist()
+@frappe.validate_and_sanitize_search_inputs
+def subcontracted_item_query(
+	doctype: str, txt: str, searchfield: str, start: int, page_len: int, filters: dict | str | None = None
+):
+	"""Sub-contracted stock items with a default BOM of their own or of their template."""
+	bom_filter = ["default_bom", "is", "set"]
+	if templates := frappe.get_all(
+		"Item", filters={"has_variants": 1, "default_bom": ["is", "set"]}, pluck="name"
+	):
+		bom_filter = [bom_filter, "or", ["variant_of", "in", templates]]
+
+	subcontracted_filters = [
+		["is_stock_item", "=", 1],
+		"and",
+		["is_sub_contracted_item", "=", 1],
+		"and",
+		bom_filter,
+	]
+	return item_query(doctype, txt, searchfield, start, page_len, subcontracted_filters)
 
 
 @frappe.whitelist()
@@ -330,7 +424,7 @@ def bom(doctype, txt, searchfield, start, page_len, filters):
 		limit %(page_len)s offset %(start)s""".format(
 			fields=", ".join(fields),
 			fcond=get_filters_cond(doctype, filters, conditions).replace("%", "%%"),
-			mcond=get_match_cond(doctype).replace("%", "%%"),
+			mcond=get_match_cond(doctype),
 			key=searchfield,
 		),
 		{
@@ -466,6 +560,17 @@ def get_delivery_notes_to_be_billed(
 @frappe.validate_and_sanitize_search_inputs
 def get_batch_no(doctype, txt, searchfield, start, page_len, filters):
 	doctype = "Batch"
+	# Item, not Batch: on this branch Stock User picks batches without any Batch permission
+	frappe.has_permission("Item", "select", doc=filters.get("item_code"), throw=True)
+	if filters.get("warehouse"):
+		erpnext.require_permission("Warehouse", filters.get("warehouse"), "select")
+	else:
+		warehouses = frappe.get_list("Warehouse", pluck="name", limit=0)
+		if not warehouses:
+			return []
+		if len(warehouses) < frappe.db.count("Warehouse"):
+			filters["warehouse"] = warehouses
+
 	meta = frappe.get_meta(doctype, cached=True)
 	searchfields = meta.get_search_fields()
 	page_len = 300
@@ -558,7 +663,9 @@ def get_batches_from_stock_ledger_entries(searchfields, txt, filters, start=0, p
 		Concat("EXP-", batch_table.expiry_date).as_("expiry_date"),
 	)
 
-	if filters.get("warehouse"):
+	if isinstance(filters.get("warehouse"), list):
+		query = query.where(stock_ledger_entry.warehouse.isin(filters.get("warehouse")))
+	elif filters.get("warehouse"):
 		query = query.where(stock_ledger_entry.warehouse == filters.get("warehouse"))
 
 	if filters.get("storage_location"):
@@ -623,7 +730,9 @@ def get_batches_from_serial_and_batch_bundle(searchfields, txt, filters, start=0
 		Concat("EXP-", batch_table.expiry_date),
 	)
 
-	if filters.get("warehouse"):
+	if isinstance(filters.get("warehouse"), list):
+		bundle_query = bundle_query.where(stock_ledger_entry.warehouse.isin(filters.get("warehouse")))
+	elif filters.get("warehouse"):
 		bundle_query = bundle_query.where(stock_ledger_entry.warehouse == filters.get("warehouse"))
 
 	if filters.get("storage_location"):
@@ -680,9 +789,17 @@ def get_account_list(doctype, txt, searchfield, start, page_len, filters):
 @frappe.whitelist()
 @frappe.validate_and_sanitize_search_inputs
 def get_blanket_orders(doctype, txt, searchfield, start, page_len, filters):
+	from erpnext.selling.doctype.quotation.quotation import get_existing_customer_name
+
+	party = filters.get("party")
+	if filters.get("quotation_to"):
+		party = get_existing_customer_name(filters.get("quotation_to"), party)
+
 	bo_filters = [
 		["docstatus", "=", 1],
+		["name", "like", f"%{txt}%"],
 		["blanket_order_type", "=", filters.get("blanket_order_type")],
+		["customer" if filters.get("blanket_order_type") == "Selling" else "supplier", "=", party],
 		["company", "=", filters.get("company")],
 	]
 
@@ -705,6 +822,8 @@ def get_blanket_orders(doctype, txt, searchfield, start, page_len, filters):
 		filters=bo_filters,
 		fields=["name", "blanket_order_type", "to_date"],
 		group_by="name",
+		limit_start=start,
+		limit_page_length=page_len,
 		as_list=True,
 	)
 
@@ -733,12 +852,8 @@ def get_income_account(doctype, txt, searchfield, start, page_len, filters):
 	if filters.get("company"):
 		condition.append(acc.company.eq(filters.get("company")))
 
-	user_perms = build_qb_match_conditions(dt)
-	condition.extend(user_perms)
-
 	return (
-		qb.from_(acc)
-		.select(acc.name)
+		frappe.qb.get_query(dt, fields=["name"], ignore_permissions=False)
 		.where(Criterion.all(condition))
 		.orderby(acc.idx, order=Order.desc)
 		.orderby(acc.name)
@@ -773,7 +888,8 @@ def get_filtered_dimensions(doctype, txt, searchfield, start, page_len, filters,
 
 	for field in searchfields:
 		or_filters.append([field, "LIKE", "%%%s%%" % txt])
-		fields.append(field)
+		if field not in fields:
+			fields.append(field)
 
 	if dimension_filters:
 		if dimension_filters["allow_or_restrict"] == "Allow":
@@ -831,10 +947,11 @@ def get_expense_account(doctype, txt, searchfield, start, page_len, filters):
 	if filters.get("company"):
 		condition.append(acc.company.eq(filters.get("company")))
 
-	user_perms = build_qb_match_conditions(dt)
-	condition.extend(user_perms)
-
-	return qb.from_(acc).select(acc.name).where(Criterion.all(condition)).run()
+	return (
+		frappe.qb.get_query(dt, fields=["name"], ignore_permissions=False)
+		.where(Criterion.all(condition))
+		.run()
+	)
 
 
 @frappe.whitelist()
@@ -851,21 +968,29 @@ def warehouse_query(doctype, txt, searchfield, start, page_len, filters):
 		searchfield = meta.get("title_field")
 		warehouse_field = meta.get("title_field")
 
-	query = """select `tabWarehouse`.`{warehouse_field}`,
-		CONCAT_WS(' : ', 'Actual Qty', ifnull(round(`tabBin`.actual_qty, 2), 0 )) actual_qty
-		from `tabWarehouse` left join `tabBin`
-		on `tabBin`.warehouse = `tabWarehouse`.name {bin_conditions}
+	stock_column, bin_join, stock_order = "", "", ""
+	if frappe.has_permission("Bin", "read"):
+		stock_column = (
+			", CONCAT_WS(' : ', 'Actual Qty', ifnull(round(`tabBin`.actual_qty, 2), 0 )) actual_qty"
+		)
+		bin_join = "left join `tabBin` on `tabBin`.warehouse = `tabWarehouse`.name " + get_filters_cond(
+			doctype, filter_dict.get("Bin"), bin_conditions, ignore_permissions=True
+		)
+		stock_order = "ifnull(`tabBin`.actual_qty, 0) desc,"
+
+	query = """select `tabWarehouse`.`{warehouse_field}` {stock_column}
+		from `tabWarehouse` {bin_join}
 		where
 			`tabWarehouse`.`{key}` like {txt}
 			{fcond} {mcond}
-		order by ifnull(`tabBin`.actual_qty, 0) desc, `tabWarehouse`.`{warehouse_field}` asc
+		order by {stock_order} `tabWarehouse`.`{warehouse_field}` asc
 		limit
 			{page_len} offset {start}
 		""".format(
 		warehouse_field=warehouse_field,
-		bin_conditions=get_filters_cond(
-			doctype, filter_dict.get("Bin"), bin_conditions, ignore_permissions=True
-		),
+		stock_column=stock_column,
+		bin_join=bin_join,
+		stock_order=stock_order,
 		key=searchfield,
 		fcond=get_filters_cond(doctype, filter_dict.get("Warehouse"), conditions),
 		mcond=get_match_cond(doctype),
@@ -909,9 +1034,14 @@ def get_batch_numbers(doctype, txt, searchfield, start, page_len, filters):
 @frappe.whitelist()
 @frappe.validate_and_sanitize_search_inputs
 def item_manufacturer_query(doctype, txt, searchfield, start, page_len, filters):
+	item_code = filters.get("item_code")
+	if not item_code or not isinstance(item_code, str):
+		return []
+
+	frappe.has_permission("Item", "read", item_code, throw=True)
 	item_filters = [
 		["manufacturer", "like", "%" + txt + "%"],
-		["item_code", "=", filters.get("item_code")],
+		["item_code", "=", item_code],
 	]
 
 	item_manufacturers = frappe.get_all(
@@ -1003,8 +1133,13 @@ def get_doctypes_for_closing(doctype, txt, searchfield, start, page_len, filters
 @frappe.whitelist()
 @frappe.validate_and_sanitize_search_inputs
 def get_tax_template(doctype, txt, searchfield, start, page_len, filters):
-	item_doc = frappe.get_cached_doc("Item", filters.get("item_code"))
+	item_code = filters.get("item_code")
 	item_group = filters.get("item_group")
+	if not isinstance(item_code, str) or not isinstance(item_group, str | None):
+		frappe.throw(_("Invalid Item Code or Item Group"), frappe.PermissionError)
+
+	frappe.has_permission("Item", "read", item_code, throw=True)
+	item_doc = frappe.get_cached_doc("Item", item_code)
 	company = filters.get("company")
 	taxes = item_doc.taxes or []
 
@@ -1041,7 +1176,7 @@ def get_tax_template(doctype, txt, searchfield, start, page_len, filters):
 
 		ctx = ItemDetailsCtx(
 			{
-				"item_code": filters.get("item_code"),
+				"item_code": item_code,
 				"posting_date": valid_from,
 				"tax_category": filters.get("tax_category"),
 				"company": company,
@@ -1051,7 +1186,11 @@ def get_tax_template(doctype, txt, searchfield, start, page_len, filters):
 
 		taxes = _get_item_tax_template(ctx, taxes, for_validate=True)
 		txt = txt.lower()
-		return [(d,) for d in set(taxes) if not txt or txt in d.lower()]
+		templates = [d for d in set(taxes) if not txt or txt in d.lower()]
+		if not templates:
+			return []
+
+		return frappe.get_list("Item Tax Template", filters={"name": ["in", templates]}, as_list=True)
 
 
 def get_fields(doctype, fields=None):
@@ -1129,7 +1268,7 @@ def get_filtered_child_rows(doctype, txt, searchfield, start, page_len, filters)
 
 	table = frappe.qb.DocType(doctype)
 	query = (
-		frappe.get_query(table, filters=filters)
+		frappe.get_query(table, filters=filters, ignore_permissions=False, parent_doctype=parenttype)
 		.select(
 			Concat("#", table.idx, ", ", table.item_code),
 		)
@@ -1152,7 +1291,10 @@ def get_filtered_child_rows(doctype, txt, searchfield, start, page_len, filters)
 def get_item_uom_query(doctype, txt, searchfield, start, page_len, filters):
 	if is_item_uom_restricted():
 		item_code = filters.get("item_code")
-		if not item_code or not frappe.get_list("Item", filters=[["name", "=", item_code]], pluck="name"):
+		items = item_code and frappe.get_list(
+			"Item", filters=[["name", "=", item_code]], fields=["name", "stock_uom", "variant_of"]
+		)
+		if not items:
 			return []
 
 		txt = (txt or "").lower()
@@ -1172,6 +1314,11 @@ def get_item_uom_query(doctype, txt, searchfield, start, page_len, filters):
 @frappe.whitelist()
 @frappe.validate_and_sanitize_search_inputs
 def get_warehouse_address(doctype: str, txt: str, searchfield: str, start: int, page_len: int, filters: dict):
+	warehouse = filters.get("warehouse")
+	if not warehouse or not isinstance(warehouse, str):
+		return []
+
+	frappe.has_permission("Warehouse", "read", warehouse, throw=True)
 	table = frappe.qb.DocType(doctype)
 	child_table = frappe.qb.DocType("Dynamic Link")
 
@@ -1181,7 +1328,7 @@ def get_warehouse_address(doctype: str, txt: str, searchfield: str, start: int, 
 		.on((table.name == child_table.parent) & (child_table.parenttype == doctype))
 		.select(table.name)
 		.where(
-			(child_table.link_name == filters.get("warehouse"))
+			(child_table.link_name == warehouse)
 			& (table.disabled == 0)
 			& (child_table.link_doctype == "Warehouse")
 			& (table.name.like(f"%{txt}%"))
@@ -1190,3 +1337,46 @@ def get_warehouse_address(doctype: str, txt: str, searchfield: str, start: int, 
 		.limit(page_len)
 	)
 	return query.run(as_list=1)
+
+
+@frappe.whitelist()
+@frappe.validate_and_sanitize_search_inputs
+def get_party_advance_accounts(
+	doctype: str, txt: str, searchfield: str, start: int, page_len: int, filters: dict
+):
+	"""Advance accounts a Customer or Supplier default accounts row can be saved with: in the party's
+	billing currency or the company currency, and in the currency of the row's account once one is set."""
+	party_type = filters.get("party_type")
+	if party_type not in ("Customer", "Supplier"):
+		frappe.throw(_("Party Type must be Customer or Supplier"))
+
+	company = filters.get("company")
+	currencies = {
+		filters.get("party_currency"),
+		frappe.get_cached_value("Company", company, "default_currency"),
+	}
+	if account := filters.get("account"):
+		# both accounts of the row must share a currency, which must itself be an allowed one
+		currencies &= {frappe.get_cached_value("Account", account, "account_currency")}
+
+	currencies = sorted(currency for currency in currencies if currency)
+	if not currencies:
+		return []
+
+	return frappe.get_list(
+		"Account",
+		filters={
+			"company": company,
+			"account_type": "Receivable" if party_type == "Customer" else "Payable",
+			"root_type": "Liability" if party_type == "Customer" else "Asset",
+			"is_group": 0,
+			"disabled": 0,
+			"account_currency": ["in", currencies],
+			"name": ["like", f"%{txt}%"],
+		},
+		fields=["name"],
+		order_by="name",
+		limit_start=start,
+		limit_page_length=page_len,
+		as_list=True,
+	)

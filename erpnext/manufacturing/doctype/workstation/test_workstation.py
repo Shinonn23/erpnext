@@ -2,6 +2,7 @@
 # See license.txt
 import frappe
 from frappe import _
+from frappe.utils import get_datetime
 
 from erpnext.manufacturing.doctype.job_card.job_card import make_stock_entry
 from erpnext.manufacturing.doctype.operation.test_operation import make_operation
@@ -14,7 +15,7 @@ from erpnext.manufacturing.doctype.workstation.workstation import (
 	get_raw_materials,
 	update_job_card,
 )
-from erpnext.tests.utils import ERPNextTestSuite
+from erpnext.tests.utils import ERPNextTestSuite, change_settings
 
 
 class TestWorkstation(ERPNextTestSuite):
@@ -136,6 +137,21 @@ class TestWorkstation(ERPNextTestSuite):
 			"delete",
 		)
 
+	def test_new_workstation_gets_default_holiday_list(self):
+		frappe.defaults.set_user_default("company", "_Test Company")
+		workstation = make_workstation(workstation_name="_Test Workstation Default Holidays")
+
+		self.assertEqual(workstation.holiday_list, "_Test Holiday List")
+
+		cleared = frappe.get_doc(
+			{
+				"doctype": "Workstation",
+				"workstation_name": "_Test Workstation No Holidays",
+				"holiday_list": "",
+			}
+		).insert()
+		self.assertFalse(cleared.holiday_list)
+
 	def test_validate_timings(self):
 		check_if_within_operating_hours(
 			"_Test Workstation 1", "Operation 1", "2013-02-02 11:00:00", "2013-02-02 19:00:00"
@@ -231,6 +247,199 @@ class TestWorkstation(ERPNextTestSuite):
 			self.assertEqual(hour_rate, 250)
 			self.assertEqual(operating_cost, expected_operating_cost)
 
+	def test_manufacture_uses_operating_cost_recorded_on_the_work_order(self):
+		from erpnext.manufacturing.doctype.work_order.work_order import (
+			make_stock_entry as make_wo_stock_entry,
+		)
+
+		workstation = make_workstation(workstation_name="_Test WS Recorded Cost", hour_rate_rent=600)
+		work_order = make_work_order_with_completed_job_card(workstation.name)
+
+		workstation.reload()
+		workstation.workstation_costs[0].operating_cost = 1200
+		workstation.save()
+
+		entry = frappe.get_doc(make_wo_stock_entry(work_order.name, "Manufacture", 10))
+		entry.insert()
+		recorded_cost = frappe.db.get_value(
+			"Work Order Operation", {"parent": work_order.name}, "actual_operating_cost"
+		)
+		self.assertAlmostEqual(recorded_cost, 600, delta=1)
+		self.assertEqual(
+			sum(row.amount for row in entry.additional_costs if row.has_operating_cost), recorded_cost
+		)
+
+	def test_manufacture_skips_component_cost_of_an_operation_without_actual_cost(self):
+		from erpnext.manufacturing.doctype.work_order.work_order import (
+			make_stock_entry as make_wo_stock_entry,
+		)
+
+		workstation = make_workstation(workstation_name="_Test WS Planned Cost", hour_rate_rent=600)
+		idle_workstation = make_workstation(workstation_name="_Test WS Without Cost")
+		work_order = make_work_order_with_completed_job_card(workstation.name, idle_workstation.name)
+
+		entry = frappe.get_doc(make_wo_stock_entry(work_order.name, "Manufacture", 10))
+		self.assertFalse([row for row in entry.additional_costs if row.has_operating_cost])
+
+	def test_partial_manufacture_takes_its_share_of_a_negative_operating_component(self):
+		from erpnext.manufacturing.doctype.work_order.work_order import (
+			make_stock_entry as make_wo_stock_entry,
+		)
+
+		workstation = make_workstation(workstation_name="_Test WS Negative Component", hour_rate_labour=100)
+		workstation.append(
+			"workstation_costs", {"operating_component": _("Electricity"), "operating_cost": -10}
+		)
+		workstation.save()
+		work_order = make_work_order_with_completed_job_card(workstation.name)
+
+		recorded_cost = frappe.db.get_value(
+			"Work Order Operation", {"parent": work_order.name}, "actual_operating_cost"
+		)
+		# half of it made each time takes half of the net cost, the credit included
+		for _qty in range(2):
+			entry = frappe.get_doc(make_wo_stock_entry(work_order.name, "Manufacture", 5))
+			entry.submit()
+			operating_cost = sum(row.amount for row in entry.additional_costs if row.has_operating_cost)
+			self.assertAlmostEqual(operating_cost, recorded_cost / 2, delta=0.02)
+
+	def test_component_wise_operating_cost_adds_up_to_the_actual_cost(self):
+		from erpnext.manufacturing.doctype.work_order.work_order import (
+			make_stock_entry as make_wo_stock_entry,
+		)
+
+		workstation = make_workstation_with_equal_components("_Test WS Split Cost")
+		work_order = make_work_order_with_completed_job_card(workstation.name, minutes=20)
+
+		entry = frappe.get_doc(make_wo_stock_entry(work_order.name, "Manufacture", 10))
+		amounts = [row.amount for row in entry.additional_costs if row.has_operating_cost]
+		self.assertEqual(sorted(amounts), [0.33, 0.33, 0.34])
+
+	def test_later_manufacture_splits_only_the_remaining_operating_cost(self):
+		from erpnext.manufacturing.doctype.work_order.work_order import make_job_card
+
+		workstation = make_workstation_with_equal_components("_Test WS Remaining Cost")
+		work_order = make_work_order_with_completed_job_card(workstation.name, minutes=20, qty=20)
+		submit_manufacture(work_order, 10)
+
+		operation = work_order.reload().operations[0].as_dict()
+		make_job_card(work_order.name, [{**operation, "qty": 10, "pending_qty": 10}])
+		job_card = frappe.get_doc("Job Card", {"work_order": work_order.name, "docstatus": 0})
+		complete_job_card(job_card, minutes=0.2, days=2)
+
+		self.assertEqual(submit_manufacture(work_order, 10), [0, 0.01, 0])
+
+	def test_each_partial_manufacture_records_every_component(self):
+		workstation = make_workstation_with_equal_components("_Test WS Partial Cost")
+		work_order = make_work_order_with_completed_job_card(workstation.name, minutes=0.6)
+
+		entries = [submit_manufacture(work_order, qty) for qty in (2, 2, 6)]
+		self.assertEqual(entries, [[0, 0, 0.01], [0, 0, 0], [0.01, 0, 0.01]])
+
+	@change_settings("Manufacturing Settings", {"disable_capacity_planning": 0, "allow_overtime": 0})
+	def test_job_card_starts_in_the_next_shift_of_the_same_day(self):
+		shifts = [("13:00:00", "17:00:00"), ("08:00:00", "12:00:00")]
+		self.assertEqual(
+			schedule_one_operation("_Test WS Shift Early", shifts, 60, "2031-03-03 06:00:00"),
+			[("2031-03-03 08:00:00", "2031-03-03 09:00:00")],
+		)
+		self.assertEqual(
+			schedule_one_operation("_Test WS Shift Break", shifts, 60, "2031-03-03 12:30:00"),
+			[("2031-03-03 13:00:00", "2031-03-03 14:00:00")],
+		)
+		self.assertEqual(
+			schedule_one_operation("_Test WS Shift Order", shifts, 360, "2031-03-03 08:00:00"),
+			[("2031-03-03 08:00:00", "2031-03-03 12:00:00"), ("2031-03-03 13:00:00", "2031-03-03 15:00:00")],
+		)
+
+	@change_settings(
+		"Manufacturing Settings",
+		{"disable_capacity_planning": 0, "allow_overtime": 0, "mins_between_operations": 10},
+	)
+	def test_start_moved_into_a_shift_is_checked_for_overlap(self):
+		shifts = [("08:00:00", "17:00:00")]
+		self.assertEqual(
+			schedule_one_operation("_Test WS Shift Overlap", shifts, 60, "2031-03-05 08:00:00"),
+			[("2031-03-05 08:00:00", "2031-03-05 09:00:00")],
+		)
+		self.assertEqual(
+			schedule_one_operation("_Test WS Shift Overlap", shifts, 60, "2031-03-05 06:00:00"),
+			[("2031-03-05 09:10:00", "2031-03-05 10:10:00")],
+		)
+
+	@change_settings("Manufacturing Settings", {"disable_capacity_planning": 0, "allow_overtime": 0})
+	def test_disabled_working_hours_are_not_used(self):
+		shifts = [("08:00:00", "12:00:00"), ("13:00:00", "17:00:00", 0)]
+		self.assertEqual(
+			schedule_one_operation("_Test WS Disabled Shift", shifts, 360, "2031-03-03 08:00:00"),
+			[("2031-03-03 08:00:00", "2031-03-03 12:00:00"), ("2031-03-04 08:00:00", "2031-03-04 10:00:00")],
+		)
+		self.assertEqual(
+			frappe.db.get_value("Workstation", "_Test WS Disabled Shift", "total_working_hours"), 4
+		)
+
+	@change_settings("Manufacturing Settings", {"disable_capacity_planning": 0, "allow_overtime": 0})
+	def test_operation_planned_times_span_all_scheduled_slots(self):
+		job_card = make_scheduled_job_card(
+			"_Test WS Multi Day", [("08:00:00", "12:00:00")], 360, "2031-03-03 08:00:00"
+		)
+		self.assertEqual(
+			frappe.db.get_value(
+				"Work Order Operation",
+				job_card.operation_id,
+				["planned_start_time", "planned_end_time"],
+				as_dict=True,
+			),
+			{
+				"planned_start_time": get_datetime("2031-03-03 08:00:00"),
+				"planned_end_time": get_datetime("2031-03-04 10:00:00"),
+			},
+		)
+
+	@change_settings(
+		"Manufacturing Settings",
+		{"disable_capacity_planning": 0, "allow_overtime": 0, "allow_production_on_holidays": 0},
+	)
+	def test_holidays_are_skipped_without_working_hours_and_with_overtime(self):
+		holiday_list = make_test_holiday_list("_Test WS Holiday List", ["2031-03-03"])
+		self.assertEqual(
+			schedule_one_operation("_Test WS Holiday No Shift", [], 60, "2031-03-03 08:00:00", holiday_list),
+			[("2031-03-04 08:00:00", "2031-03-04 09:00:00")],
+		)
+
+		frappe.db.set_single_value("Manufacturing Settings", "allow_overtime", 1)
+		self.assertEqual(
+			schedule_one_operation(
+				"_Test WS Holiday Overtime",
+				[("08:00:00", "17:00:00")],
+				60,
+				"2031-03-03 08:00:00",
+				holiday_list,
+			),
+			[("2031-03-04 08:00:00", "2031-03-04 09:00:00")],
+		)
+
+	def test_complete_job_books_the_qty_once_on_an_open_card(self):
+		from erpnext.setup.doctype.employee.test_employee import make_employee
+
+		job_card = make_scheduled_job_card("_Test WS Complete Job", [], 60, "2031-03-03 08:00:00", qty=10)
+		workstation = frappe.get_doc("Workstation", "_Test WS Complete Job")
+		other_workstation = make_workstation(workstation_name="_Test WS Complete Job Other")
+
+		first = make_employee("ws-operator-1@example.com", company="_Test Company")
+		second = make_employee("ws-operator-2@example.com", company="_Test Company")
+		self.assertRaises(
+			frappe.ValidationError, other_workstation.start_job, job_card.name, "2031-03-03 10:00:00", first
+		)
+		workstation.start_job(job_card.name, "2031-03-03 10:00:00", first)
+		workstation.start_job(job_card.name, "2031-03-03 10:00:00", second)
+		workstation.complete_job(job_card.name, 5, "2031-03-03 11:00:00")
+
+		self.assertEqual(frappe.db.get_value("Job Card", job_card.name, "total_completed_qty"), 5)
+		self.assertRaises(
+			frappe.ValidationError, workstation.start_job, job_card.name, "2031-03-03 13:00:00", first
+		)
+
 
 def make_workstation(*args, **kwargs):
 	args = args if args else kwargs
@@ -266,3 +475,122 @@ def make_workstation(*args, **kwargs):
 		return doc
 
 	return frappe.get_doc("Workstation", workstation_name)
+
+
+def make_workstation_with_equal_components(workstation_name):
+	workstation = make_workstation(workstation_name=workstation_name)
+	for component in (_("Rent"), _("Wages"), _("Electricity")):
+		workstation.append("workstation_costs", {"operating_component": component, "operating_cost": 1})
+	workstation.save()
+	return workstation
+
+
+def make_work_order_with_completed_job_card(workstation, job_card_workstation=None, minutes=60, qty=10):
+	"""Work Order with one operation on the workstation, its first Job Card run for 10 in the given minutes."""
+	from erpnext.manufacturing.doctype.routing.test_routing import setup_operations
+	from erpnext.manufacturing.doctype.work_order.test_work_order import make_wo_order_test_record
+	from erpnext.stock.doctype.item.test_item import make_item
+	from erpnext.stock.doctype.stock_entry.test_stock_entry import make_stock_entry as make_test_entry
+
+	operations = [{"operation": f"_Test Op {workstation}", "workstation": workstation, "time_in_mins": 6}]
+	setup_operations(operations)
+	fg_item = make_item(f"_Test FG {workstation}", {"is_stock_item": 1}).name
+	rm_item = make_item(f"_Test RM {workstation}", {"is_stock_item": 1}).name
+	routing = create_routing(routing_name=f"Route {workstation}", operations=operations)
+	bom = setup_bom(
+		item_code=fg_item,
+		routing=routing.name,
+		raw_materials=[rm_item],
+		source_warehouse="Stores - _TC",
+		currency="INR",
+	)
+	make_test_entry(item_code=rm_item, target="Stores - _TC", qty=qty, basic_rate=50)
+
+	work_order = make_wo_order_test_record(
+		production_item=fg_item, bom_no=bom.name, qty=qty, skip_transfer=1, source_warehouse="Stores - _TC"
+	)
+	job_card = frappe.get_doc("Job Card", {"work_order": work_order.name})
+	job_card.workstation = job_card_workstation or workstation
+	complete_job_card(job_card, minutes)
+	return work_order
+
+
+def submit_manufacture(work_order, qty):
+	"""Submit a Manufacture entry for the qty and return its operating cost amounts."""
+	from erpnext.manufacturing.doctype.work_order.work_order import (
+		make_stock_entry as make_wo_stock_entry,
+	)
+
+	entry = frappe.get_doc(make_wo_stock_entry(work_order.name, "Manufacture", qty))
+	for item in entry.items:
+		item.allow_zero_valuation_rate = 1
+	entry.submit()
+	return [row.amount for row in entry.additional_costs if row.has_operating_cost]
+
+
+def complete_job_card(job_card, minutes, days=1):
+	"""Complete 10 on the Job Card in the given minutes."""
+	from frappe.utils import add_to_date, now
+
+	from_time = add_to_date(now(), days=days)
+	job_card.for_quantity = 10
+	job_card.append(
+		"time_logs",
+		{"from_time": from_time, "to_time": add_to_date(from_time, minutes=minutes), "completed_qty": 10},
+	)
+	job_card.submit()
+
+
+def schedule_one_operation(workstation_name, shifts, minutes, planned_start, holiday_list=None):
+	job_card = make_scheduled_job_card(workstation_name, shifts, minutes, planned_start, holiday_list)
+	return [(str(row.from_time), str(row.to_time)) for row in job_card.scheduled_time_logs]
+
+
+def make_scheduled_job_card(workstation_name, shifts, minutes, planned_start, holiday_list=None, qty=1):
+	from erpnext.manufacturing.doctype.production_plan.test_production_plan import make_bom
+	from erpnext.manufacturing.doctype.work_order.test_work_order import make_wo_order_test_record
+	from erpnext.stock.doctype.item.test_item import make_item
+
+	workstation = frappe.get_doc("Workstation", make_workstation(workstation_name=workstation_name).name)
+	workstation.holiday_list = holiday_list
+	workstation.set("working_hours", [])
+	for shift in shifts:
+		workstation.append(
+			"working_hours",
+			{"start_time": shift[0], "end_time": shift[1], "enabled": shift[2] if len(shift) > 2 else 1},
+		)
+	workstation.save()
+
+	operation = make_operation(operation=f"{workstation_name} Op", workstation=workstation.name).name
+	fg_item = make_item(f"{workstation_name} FG", {"is_stock_item": 1}).name
+	rm_item = make_item(f"{workstation_name} RM", {"is_stock_item": 1}).name
+	bom = make_bom(item=fg_item, raw_materials=[rm_item], with_operations=1, do_not_submit=True)
+	bom.append(
+		"operations",
+		{"operation": operation, "workstation": workstation.name, "time_in_mins": minutes, "hour_rate": 100},
+	)
+	bom.submit()
+
+	work_order = make_wo_order_test_record(
+		item=fg_item,
+		bom_no=bom.name,
+		qty=qty,
+		planned_start_date=planned_start,
+		skip_transfer=1,
+		source_warehouse="_Test Warehouse - _TC",
+	)
+	return frappe.get_doc("Job Card", {"work_order": work_order.name})
+
+
+def make_test_holiday_list(name, dates):
+	if not frappe.db.exists("Holiday List", name):
+		frappe.get_doc(
+			{
+				"doctype": "Holiday List",
+				"holiday_list_name": name,
+				"from_date": "2031-01-01",
+				"to_date": "2031-12-31",
+				"holidays": [{"holiday_date": date, "description": "Test holiday"} for date in dates],
+			}
+		).insert()
+	return name

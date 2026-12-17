@@ -6,10 +6,16 @@ from collections import defaultdict
 import frappe
 from frappe import _, scrub
 from frappe.utils import flt, get_datetime, get_first_day_of_week, get_quarter_start, getdate
+from bisect import bisect_right
+
+from frappe.core.doctype.user_permission.user_permission import get_user_permissions
+from frappe.permissions import get_allowed_docs_for_doctype
 from frappe.utils import get_first_day as get_first_day_of_month
 from frappe.utils.nestedset import get_descendants_of
 
+from erpnext.accounts.report.utils import validate_date_range
 from erpnext.accounts.utils import get_fiscal_year
+from erpnext.stock.doctype.company_restriction.company_restriction import get_allowed_masters_condition
 from erpnext.stock.doctype.warehouse.warehouse import apply_warehouse_filter
 from erpnext.stock.report.storage_location_utils import (
 	add_location_column,
@@ -19,8 +25,12 @@ from erpnext.stock.report.storage_location_utils import (
 )
 from erpnext.stock.utils import is_reposting_item_valuation_in_progress
 
+OPENING_KEY = "_opening"
+
 
 def execute(filters=None):
+	validate_date_range(filters)
+
 	is_reposting_item_valuation_in_progress()
 	filters = frappe._dict(filters or {})
 	period_columns = get_period_columns(filters)
@@ -91,7 +101,7 @@ def get_period_date_ranges(filters):
 	increment = {"Monthly": 1, "Quarterly": 3, "Half-Yearly": 6, "Yearly": 12}.get(filters.range, 1)
 
 	periodic_daterange = []
-	for _dummy in range(1, 53, increment):
+	while True:
 		if filters.range == "Weekly":
 			period_end_date = from_date + relativedelta(days=6)
 		else:
@@ -136,7 +146,8 @@ def get_period(posting_date, filters):
 	months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 
 	if filters.range == "Weekly":
-		period = _("Week {0} {1}").format(str(posting_date.isocalendar()[1]), str(posting_date.year))
+		iso_date = (get_first_day_of_week(posting_date) + datetime.timedelta(days=6)).isocalendar()
+		period = _("Week {0} {1}").format(str(iso_date.week), str(iso_date.year))
 	elif filters.range == "Monthly":
 		period = _(str(months[posting_date.month - 1])) + " " + str(posting_date.year)
 	elif filters.range == "Quarterly":
@@ -358,13 +369,21 @@ def apply_conditions(query, filters):
 		frappe.throw(_("'From Date' is required"))
 
 	if to_date := filters.get("to_date"):
-		to_date = get_datetime(str(to_date) + " 23:59:59")
+		to_date = get_datetime(str(to_date) + " 23:59:59.999999")
 		query = query.where(sle.posting_datetime <= to_date)
 	else:
 		frappe.throw(_("'To Date' is required"))
 
 	if company := filters.get("company"):
 		query = query.where(sle.company == company)
+
+	if warehouses := get_allowed_docs_for_doctype(get_user_permissions().get("Warehouse", []), "Stock Entry"):
+		query = query.where(sle.warehouse.isin(warehouses))
+
+	if companies := get_allowed_docs_for_doctype(
+		get_user_permissions().get("Company", []), "Stock Ledger Entry"
+	):
+		query = query.where(sle.company.isin(companies))
 
 	if filters.get("warehouse"):
 		query = apply_warehouse_filter(query, sle, filters)
@@ -400,6 +419,9 @@ def get_item_details(items, sle):
 		)
 		.where(item_table.name.isin(items))
 	)
+
+	if condition := get_allowed_masters_condition(item_table.name, "Item"):
+		query = query.where(condition)
 
 	result = query.run(as_dict=1)
 

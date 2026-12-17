@@ -10,8 +10,7 @@
  "filters": [],
  "idx": 3,
  "is_standard": "Yes",
- "letter_head": null,
- "modified": "2026-10-21 05:30:00.000000",
+ "modified": "2026-12-09 12:00:00.000000",
  "modified_by": "Administrator",
  "module": "Accounts",
  "name": "Budget Variance Report",
@@ -37,5 +36,6 @@
    "role": "Purchase User"
   }
  ],
- "timeout": 0
+ "timeout": 0,
+ "description": "Budgeted versus actual expense per account for each cost center, project or dimension, with the variance by month, quarter, half-year or year."
 }

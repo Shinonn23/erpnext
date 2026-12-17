@@ -191,6 +191,8 @@
   "column_break_yvzv",
   "inter_company_order_reference",
   "party_account_currency",
+  "proforma_tab",
+  "proforma_html",
   "connections_tab",
   "connect_operations_tab",
   "connect_approval_section",
@@ -1143,6 +1145,7 @@
    "hide_days": 1,
    "hide_seconds": 1,
    "label": "Inter Company Order Reference",
+   "no_copy": 1,
    "options": "Purchase Order",
    "read_only": 1,
    "search_index": 1
@@ -1359,8 +1362,6 @@
    "width": "50%"
   },
   {
-   "fetch_from": "sales_partner.commission_rate",
-   "fetch_if_empty": 1,
    "fieldname": "commission_rate",
    "fieldtype": "Float",
    "hide_days": 1,
@@ -1547,6 +1548,17 @@
   {
    "fieldname": "column_break_49",
    "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "proforma_tab",
+   "fieldtype": "Tab Break",
+   "hidden": 1,
+   "label": "Proforma"
+  },
+  {
+   "fieldname": "proforma_html",
+   "fieldtype": "HTML",
+   "label": "Proforma Invoices"
   },
   {
    "fieldname": "connections_tab",
@@ -1939,6 +1951,7 @@
    "email": 1,
    "print": 1,
    "read": 1,
+   "report": 1,
    "role": "Accounts User"
   },
   {
@@ -1970,5 +1983,7 @@
  "timeline_field": "customer",
  "title_field": "customer_name",
  "track_changes": 1,
- "track_seen": 1
+ "track_seen": 1,
+ "enable_upload_first_workflow": 1,
+ "link_display_mode": "Search"
 }

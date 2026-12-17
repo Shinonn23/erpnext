@@ -5,10 +5,11 @@ from collections import OrderedDict
 
 import frappe
 from frappe import _, qb, scrub
+from frappe.desk.reportview import build_match_conditions
 from frappe.query_builder import Case, Order
-from frappe.query_builder.functions import Coalesce
+from frappe.query_builder.functions import Coalesce, NullIf
 from frappe.utils import cint, flt, formatdate
-from pypika.terms import ExistsCriterion
+from pypika.terms import Bracket, ExistsCriterion, LiteralValue
 
 from erpnext.accounts.doctype.accounting_dimension.accounting_dimension import (
 	get_accounting_dimensions,
@@ -16,11 +17,14 @@ from erpnext.accounts.doctype.accounting_dimension.accounting_dimension import (
 )
 from erpnext.accounts.report.dimension_filters import NATIVE_DIMENSIONS, apply_dimension_filters
 from erpnext.accounts.report.financial_statements import get_cost_centers_with_children
+from erpnext.accounts.report.utils import validate_date_range
 from erpnext.stock.report.stock_ledger.stock_ledger import get_item_group_condition
 from erpnext.stock.utils import _get_incoming_rate
 
 
 def execute(filters=None):
+	validate_date_range(filters)
+
 	if not filters:
 		filters = frappe._dict()
 	filters.currency = frappe.get_cached_value("Company", filters.company, "default_currency")
@@ -258,6 +262,12 @@ def get_data_when_not_grouped_by_invoice(gross_profit_data, filters, group_wise_
 		row = [src.get(col) for col in group_columns] + [filters.currency]
 
 		data.append(row)
+
+	# an invoice shared by several sales persons is repeated under each of them
+	if filters.group_by == "Sales Person":
+		amounts = gross_profit_data.invoice_item_amounts.values()
+		total_base_amount = sum(flt(amount.base_amount) for amount in amounts)
+		total_buying_amount = sum(flt(amount.buying_amount) for amount in amounts)
 
 	total_gross_profit = flt(
 		total_base_amount + abs(total_buying_amount)
@@ -509,6 +519,8 @@ def get_column_names():
 class GrossProfitGenerator:
 	def __init__(self, filters=None):
 		self.sle = {}
+		self.sle_positions = {}
+		self.last_purchase_rates = {}
 		self.data = []
 		self.average_buying_rate = {}
 		self.filters = frappe._dict(filters)
@@ -517,6 +529,7 @@ class GrossProfitGenerator:
 		self.get_delivery_notes()
 
 		self.load_product_bundle()
+		self.load_bundle_deliveries()
 		if filters.group_by == "Invoice":
 			self.group_items_by_invoice()
 
@@ -528,6 +541,7 @@ class GrossProfitGenerator:
 	def process(self):
 		self.grouped = {}
 		self.grouped_data = []
+		self.invoice_item_amounts = {}
 
 		self.currency_precision = cint(frappe.db.get_default("currency_precision")) or 3
 		self.float_precision = cint(frappe.db.get_default("float_precision")) or 2
@@ -571,7 +585,12 @@ class GrossProfitGenerator:
 								row.base_amount = packed_item.base_amount
 
 			# get buying amount
-			if row.is_debit_note:
+			if grouped_by_invoice and row.indent == 0.0:
+				row.buying_amount = buying_amount
+				row.base_amount = base_amount
+				buying_amount = 0
+				base_amount = 0
+			elif row.is_debit_note:
 				# Rate adjustment debit notes have no stock movement, so buying amount is zero
 				if not grouped_by_invoice:
 					row.qty = 0
@@ -581,14 +600,16 @@ class GrossProfitGenerator:
 					self.get_buying_amount_from_product_bundle(row, product_bundles[row.item_code]),
 					self.currency_precision,
 				)
+			elif row.item_row in self.bundle_deliveries:
+				row.buying_amount = flt(
+					self.get_buying_amount_from_delivered_bundles(row), self.currency_precision
+				)
+			elif row.so_detail and row.so_detail in self.so_bundle_deliveries:
+				row.buying_amount = flt(
+					self.get_buying_amount_from_so_delivered_bundles(row), self.currency_precision
+				)
 			else:
 				row.buying_amount = flt(self.get_buying_amount(row, row.item_code), self.currency_precision)
-
-			if grouped_by_invoice and row.indent == 0.0:
-				row.buying_amount = buying_amount
-				row.base_amount = base_amount
-				buying_amount = 0
-				base_amount = 0
 
 			# get buying rate
 			if flt(row.qty):
@@ -626,6 +647,9 @@ class GrossProfitGenerator:
 
 			# add to grouped
 			self.grouped.setdefault(row.get(scrub(self.filters.group_by)), []).append(row)
+			self.invoice_item_amounts[sales_invoice_item] = frappe._dict(
+				base_amount=row.base_amount, buying_amount=row.buying_amount
+			)
 
 		if self.grouped:
 			self.get_average_rate_based_on_group_by()
@@ -663,7 +687,7 @@ class GrossProfitGenerator:
 				for i, row in enumerate(self.grouped[key]):
 					invoice_portion = 0
 
-					if row.is_return:
+					if row.is_return or (row.invoice_portion is None and row.payment_amount is None):
 						invoice_portion = 100
 					elif row.invoice_portion:
 						invoice_portion = row.invoice_portion
@@ -828,33 +852,92 @@ class GrossProfitGenerator:
 
 		return not row.get(scrub(group_by))
 
-	def get_buying_amount_from_product_bundle(self, row, product_bundle):
+	def get_buying_amount_from_product_bundle(self, row, product_bundle, billed_share=None):
 		buying_amount = 0.0
+		if billed_share is None:
+			billed_share = self.get_billed_share_of_bundle(row)
 		for packed_item in product_bundle:
 			if packed_item.get("parent_detail_docname") == row.item_row:
 				packed_item_row = row.copy()
 				packed_item_row.warehouse = packed_item.warehouse
-				packed_item_row.qty = packed_item.total_qty * -1
+				packed_item_row.delivered_warehouse = None
+				packed_item_row.qty = packed_item.total_qty * -1 * billed_share
 				packed_item_row.serial_and_batch_bundle = packed_item.serial_and_batch_bundle
 				buying_amount += self.get_buying_amount(packed_item_row, packed_item.item_code)
 
 		return flt(buying_amount, self.currency_precision)
 
-	def calculate_buying_amount_from_sle(self, row, my_sle, parenttype, parent, item_row, item_code):
-		for i, sle in enumerate(my_sle):
-			# find the stock valution rate from stock ledger entry
-			if (
-				sle.voucher_type == parenttype
-				and parent == sle.voucher_no
-				and sle.voucher_detail_no == item_row
-			):
-				previous_stock_value = len(my_sle) > i + 1 and flt(my_sle[i + 1].stock_value) or 0.0
+	def get_buying_amount_from_delivered_bundles(self, row):
+		"""Buying amount of a bundle row delivered by Delivery Notes made from the invoice."""
+		buying_amount = 0.0
+		for delivered_row, packed_items in self.bundle_deliveries[row.item_row]:
+			delivery = row.copy()
+			delivery.update(
+				{
+					"dn_detail": delivered_row.name,
+					"delivery_note": delivered_row.parent,
+					"item_row": delivered_row.name,
+				}
+			)
+			buying_amount += self.get_buying_amount_from_product_bundle(
+				delivery, packed_items, billed_share=1
+			)
 
-				if previous_stock_value:
-					return abs(previous_stock_value - flt(sle.stock_value)) * flt(row.qty) / abs(flt(sle.qty))
-				else:
-					return flt(row.qty) * self.get_average_buying_rate(row, item_code)
-		return 0.0
+		return buying_amount
+
+	def get_buying_amount_from_so_delivered_bundles(self, row):
+		"""Buying amount of a bundle row delivered by Delivery Notes linked through the Sales Order."""
+		if row.so_detail not in self.so_bundle_rates:
+			deliveries = self.so_bundle_deliveries[row.so_detail]
+			delivered_qty = sum(flt(delivered_row.stock_qty) for delivered_row, _ in deliveries)
+			if not delivered_qty:
+				deliveries = [
+					(delivered_row, packed_items)
+					for delivered_row, packed_items in deliveries
+					if flt(delivered_row.stock_qty) > 0
+				]
+				delivered_qty = sum(flt(delivered_row.stock_qty) for delivered_row, _ in deliveries)
+
+			total_delivered_cost = 0.0
+			for delivered_row, packed_items in deliveries:
+				delivery = row.copy()
+				delivery.update(
+					{
+						"dn_detail": delivered_row.name,
+						"delivery_note": delivered_row.parent,
+						"item_row": delivered_row.name,
+					}
+				)
+				total_delivered_cost += self.get_buying_amount_from_product_bundle(
+					delivery, packed_items, billed_share=1
+				)
+
+			self.so_bundle_rates[row.so_detail] = (
+				total_delivered_cost / delivered_qty if delivered_qty else 0.0
+			)
+
+		return flt(flt(row.qty) * self.so_bundle_rates[row.so_detail], self.currency_precision)
+
+	def get_billed_share_of_bundle(self, row):
+		"""Share of the delivered bundle qty billed by this invoice row; packed item qty is the delivered qty."""
+		if not row.dn_detail:
+			return 1
+
+		delivered_qty = flt(frappe.db.get_value("Delivery Note Item", row.dn_detail, "stock_qty"))
+		return flt(row.qty) / delivered_qty if delivered_qty else 1
+
+	def calculate_buying_amount_from_sle(self, row, my_sle, sle_positions, voucher, item_code):
+		i = sle_positions.get(voucher)
+		if i is None:
+			return 0.0
+
+		sle = my_sle[i]
+		previous_stock_value = len(my_sle) > i + 1 and flt(my_sle[i + 1].stock_value) or 0.0
+
+		if previous_stock_value:
+			return abs(previous_stock_value - flt(sle.stock_value)) * flt(row.qty) / abs(flt(sle.qty))
+		else:
+			return flt(row.qty) * self.get_average_buying_rate(row, item_code)
 
 	def get_buying_amount(self, row, item_code):
 		# IMP NOTE
@@ -871,7 +954,8 @@ class GrossProfitGenerator:
 			return flt(row.qty) * item_rate
 
 		else:
-			my_sle = self.get_stock_ledger_entries(item_code, row.warehouse)
+			warehouse = row.delivered_warehouse or row.warehouse
+			my_sle = self.get_stock_ledger_entries(item_code, warehouse)
 			if (row.update_stock or row.dn_detail) and my_sle:
 				parenttype = row.parenttype
 				parent = row.invoice or row.parent
@@ -880,7 +964,11 @@ class GrossProfitGenerator:
 					parenttype, parent = "Delivery Note", row.delivery_note
 
 				return self.calculate_buying_amount_from_sle(
-					row, my_sle, parenttype, parent, row.item_row, item_code
+					row,
+					my_sle,
+					self.get_sle_positions(item_code, warehouse),
+					(parenttype, parent, row.item_row),
+					item_code,
 				)
 			elif row.item_row and self.delivery_notes.get(row.item_row):
 				dn = self.delivery_notes[row.item_row]
@@ -929,6 +1017,37 @@ class GrossProfitGenerator:
 		)
 
 		for row in buying_amounts:
+			if flt(row.stock_qty):
+				self.drop_ship_buying_rates[row.sales_order_item] = flt(row.buying_amount) / flt(
+					row.stock_qty
+				)
+
+		self.load_drop_ship_order_rates(sales_order_items - set(self.drop_ship_buying_rates))
+
+	def load_drop_ship_order_rates(self, sales_order_items):
+		"""Purchase Order rates for drop-ship rows the supplier has not invoiced yet."""
+		if not sales_order_items:
+			return
+
+		from frappe.query_builder.functions import Sum
+
+		purchase_order_item = frappe.qb.DocType("Purchase Order Item")
+		order_amounts = (
+			frappe.qb.from_(purchase_order_item)
+			.select(
+				purchase_order_item.sales_order_item,
+				Sum(purchase_order_item.base_net_amount).as_("buying_amount"),
+				Sum(purchase_order_item.stock_qty).as_("stock_qty"),
+			)
+			.where(
+				(purchase_order_item.sales_order_item.isin(sales_order_items))
+				& (purchase_order_item.docstatus == 1)
+			)
+			.groupby(purchase_order_item.sales_order_item)
+			.run(as_dict=True)
+		)
+
+		for row in order_amounts:
 			self.drop_ship_buying_rates[row.sales_order_item] = (
 				flt(row.buying_amount) / flt(row.stock_qty) if flt(row.stock_qty) else 0
 			)
@@ -940,13 +1059,16 @@ class GrossProfitGenerator:
 		return flt(row.qty) * self.drop_ship_buying_rates[row.so_detail]
 
 	def get_buying_amount_from_so_dn(self, sales_order, so_detail, item_code):
-		from frappe.query_builder.functions import Avg
+		from frappe.query_builder.functions import Sum
 
 		delivery_note_item = frappe.qb.DocType("Delivery Note Item")
 
 		query = (
 			frappe.qb.from_(delivery_note_item)
-			.select(Avg(delivery_note_item.incoming_rate))
+			.select(
+				Sum(delivery_note_item.stock_qty * delivery_note_item.incoming_rate)
+				/ NullIf(Sum(delivery_note_item.stock_qty), 0)
+			)
 			.where(delivery_note_item.docstatus == 1)
 			.where(delivery_note_item.item_code == item_code)
 			.where(delivery_note_item.against_sales_order == sales_order)
@@ -959,7 +1081,7 @@ class GrossProfitGenerator:
 
 	def get_average_buying_rate(self, row, item_code):
 		args = row
-		key = (item_code, row.warehouse)
+		key = (item_code, row.warehouse, row.posting_date, row.posting_time, row.serial_and_batch_bundle)
 		if key not in self.average_buying_rate:
 			args.update(
 				{
@@ -980,6 +1102,13 @@ class GrossProfitGenerator:
 		return self.average_buying_rate[key]
 
 	def get_last_purchase_rate(self, item_code, row):
+		key = (item_code, row.project, row.cost_center)
+		if key not in self.last_purchase_rates:
+			self.last_purchase_rates[key] = self.query_last_purchase_rate(item_code, row)
+
+		return self.last_purchase_rates[key]
+
+	def query_last_purchase_rate(self, item_code, row):
 		purchase_invoice = frappe.qb.DocType("Purchase Invoice")
 		purchase_invoice_item = frappe.qb.DocType("Purchase Invoice Item")
 
@@ -988,7 +1117,7 @@ class GrossProfitGenerator:
 			.inner_join(purchase_invoice)
 			.on(purchase_invoice.name == purchase_invoice_item.parent)
 			.select(
-				purchase_invoice_item.base_rate / purchase_invoice_item.conversion_factor,
+				purchase_invoice_item.base_net_rate / purchase_invoice_item.conversion_factor,
 			)
 			.where(purchase_invoice.docstatus == 1)
 			.where(purchase_invoice.posting_date <= self.filters.to_date)
@@ -1041,6 +1170,7 @@ class GrossProfitGenerator:
 		Item = frappe.qb.DocType("Item")
 		SalesTeam = frappe.qb.DocType("Sales Team")
 		PaymentSchedule = frappe.qb.DocType("Payment Schedule")
+		DeliveryNoteItem = frappe.qb.DocType("Delivery Note Item")
 
 		query = (
 			frappe.qb.from_(SalesInvoice)
@@ -1048,17 +1178,23 @@ class GrossProfitGenerator:
 			.on(SalesInvoiceItem.parent == SalesInvoice.name)
 			.join(Item)
 			.on(Item.name == SalesInvoiceItem.item_code)
+			.left_join(DeliveryNoteItem)
+			.on(DeliveryNoteItem.name == SalesInvoiceItem.dn_detail)
 			.where((SalesInvoice.docstatus == 1) & (SalesInvoice.is_opening != "Yes"))
 		)
 
 		query = self.apply_common_filters(query, SalesInvoice, SalesInvoiceItem, SalesTeam, Item)
+
+		if match_conditions := build_match_conditions("Sales Invoice"):
+			query = query.where(Bracket(LiteralValue(match_conditions)))
 
 		query = query.select(
 			SalesInvoiceItem.parenttype,
 			SalesInvoiceItem.parent,
 			SalesInvoice.posting_date,
 			SalesInvoice.posting_time,
-			SalesInvoice.project,
+			Coalesce(NullIf(SalesInvoiceItem.project, ""), SalesInvoice.project).as_("project"),
+			SalesInvoice.project.as_("invoice_project"),
 			SalesInvoice.update_stock,
 			SalesInvoice.customer,
 			SalesInvoice.customer_group,
@@ -1070,6 +1206,7 @@ class GrossProfitGenerator:
 			SalesInvoiceItem.item_name,
 			SalesInvoiceItem.description,
 			SalesInvoiceItem.warehouse,
+			DeliveryNoteItem.warehouse.as_("delivered_warehouse"),
 			SalesInvoiceItem.item_group,
 			SalesInvoiceItem.brand,
 			SalesInvoiceItem.so_detail,
@@ -1256,7 +1393,7 @@ class GrossProfitGenerator:
 				"parent": None,
 				"posting_date": row.posting_date,
 				"posting_time": row.posting_time,
-				"project": row.project,
+				"project": row.invoice_project,
 				"update_stock": row.update_stock,
 				"is_debit_note": row.is_debit_note,
 				"customer": row.customer,
@@ -1342,6 +1479,18 @@ class GrossProfitGenerator:
 			return self.sle[(item_code, warehouse)]
 		return []
 
+	def get_sle_positions(self, item_code, warehouse):
+		"""Index of the first stock ledger entry of each voucher row."""
+		key = (item_code, warehouse)
+		if key not in self.sle_positions:
+			positions = {}
+			for i, entry in enumerate(self.sle[key]):
+				positions.setdefault((entry.voucher_type, entry.voucher_no, entry.voucher_detail_no), i)
+
+			self.sle_positions[key] = positions
+
+		return self.sle_positions[key]
+
 	def load_product_bundle(self):
 		self.product_bundles = {}
 
@@ -1368,6 +1517,65 @@ class GrossProfitGenerator:
 			self.product_bundles.setdefault(d.parenttype, frappe._dict()).setdefault(
 				d.parent, frappe._dict()
 			).setdefault(d.parent_item, []).append(d)
+
+	def load_bundle_deliveries(self):
+		"""Bundle rows of Delivery Notes made from the invoices, keyed by the invoice row."""
+		self.bundle_deliveries = {}
+		self.so_bundle_deliveries = {}
+		self.so_bundle_rates = {}
+		delivery_note_bundles = self.product_bundles.get("Delivery Note", {})
+		if not self.si_list or not delivery_note_bundles:
+			return
+
+		bundle_items = {item_code for bundles in delivery_note_bundles.values() for item_code in bundles}
+		bundle_rows = [
+			row
+			for row in self.si_list
+			if not row.update_stock and not row.dn_detail and row.item_code in bundle_items
+		]
+		if not bundle_rows:
+			return
+
+		invoices = {row.parent for row in bundle_rows}
+		dni = qb.DocType("Delivery Note Item")
+		delivered_rows = (
+			qb.from_(dni)
+			.select(dni.name, dni.parent, dni.item_code, dni.stock_qty, dni.si_detail)
+			.where(
+				(dni.docstatus == 1) & dni.against_sales_invoice.isin(invoices) & dni.si_detail.isnotnull()
+			)
+			.run(as_dict=True)
+		)
+
+		for delivered_row in delivered_rows:
+			if packed_items := delivery_note_bundles.get(delivered_row.parent, {}).get(
+				delivered_row.item_code
+			):
+				self.bundle_deliveries.setdefault(delivered_row.si_detail, []).append(
+					(delivered_row, packed_items)
+				)
+
+		# Also find bundle deliveries linked through Sales Orders (SO -> SI and SO -> DN)
+		so_details = {row.so_detail for row in bundle_rows if row.so_detail}
+		if so_details:
+			so_delivered_rows = (
+				qb.from_(dni)
+				.select(dni.name, dni.parent, dni.item_code, dni.stock_qty, dni.so_detail)
+				.where(
+					(dni.docstatus == 1)
+					& dni.so_detail.isin(so_details)
+					& (Coalesce(dni.against_sales_invoice, "") == "")
+				)
+				.run(as_dict=True)
+			)
+
+			for delivered_row in so_delivered_rows:
+				if packed_items := delivery_note_bundles.get(delivered_row.parent, {}).get(
+					delivered_row.item_code
+				):
+					self.so_bundle_deliveries.setdefault(delivered_row.so_detail, []).append(
+						(delivered_row, packed_items)
+					)
 
 	def load_non_stock_items(self):
 		self.non_stock_items = frappe.get_all("Item", filters={"is_stock_item": 0}, pluck="name")

@@ -11,9 +11,9 @@ from frappe.model.document import Document
 from frappe.utils import (
 	add_days,
 	flt,
-	get_date_str,
 	get_link_to_form,
 	getdate,
+	now_datetime,
 	nowdate,
 	nowtime,
 	parse_json,
@@ -45,8 +45,46 @@ def get_closing_entry_for_closed_period(company):
 	return _get_completed_closing_entry(company, str(closed_upto))
 
 
+def mark_closing_entries_outdated(company, posting_date):
+	names = frappe.db.get_values(
+		"Stock Closing Entry",
+		{
+			"company": company,
+			"docstatus": 1,
+			"status": "Completed",
+			"to_date": (">=", posting_date),
+		},
+		"name",
+		for_update=True,
+		skip_locked=True,
+		pluck=True,
+	)
+	for name in names:
+		frappe.db.set_value("Stock Closing Entry", name, "status", "Outdated")
+
+
+def has_closing_entry_to_coordinate(company, posting_date):
+	return frappe.db.exists(
+		"Stock Closing Entry",
+		{
+			"company": company,
+			"docstatus": 1,
+			"status": ("in", ["Queued", "In Progress", "Completed"]),
+			"to_date": (">=", posting_date),
+		},
+	)
+
+
+def lock_company_for_closing(company):
+	frappe.db.get_value("Company", company, "name", for_update=True)
+
+
 @request_cache
 def _get_completed_closing_entry(company, closed_upto):
+	return get_completed_closing_entry(company, closed_upto)
+
+
+def get_completed_closing_entry(company, closed_upto):
 	filters = apply_unscoped_filters(
 		{
 			"company": company,
@@ -78,7 +116,7 @@ class StockClosingEntry(Document):
 		company: DF.Link
 		from_date: DF.Date | None
 		naming_series: DF.Literal["CBAL-.#####"]
-		status: DF.Literal["Draft", "Queued", "In Progress", "Completed", "Failed", "Cancelled"]
+		status: DF.Literal["Draft", "Queued", "In Progress", "Completed", "Outdated", "Failed", "Cancelled"]
 		to_date: DF.Date
 	# end: auto-generated types
 
@@ -243,6 +281,57 @@ class StockClosingEntry(Document):
 				)
 			)
 
+	def validate_no_pending_reposts(self):
+		from erpnext.stock.utils import PendingRepostingError
+
+		if self.has_pending_reposts():
+			frappe.throw(
+				self.get_pending_reposts_message(),
+				PendingRepostingError,
+				title=_("Stock Reposting Ongoing"),
+			)
+
+	def has_pending_reposts(self):
+		from erpnext.stock.utils import check_pending_reposting
+
+		return check_pending_reposting(self.to_date, self.company, throw_error=False)
+
+	def has_ledger_changes_since(self, started_at):
+		sle = frappe.qb.DocType("Stock Ledger Entry")
+		return bool(
+			frappe.qb.from_(sle)
+			.select(sle.name)
+			.where(
+				(sle.company == self.company)
+				& (sle.posting_date <= self.to_date)
+				& (sle.modified >= started_at)
+			)
+			.limit(1)
+			.for_update()
+			.run()
+		)
+
+	def has_pending_reposts_now(self):
+		riv = frappe.qb.DocType("Repost Item Valuation")
+		return bool(
+			frappe.qb.from_(riv)
+			.select(riv.name)
+			.where(
+				(riv.docstatus == 1)
+				& (riv.status.isin(["Queued", "In Progress"]))
+				& (riv.posting_date <= self.to_date)
+				& (riv.company == self.company)
+			)
+			.limit(1)
+			.for_update()
+			.run()
+		)
+
+	def get_pending_reposts_message(self):
+		return _(
+			"Cannot generate the closing balance of Stock Closing Entry {0} while Repost Item Valuation entries dated on or before {1} are pending. Try again once they are completed."
+		).format(self.name, frappe.bold(frappe.format(self.to_date, "Date")))
+
 	def remove_stock_closing(self):
 		table = frappe.qb.DocType("Stock Closing Balance")
 		frappe.qb.from_(table).delete().where(table.stock_closing_entry == self.name).run()
@@ -251,9 +340,16 @@ class StockClosingEntry(Document):
 	def enqueue_job(self):
 		self.check_permission("write")
 		self.validate_submitted()
+		self.validate_no_pending_reposts()
 
 		self.db_set("status", "In Progress")
-		enqueue(prepare_closing_stock_balance, name=self.name, queue="long", timeout=1500)
+		enqueue(
+			prepare_closing_stock_balance,
+			name=self.name,
+			queue="long",
+			timeout=1500,
+			enqueue_after_commit=True,
+		)
 		frappe.msgprint(
 			_(
 				"Stock Closing Entry {0} has been queued for processing, system will take sometime to complete it."
@@ -270,19 +366,27 @@ class StockClosingEntry(Document):
 		self.enqueue_job()
 
 	def create_stock_closing_balance_entries(self):
+		from erpnext.stock.report.stock_ageing.stock_ageing import FIFOSlots
 		from erpnext.stock.utils import get_combine_datetime
 
 		stk_cl_obj = StockClosing(self.company, self.from_date, self.to_date)
+		fifo_queues = FIFOSlots(
+			frappe._dict(company=self.company, to_date=str(self.to_date)), ignore_permissions=True
+		).get_closing_balance_queues()
+
+		qty_precision = frappe.get_precision("Stock Closing Balance", "actual_qty")
 
 		entries = stk_cl_obj.get_stock_closing_entries()
 		for key in entries:
 			row = entries[key]
 
-			if row.actual_qty == 0.0 and row.stock_value_difference == 0.0:
+			# Float sums leave residues like 1e-13 on a batch that closes at zero qty.
+			row.actual_qty = flt(row.actual_qty, qty_precision)
+			if not row.actual_qty and not row.stock_value_difference:
 				continue
 
-			if row.fifo_queue is not None:
-				row.fifo_queue = json.dumps(row.fifo_queue)
+			if not row.inventory_dimension_key and not row.get("batch_no"):
+				row.fifo_queue = fifo_queues.get(key)
 
 			set_stock_value_and_valuation_rate(row)
 			new_doc = frappe.new_doc("Stock Closing Balance")
@@ -318,7 +422,13 @@ def prepare_closing_stock_balance(name):
 		return
 
 	doc = frappe.get_doc("Stock Closing Entry", name)
+	if doc.has_pending_reposts():
+		doc.db_set("status", "Failed")
+		doc.log_error(title=_("Stock Closing Entry Failed"), message=doc.get_pending_reposts_message())
+		return
+
 	doc.db_set("status", "In Progress")
+	started_at = now_datetime()
 
 	try:
 		doc.create_stock_closing_balance_entries()
@@ -327,7 +437,9 @@ def prepare_closing_stock_balance(name):
 			doc.db_set("status", "Cancelled")
 			return
 
-		doc.db_set("status", "Completed")
+		lock_company_for_closing(doc.company)
+		is_outdated = doc.has_ledger_changes_since(started_at) or doc.has_pending_reposts_now()
+		doc.db_set("status", "Outdated" if is_outdated else "Completed")
 	except Exception:
 		doc.db_set("status", "Failed")
 		doc.log_error(title="Stock Closing Entry Failed")
@@ -369,11 +481,6 @@ class StockClosing:
 							and row.qty_after_transaction is not None
 						):
 							closing_stock[key].actual_qty = row.qty_after_transaction
-
-						fifo_queue = closing_stock[key].fifo_queue
-						if fifo_queue is not None:
-							self.update_fifo_queue(fifo_queue, actual_qty, row.posting_date)
-							closing_stock[key].fifo_queue = fifo_queue
 					else:
 						entries = self.get_initialized_entry(row, dimension_fields, value_difference)
 						closing_stock[key] = entries
@@ -404,34 +511,9 @@ class StockClosing:
 
 		return flt(row.stock_value_difference)
 
-	def update_fifo_queue(self, fifo_queue, actual_qty, posting_date):
-		if actual_qty > 0:
-			fifo_queue.append([actual_qty, get_date_str(posting_date)])
-			return
-
-		qty_to_consume = abs(actual_qty)
-		while qty_to_consume > 0 and fifo_queue:
-			if fifo_queue[0][0] > qty_to_consume:
-				fifo_queue[0][0] -= qty_to_consume
-				break
-
-			qty_to_consume -= fifo_queue[0][0]
-			fifo_queue.pop(0)
-
-	def get_initial_fifo_queue(self, row, actual_qty, has_serial_no):
-		if has_serial_no:
-			return None
-
-		if row.from_closing_balance and row.fifo_queue:
-			fifo_queue = json.loads(row.fifo_queue)
-			if not flt(sum(slot[0] for slot in fifo_queue) - actual_qty, 6):
-				return fifo_queue
-
-		return [[actual_qty, get_date_str(row.posting_date)]] if actual_qty else []
-
 	def get_initialized_entry(self, row, dimension_fields, value_difference):
 		item_details = frappe.get_cached_value(
-			"Item", row.item_code, ["item_group", "item_name", "stock_uom", "has_serial_no"], as_dict=1
+			"Item", row.item_code, ["item_group", "item_name", "stock_uom"], as_dict=1
 		)
 
 		inventory_dimension_key = None
@@ -455,7 +537,6 @@ class StockClosing:
 				"item_name": item_details.item_name,
 				"stock_uom": item_details.stock_uom,
 				"inventory_dimension_key": inventory_dimension_key,
-				"fifo_queue": self.get_initial_fifo_queue(row, actual_qty, item_details.has_serial_no),
 			}
 		)
 
@@ -488,7 +569,6 @@ class StockClosing:
 					"valuation_rate",
 					"stock_value",
 					"stock_value_difference",
-					"fifo_queue",
 				],
 				filters={
 					"company": self.company,
