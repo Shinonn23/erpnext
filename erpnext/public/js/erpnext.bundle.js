@@ -4,6 +4,7 @@ import "./stock_reservation";
 import "./queries";
 import "./sms_manager";
 import "./utils/party";
+import "./party_items";
 import "./controllers/stock_controller";
 import "./utils/serial_no_batch_selector";
 import "./payment/payments";
