@@ -93,8 +93,9 @@ class TestStandardDimensions(unittest.TestCase):
 				self.assertEqual(result[0].debit, 20)
 				self.assertEqual(result[-1].sales_person, "Bob")
 
-	def test_department_grouping_keeps_voucher_rows_and_reconciles_balances(self):
-		self.filters.update(categorize_by=report.CATEGORIZE_BY_DEPARTMENT, include_dimensions=0)
+	def test_department_grouping_and_consolidation_reconcile_balances(self):
+		self.filters.include_dimensions = 0
+		frappe.get_single_value.return_value = 1  # Immutable ledger
 		patch.object(report, "set_bill_no").start()
 		patch.object(report, "company_uses_profit_and_loss_dimensions", return_value=False).start()
 		patch.object(report, "get_company_currency", return_value="USD").start()
@@ -102,6 +103,7 @@ class TestStandardDimensions(unittest.TestCase):
 		gl_entries = [
 			frappe._dict(
 				posting_date=posting_date,
+				creation=creation,
 				department=department,
 				voucher_type="Journal Entry",
 				voucher_no="JV-1",
@@ -111,29 +113,36 @@ class TestStandardDimensions(unittest.TestCase):
 				debit_in_account_currency=debit,
 				credit_in_account_currency=credit,
 			)
-			for posting_date, department, debit, credit in (
+			for creation, (posting_date, department, debit, credit) in enumerate((
 				(date(2025, 12, 31), "Operations", 40, 0),
 				(date(2025, 12, 31), "Sales", 30, 0),
 				(date(2026, 1, 1), "Operations", 10, 0),
 				(date(2026, 1, 1), "Operations", 20, 0),
 				(date(2026, 1, 1), "Finance", 0, 5),
 				(date(2026, 1, 1), None, 0, 3),
-			)
+			))
 		]
-		columns = report.get_columns(self.filters)
-		self.assertEqual(sum(c["fieldname"] == "department" for c in columns), 1)
-		data = report.get_data_with_opening_closing(self.filters, {}, [], gl_entries)
-		rows = report.get_result_as_list(data, self.filters)
-		detail = [r for r in rows if r.get("posting_date")]
-		self.assertEqual(
-			[(r.department, r.debit, r.credit) for r in detail],
-			[("Finance", 0, 5), ("Operations", 10, 0), ("Operations", 20, 0), (None, 0, 3)],
-		)
-		closing = report.get_translated_labels_for_totals()["closing"]
-		self.assertEqual(
-			[(r.get("department"), r["balance"]) for r in rows if r.get("account") == closing],
-			[("Finance", -5), ("Operations", 70), ("Sales", 30), ("No Department", -3), (None, 92)],
-		)
+		for mode, operations_amounts in (
+			(report.CATEGORIZE_BY_DEPARTMENT, [10, 20]),
+			(report.DEPARTMENT_CONSOLIDATED, [30]),
+		):
+			with self.subTest(mode=mode):
+				self.filters.categorize_by = mode
+				columns = report.get_columns(self.filters)
+				self.assertEqual(sum(c["fieldname"] == "department" for c in columns), 1)
+				entries = [frappe._dict(row) for row in gl_entries]
+				data = report.get_data_with_opening_closing(self.filters, {}, [], entries)
+				rows = report.get_result_as_list(data, self.filters)
+				detail = [r for r in rows if r.get("posting_date")]
+				self.assertEqual(
+					[(r.department, r.debit, r.credit) for r in detail],
+					[("Finance", 0, 5), *[("Operations", amount, 0) for amount in operations_amounts], (None, 0, 3)],
+				)
+				closing = report.get_translated_labels_for_totals()["closing"]
+				self.assertEqual(
+					[(r.get("department"), r["balance"]) for r in rows if r.get("account") == closing],
+					[("Finance", -5), ("Operations", 70), ("Sales", 30), ("No Department", -3), (None, 92)],
+				)
 
 	def test_unmigrated_columns_are_null_and_cannot_be_filtered(self):
 		frappe.db.has_column.return_value = False
