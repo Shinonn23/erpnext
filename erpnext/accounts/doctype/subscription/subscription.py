@@ -305,11 +305,11 @@ class Subscription(Document):
 		"""
 		Returns `True` if the grace period for the `Subscription` has passed
 		"""
-		if not self.current_invoice_is_past_due():
+		if not self.current_invoice_is_past_due(posting_date):
 			return False
 
 		grace_period = cint(frappe.get_value("Subscription Settings", None, "grace_period"))
-		return getdate(posting_date) >= getdate(add_days(self.current_invoice.due_date, grace_period))
+		return getdate(posting_date) > getdate(add_days(self.current_invoice.due_date, grace_period))
 
 	def current_invoice_is_past_due(self, posting_date: DateTimeLikeObject | None = None) -> bool:
 		"""
@@ -321,7 +321,7 @@ class Subscription(Document):
 		if not self.current_invoice.due_date:
 			return False
 
-		return getdate(posting_date) >= getdate(self.current_invoice.due_date)
+		return getdate(posting_date) > getdate(self.current_invoice.due_date)
 
 	@property
 	def invoice_document_type(self) -> str:
@@ -450,7 +450,10 @@ class Subscription(Document):
 		elif self.generate_invoice_at == "Days before the current subscription period":
 			invoice.posting_date = posting_date or self.current_invoice_start
 		else:
-			invoice.posting_date = self.current_invoice_end
+			# A period cut short by cancellation is billed on its last day
+			invoice.posting_date = min(
+				getdate(to_date or self.current_invoice_end), getdate(self.current_invoice_end)
+			)
 
 		if self.invoice_document_type == "Sales Invoice":
 			invoice.customer = self.party
@@ -474,7 +477,7 @@ class Subscription(Document):
 
 		# Subscription is better suited for service items. I won't update `update_stock`
 		# for that reason
-		items_list = self.get_items_from_plans(self.plans, is_prorate())
+		items_list = self.get_items_from_plans(self.plans, is_prorate(), to_date)
 
 		for item in items_list:
 			invoice.append("items", item)
@@ -530,7 +533,9 @@ class Subscription(Document):
 
 		return invoice
 
-	def get_items_from_plans(self, plans: list[dict[str, str]], prorate: int = 0) -> list[dict]:
+	def get_items_from_plans(
+		self, plans: list[dict[str, str]], prorate: int = 0, to_date: DateTimeLikeObject | None = None
+	) -> list[dict]:
 		"""
 		Returns the `Item`s linked to `Subscription Plan`
 		"""
@@ -581,7 +586,7 @@ class Subscription(Document):
 					{
 						deferred_field: deferred,
 						"service_start_date": self.current_invoice_start,
-						"service_end_date": self.current_invoice_end,
+						"service_end_date": to_date or self.current_invoice_end,
 					}
 				)
 
@@ -625,7 +630,8 @@ class Subscription(Document):
 					return
 			self.update_subscription_period(add_days(self.current_invoice_end, 1))
 		elif posting_date and getdate(posting_date) > getdate(self.current_invoice_end):
-			self.update_subscription_period()
+			if not (self.end_date and getdate(self.current_invoice_end) >= getdate(self.end_date)):
+				self.update_subscription_period()
 
 		if self.cancel_at_period_end and (
 			getdate(posting_date) >= getdate(current_period_end)
@@ -670,10 +676,19 @@ class Subscription(Document):
 				date=add_days(self.current_invoice_end, 1)
 			)
 
-		if self.current_invoice and getdate(_current_start_date) <= getdate(
-			self.current_invoice.posting_date
-		) <= getdate(_current_end_date):
+		if self.end_date and getdate(_current_start_date) > getdate(self.end_date):
 			return True
+
+		invoice = self.current_invoice
+		if invoice:
+			if invoice.get("from_date"):
+				return getdate(invoice.from_date) == getdate(_current_start_date)
+			elif invoice.get("posting_date"):
+				return (
+					getdate(_current_start_date)
+					<= getdate(invoice.posting_date)
+					<= getdate(_current_end_date)
+				)
 
 		return False
 

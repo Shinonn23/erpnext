@@ -176,6 +176,7 @@
   "is_internal_supplier",
   "inter_company_order_reference",
   "is_old_subcontracting_flow",
+  "remarks",
   "connections_tab",
   "connect_operations_tab",
   "connect_supplier_review_section",
@@ -193,7 +194,9 @@
   "material_request_approval_changes",
   "connect_approval_section",
   "workflow_state",
-  "connect_approval_column"
+  "connect_approval_column",
+  "raw_material_details",
+  "supplied_items"
  ],
  "fields": [
   {
@@ -977,8 +980,17 @@
    "fieldname": "inter_company_order_reference",
    "fieldtype": "Link",
    "label": "Inter Company Order Reference",
+   "no_copy": 1,
    "options": "Sales Order",
-   "read_only": 1
+   "read_only": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "remarks",
+   "fieldtype": "Small Text",
+   "label": "Remarks",
+   "no_copy": 1,
+   "print_hide": 1
   },
   {
    "fieldname": "column_break_74",
@@ -1535,7 +1547,7 @@
  "idx": 105,
  "is_submittable": 1,
  "links": [],
- "modified": "2026-11-20 23:48:19.662469",
+ "modified": "2026-12-11 13:00:00.000000",
  "modified_by": "Administrator",
  "module": "Buying",
  "name": "Purchase Order",

@@ -34,8 +34,10 @@
   {
    "fetch_from": "asset_name.asset_category",
    "fieldname": "asset_category",
-   "fieldtype": "Read Only",
-   "label": "Asset Category"
+   "fieldtype": "Link",
+   "label": "Asset Category",
+   "options": "Asset Category",
+   "read_only": 1
   },
   {
    "fetch_from": "asset_name.item_code",

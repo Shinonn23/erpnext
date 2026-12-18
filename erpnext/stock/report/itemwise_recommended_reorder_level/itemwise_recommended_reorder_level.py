@@ -12,6 +12,8 @@ from erpnext.stock.report.storage_location_utils import (
 	location_key,
 	show_location_wise_stock,
 )
+from erpnext.accounts.report.utils import validate_date_range
+from erpnext.stock.doctype.company_restriction.company_restriction import get_allowed_masters_condition
 
 
 def execute(filters=None):
@@ -20,9 +22,9 @@ def execute(filters=None):
 	float_precision = frappe.db.get_default("float_precision")
 
 	avg_daily_outgoing = 0
-	diff = ((getdate(filters.get("to_date")) - getdate(filters.get("from_date"))).days) + 1
-	if diff <= 0:
-		frappe.throw(_("'From Date' must be after 'To Date'"))
+	from_date, to_date = getdate(filters.get("from_date")), getdate(filters.get("to_date"))
+	validate_date_range({"from_date": from_date, "to_date": to_date})
+	diff = (to_date - from_date).days + 1
 
 	columns = get_columns()
 	columns.append(_("Warehouse") + ":Link/Warehouse:150")
@@ -103,6 +105,9 @@ def get_item_info(filters):
 	if conditions := get_item_group_condition(filters.get("item_group"), item):
 		query = query.where(conditions)
 
+	if condition := get_allowed_masters_condition(item.name, "Item"):
+		query = query.where(condition)
+
 	return query.run(as_dict=True)
 
 
@@ -114,6 +119,7 @@ def get_consumed_items(filters):
 	]
 
 	se = frappe.qb.DocType("Stock Entry")
+	scr = frappe.qb.DocType("Subcontracting Receipt")
 	sle = frappe.qb.DocType("Stock Ledger Entry")
 	query = (
 		frappe.qb.from_(sle)
@@ -123,10 +129,20 @@ def get_consumed_items(filters):
 		.where(
 			(sle.actual_qty < 0)
 			& (sle.is_cancelled == 0)
-			# the stock an Adjustment Entry counts out comes back in, it is not consumed
-			& (sle.is_adjustment_entry == 0)
-			& (sle.voucher_type.notin(["Delivery Note", "Sales Invoice"]))
+			# a Stock Reconciliation recounts stock, it does not consume it
+			& (
+				sle.voucher_type.notin(
+					[
+						"Delivery Note",
+						"Sales Invoice",
+						"Purchase Receipt",
+						"Purchase Invoice",
+						"Stock Reconciliation",
+					]
+				)
+			)
 			& ((se.purpose.isnull()) | (se.purpose.notin(purpose_to_exclude)))
+			& ((scr.is_return.isnull()) | (scr.is_return == 0))
 		)
 		.groupby(sle.item_code, sle.warehouse)
 	)

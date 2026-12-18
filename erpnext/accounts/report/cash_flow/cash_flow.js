@@ -45,6 +45,13 @@ frappe.query_reports[CF_REPORT_NAME]["filters"].push(
 		default: 1,
 	},
 	{
+		fieldname: "accumulated_values",
+		label: __("Accumulated Values"),
+		fieldtype: "Check",
+		default: 0,
+		depends_on: "eval: !doc.report_template",
+	},
+	{
 		fieldname: "show_opening_and_closing_balance",
 		label: __("Show Opening and Closing Balance"),
 		fieldtype: "Check",

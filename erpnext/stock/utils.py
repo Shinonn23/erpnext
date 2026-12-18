@@ -6,8 +6,10 @@ import json
 
 import frappe
 from frappe import _
+from frappe.model.meta import get_field_precision
+from frappe.query_builder import Tuple
 from frappe.query_builder.functions import IfNull, Sum
-from frappe.utils import cstr, flt, get_link_to_form, get_time, getdate, nowdate, nowtime
+from frappe.utils import cint, cstr, flt, get_link_to_form, get_time, getdate, nowdate, nowtime
 
 import erpnext
 from erpnext import require_user_permission
@@ -18,6 +20,7 @@ from erpnext.stock.serial_batch_bundle import BatchNoValuation, SerialNoValuatio
 from erpnext.stock.valuation import FIFOValuation, LIFOValuation
 
 BarcodeScanResult = dict[str, str | None]
+BIN_LOCK_WAIT_TIMEOUT = 600
 
 
 class InvalidWarehouseCompany(frappe.ValidationError):
@@ -91,6 +94,18 @@ def get_stock_value_on(
 		query = query.where(sle.company == company)
 
 	return query.run(as_list=True)[0][0]
+
+
+def check_company(company: str | None) -> None:
+	"""Keep a company-restricted caller inside their own companies; a no-op for everyone else."""
+	if not company:
+		return
+
+	from erpnext.stock.doctype.company_restriction.company_restriction import get_allowed_companies
+
+	allowed_companies = get_allowed_companies(frappe.session.user, "Item")
+	if allowed_companies and company not in allowed_companies:
+		frappe.throw(_("Not permitted for {0}").format(company), frappe.PermissionError)
 
 
 @frappe.whitelist()
@@ -227,10 +242,12 @@ def get_serial_nos_data(serial_nos):
 
 
 @frappe.whitelist()
-def get_latest_stock_qty(item_code, warehouse=None):
+def get_latest_stock_qty(item_code: str, warehouse: str | None = None):
 	# Same guard as get_stock_balance above, which returns the same Bin quantity. Loser-free for the
 	# only caller: Work Order write is held by Manufacturing User, who holds Item read.
 	frappe.has_permission("Item", "read", throw=True)
+	if warehouse:
+		erpnext.require_user_permission("Warehouse", warehouse)
 
 	values, condition = [item_code], ""
 	if warehouse:
@@ -255,6 +272,38 @@ def get_latest_stock_qty(item_code, warehouse=None):
 	return actual_qty
 
 
+def get_latest_stock_qty_for_items(items_by_warehouse: dict[str, set[str]]) -> dict[tuple[str, str], float]:
+	if not items_by_warehouse:
+		return {}
+
+	frappe.has_permission("Item", "read", throw=True)
+	bin_dt = frappe.qb.DocType("Bin")
+	quantities = {}
+	for warehouse, item_codes in items_by_warehouse.items():
+		query = (
+			frappe.qb.from_(bin_dt)
+			.select(bin_dt.item_code, Sum(bin_dt.actual_qty))
+			.where(bin_dt.item_code.isin(item_codes))
+			.where(get_bin_warehouse_condition(warehouse))
+			.groupby(bin_dt.item_code)
+		)
+
+		for item_code, qty in query.run():
+			quantities[item_code, warehouse] = qty
+
+	return quantities
+
+
+def get_bin_warehouse_condition(warehouse):
+	bin_dt = frappe.qb.DocType("Bin")
+	lft, rgt, is_group = frappe.db.get_value("Warehouse", warehouse, ["lft", "rgt", "is_group"])
+	if not is_group:
+		return bin_dt.warehouse == warehouse
+
+	wh = frappe.qb.DocType("Warehouse")
+	return bin_dt.warehouse.isin(frappe.qb.from_(wh).select(wh.name).where((wh.lft >= lft) & (wh.rgt <= rgt)))
+
+
 def get_latest_stock_balance():
 	bin_map = {}
 	for d in frappe.db.sql(
@@ -265,6 +314,26 @@ def get_latest_stock_balance():
 		bin_map.setdefault(d.warehouse, {}).setdefault(d.item_code, flt(d.stock_value))
 
 	return bin_map
+
+
+def get_bin_qty_map(rows) -> dict[tuple[str, str], frappe._dict]:
+	item_codes = set()
+	warehouses = set()
+	for row in rows:
+		if row.item_code and row.warehouse:
+			item_codes.add(row.item_code)
+			warehouses.add(row.warehouse)
+
+	if not item_codes:
+		return {}
+
+	bins = frappe.get_all(
+		"Bin",
+		filters={"item_code": ["in", item_codes], "warehouse": ["in", warehouses]},
+		fields=["item_code", "warehouse", "actual_qty", "projected_qty", "reserved_stock"],
+	)
+
+	return {(bin.item_code, bin.warehouse): bin for bin in bins}
 
 
 def get_bin(item_code, warehouse):
@@ -284,6 +353,34 @@ def get_or_make_bin(item_code: str, warehouse: str) -> str:
 		bin_obj = _create_bin(item_code, warehouse)
 		bin_record = bin_obj.name
 	return bin_record
+
+
+def lock_bins(item_warehouses):
+	if not item_warehouses:
+		return
+
+	bin = frappe.qb.DocType("Bin")
+	bin_names = (
+		frappe.qb.from_(bin)
+		.select(bin.name)
+		.where(Tuple(bin.item_code, bin.warehouse).isin(sorted(item_warehouses)))
+		.run(pluck=True)
+	)
+	if not bin_names:
+		return
+
+	query, params = (
+		frappe.qb.from_(bin).select(bin.name).where(bin.name.isin(bin_names)).orderby(bin.name).for_update()
+	).walk()
+	frappe.db.sql(get_bin_lock_wait_clause() + query, params)
+
+
+def get_bin_lock_wait_clause():
+	if frappe.db.db_type != "mariadb":
+		return ""
+
+	timeout = cint(frappe.conf.bin_lock_wait_timeout) or BIN_LOCK_WAIT_TIMEOUT
+	return f"SET STATEMENT innodb_lock_wait_timeout={timeout} FOR "
 
 
 def _create_bin(item_code, warehouse):
@@ -332,6 +429,13 @@ def get_incoming_rate(args: dict | str, raise_error_if_no_rate: bool = True, fal
 			if allowed_warehouses and warehouse not in allowed_warehouses:
 				frappe.throw(_("Not permitted for {0}").format(warehouse), frappe.PermissionError)
 
+	# the caller-supplied company selects the standard rate of a Standard Cost item
+	if isinstance(args, dict | frappe._dict):
+		check_company(args.get("company"))
+
+	if warehouse:
+		check_company(frappe.get_cached_value("Warehouse", warehouse, "company"))
+
 	return _get_incoming_rate(args, raise_error_if_no_rate, fallbacks)
 
 
@@ -363,11 +467,17 @@ def _get_incoming_rate(args: dict | str, raise_error_if_no_rate: bool = True, fa
 	if isinstance(args, dict):
 		args = frappe._dict(args)
 
-	use_moving_avg_for_batch = frappe.get_single_value(
-		"Stock Settings", "do_not_use_batchwise_valuation"
-	) and not has_batchwise_valued_batch(args.get("batch_no"), args.get("serial_and_batch_bundle"))
+	valuation_method = get_valuation_method(args.get("item_code"), args.get("company"))
+	skip_batch_valuation = valuation_method == "Standard Cost" or (
+		frappe.get_single_value("Stock Settings", "do_not_use_batchwise_valuation")
+		and not has_batchwise_valued_batch(args.get("batch_no"), args.get("serial_and_batch_bundle"))
+	)
 
-	if (
+	if valuation_method == "Standard Cost":
+		from erpnext.stock.doctype.item_standard_cost.item_standard_cost import get_item_standard_rate
+
+		in_rate = get_item_standard_rate(args.get("item_code"), args.get("company"), args.get("posting_date"))
+	elif (
 		item_details
 		and item_details.has_serial_no
 		and args.get("serial_and_batch_bundle")
@@ -386,7 +496,7 @@ def _get_incoming_rate(args: dict | str, raise_error_if_no_rate: bool = True, fa
 		item_details
 		and item_details.has_batch_no
 		and args.get("serial_and_batch_bundle")
-		and not use_moving_avg_for_batch
+		and not skip_batch_valuation
 		and not skip_serial_batch_valuation
 	):
 		args.actual_qty = args.qty
@@ -412,7 +522,7 @@ def _get_incoming_rate(args: dict | str, raise_error_if_no_rate: bool = True, fa
 	elif (
 		args.get("batch_no")
 		and not args.get("serial_and_batch_bundle")
-		and not use_moving_avg_for_batch
+		and not skip_batch_valuation
 		and not skip_serial_batch_valuation
 	):
 		args.actual_qty = args.qty
@@ -625,14 +735,13 @@ def update_included_uom_in_report(columns, result, include_uom, conversion_facto
 		for key, value in data:
 			if key not in convertible_columns:
 				continue
-			# If no conversion factor for the UOM, defaults to 1
-			if not conversion_factors[row_idx]:
-				conversion_factors[row_idx] = 1
-
-			if convertible_columns.get(key) == "rate":
-				new_value = flt(value) * conversion_factors[row_idx]
+			conversion_factor = conversion_factors[row_idx]
+			if not conversion_factor:
+				new_value = None
+			elif convertible_columns.get(key) == "rate":
+				new_value = flt(value) * conversion_factor
 			else:
-				new_value = flt(value) / conversion_factors[row_idx]
+				new_value = flt(value) / conversion_factor
 
 			if not is_dict_obj:
 				row.insert(key + 1, new_value)
@@ -871,3 +980,7 @@ def get_default_stock_uom() -> str | None:
 	)
 
 	return next((uom for uom in acceptable_default_uoms if uom in available_default_uoms), None)
+
+
+def get_stock_value_precision() -> int:
+	return get_field_precision(frappe.get_meta("Stock Ledger Entry").get_field("stock_value"))

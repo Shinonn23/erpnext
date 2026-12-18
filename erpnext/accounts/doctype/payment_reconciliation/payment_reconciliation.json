@@ -35,7 +35,6 @@
   "sec_break1",
   "invoice_name",
   "invoices",
-  "column_break_15",
   "payment_name",
   "payments",
   "sec_break2",
@@ -113,10 +112,6 @@
    "fieldtype": "Table",
    "label": "Invoices",
    "options": "Payment Reconciliation Invoice"
-  },
-  {
-   "fieldname": "column_break_15",
-   "fieldtype": "Column Break"
   },
   {
    "fieldname": "allocation",

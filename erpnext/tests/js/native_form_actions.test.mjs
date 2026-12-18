@@ -183,8 +183,14 @@ test("Journal, Budget and BOM Creator have no quick draft insertion or automatic
 	);
 	assert.doesNotMatch(
 		source("manufacturing/doctype/bom_creator/bom_creator.js"),
-		/frappe\.db\.insert|frm\.save\(/
+		/frappe\.db\.insert/
 	);
+	const d = desk();
+	d.run("manufacturing/doctype/bom_creator/bom_creator.js");
+	d.frm.is_new = () => true;
+	Object.assign(d.frm.doc, { docstatus: 0, design_file: "/private/files/design.csv", company: "CD", item_code: "Part" });
+	// Changing an import file on a new design must leave saving to the user.
+	d.handlers["BOM Creator"].read_design_file(d.frm);
 });
 
 test("BOM Creator validates and fills a local form without inserting or replacing another document", async () => {

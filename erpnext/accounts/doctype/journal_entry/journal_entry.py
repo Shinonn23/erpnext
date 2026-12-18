@@ -7,7 +7,7 @@ import json
 import frappe
 from frappe import _, msgprint, scrub
 from frappe.core.doctype.submission_queue.submission_queue import queue_submission
-from frappe.utils import comma_and, cstr, flt, fmt_money, formatdate, get_link_to_form, nowdate
+from frappe.utils import comma_and, cstr, flt, fmt_money, formatdate, get_link_to_form, getdate, nowdate
 
 import erpnext
 from erpnext.accounts.deferred_revenue import get_deferred_booking_accounts
@@ -28,6 +28,7 @@ from erpnext.accounts.utils import (
 	get_balance_on,
 	get_stock_accounts,
 	get_stock_and_account_balance,
+	sync_payment_schedule_outstanding,
 )
 from erpnext.assets.doctype.asset_depreciation_schedule.asset_depreciation_schedule import (
 	get_depr_schedule,
@@ -378,8 +379,8 @@ class JournalEntry(AccountsController):
 		if self.flags.get("ignore_reposting_on_reconciliation"):
 			return
 
-		self.needs_repost = self.check_if_fields_updated(fields_to_check=[], child_tables={"accounts": []})
-		if self.needs_repost:
+		needs_repost = self.check_if_fields_updated(fields_to_check=[], child_tables={"accounts": []})
+		if needs_repost:
 			self.validate_for_repost()
 			self.repost_accounting_entries()
 
@@ -409,12 +410,33 @@ class JournalEntry(AccountsController):
 
 		self.make_gl_entries(1)
 		JournalTaxWithholding(self).on_cancel()
-		self.update_allocated_invoice_payment_schedules()
+		updated_invoices = self.update_allocated_invoice_payment_schedules()
 		self.unlink_advance_entry_reference()
 		self.unlink_asset_reference()
 		self.unlink_inter_company_jv()
 		self.unlink_asset_adjustment_entry()
 		self.update_invoice_discounting()
+		self.update_payment_order_requests(cancel=True)
+		self.sync_payment_schedules(exclude=updated_invoices)
+
+	def on_trash(self):
+		from erpnext.accounts.doctype.payment_order.payment_order import clear_payment_reference
+
+		super().on_trash()
+		clear_payment_reference(self)
+
+	def update_payment_order_requests(self, cancel=False):
+		from erpnext.accounts.doctype.payment_order.payment_order import (
+			update_payment_requests_from_journal_entry,
+		)
+
+		update_payment_requests_from_journal_entry(self, cancel=cancel)
+
+	def sync_payment_schedules(self, exclude=()):
+		"""A reference moves the invoice outstanding through the ledger only, so follow it in the schedule."""
+		for reference in {(d.reference_type, d.reference_name) for d in self.accounts}:
+			if reference[0] in ("Sales Invoice", "Purchase Invoice") and reference not in exclude:
+				sync_payment_schedule_outstanding(*reference)
 
 	def get_title(self):
 		return self.pay_to_recd_from or self.accounts[0].account
@@ -488,8 +510,10 @@ class JournalEntry(AccountsController):
 				if asset.calculate_depreciation:
 					self.update_journal_entry_link_on_depr_schedule(asset, d)
 					self.update_value_after_depreciation(asset, d.debit)
+					asset.sync_value_after_depreciation()
+				else:
+					asset.db_set("value_after_depreciation", asset.value_after_depreciation - d.debit)
 
-				asset.db_set("value_after_depreciation", asset.value_after_depreciation - d.debit)
 				asset.set_status()
 				asset.set_total_booked_depreciations()
 
@@ -511,11 +535,12 @@ class JournalEntry(AccountsController):
 		precision = je_row.precision("debit")
 		for d in depr_schedule or []:
 			if (
-				d.schedule_date == self.posting_date
+				getdate(d.schedule_date) == getdate(self.posting_date)
 				and not d.journal_entry
 				and flt(d.depreciation_amount, precision) == flt(je_row.debit, precision)
 			):
 				frappe.db.set_value("Depreciation Schedule", d.name, "journal_entry", self.name)
+				break
 
 	def update_asset_on_disposal(self):
 		if self.voucher_type == "Asset Disposal":
@@ -640,7 +665,10 @@ class JournalEntry(AccountsController):
 						fb_row = asset.get("finance_books")[fb_idx - 1]
 						fb_row.value_after_depreciation += d.debit
 						fb_row.db_update()
-				asset.db_set("value_after_depreciation", asset.value_after_depreciation + d.debit)
+					asset.sync_value_after_depreciation()
+				else:
+					asset.db_set("value_after_depreciation", asset.value_after_depreciation + d.debit)
+
 				asset.set_status()
 				asset.set_total_booked_depreciations()
 			elif self.voucher_type == "Journal Entry" and d.reference_type == "Asset" and d.reference_name:
@@ -687,6 +715,9 @@ class JournalEntry(AccountsController):
 
 	def validate_party(self):
 		for d in self.get("accounts"):
+			if d.party_type and not frappe.db.exists("Party Type", d.party_type):
+				frappe.throw(_("Row {0}: {1} is not a valid Party Type").format(d.idx, d.party_type))
+
 			account_type = frappe.get_cached_value("Account", d.account, "account_type")
 
 			if account_type in ["Receivable", "Payable"]:
@@ -719,23 +750,13 @@ class JournalEntry(AccountsController):
 			)
 		)
 		if customers:
-			from erpnext.selling.doctype.customer.customer import check_credit_limit
-
-			customer_details = frappe._dict(
-				frappe.db.get_all(
-					"Customer Credit Limit",
-					filters={
-						"parent": ["in", customers],
-						"parenttype": ["=", "Customer"],
-						"company": ["=", self.company],
-					},
-					fields=["parent", "bypass_credit_limit_check"],
-					as_list=True,
-				)
+			from erpnext.selling.doctype.customer.customer import (
+				check_credit_limit,
+				is_sales_order_credit_check_bypassed,
 			)
 
 			for customer in customers:
-				ignore_outstanding_sales_order = bool(customer_details.get(customer))
+				ignore_outstanding_sales_order = is_sales_order_credit_check_bypassed(customer, self.company)
 				check_credit_limit(customer, self.company, ignore_outstanding_sales_order)
 
 	def validate_cheque_info(self):
@@ -1447,14 +1468,18 @@ class JournalEntry(AccountsController):
 def get_default_bank_cash_account(
 	company, account_type=None, mode_of_payment=None, account=None, *, fetch_balance=True
 ):
-	from erpnext.accounts.doctype.sales_invoice.sales_invoice import get_bank_cash_account
+	from erpnext.accounts.doctype.sales_invoice.sales_invoice import (
+		check_mode_of_payment_permission,
+		get_mode_of_payment_account,
+	)
 
 	# `select`, not `read`: this also runs server-side from get_payment_entry, and Auditor/HR User/Desk
 	# User hold only the select row on Company. doc= brings User Permissions to bear.
 	frappe.has_permission("Company", ptype="select", doc=company, throw=True)
 
 	if mode_of_payment:
-		account = get_bank_cash_account(mode_of_payment, company).get("account")
+		check_mode_of_payment_permission(mode_of_payment)
+		account = get_mode_of_payment_account(mode_of_payment, company).get("account")
 
 	if not account:
 		"""
@@ -1707,6 +1732,9 @@ def get_outstanding(args):
 	if isinstance(args, str):
 		args = json.loads(args)
 
+	if args.get("doctype") in ("Journal Entry", "Sales Invoice", "Purchase Invoice"):
+		frappe.has_permission(args["doctype"], "read", doc=args.get("docname"), throw=True)
+
 	company_currency = erpnext.get_company_currency(args.get("company"))
 	due_date = None
 
@@ -1775,8 +1803,7 @@ def get_party_account_and_currency(company, party_type, party):
 @frappe.whitelist()
 def get_account_details_and_party_type(account, date, company, debit=None, credit=None, exchange_rate=None):
 	"""Returns dict of account details and party type to be set in Journal Entry on selection of account."""
-	if not frappe.has_permission("Account"):
-		frappe.msgprint(_("No Permission"), raise_exception=1)
+	frappe.has_permission("Account", doc=account, throw=True)
 
 	company_currency = erpnext.get_company_currency(company)
 	account_details = frappe.get_cached_value(
@@ -1823,7 +1850,7 @@ def get_account_details_and_party_type(account, date, company, debit=None, credi
 @frappe.whitelist()
 def get_exchange_rate(
 	posting_date,
-	account=None,
+	account: str | None = None,
 	account_currency=None,
 	company=None,
 	reference_type=None,
@@ -1896,6 +1923,10 @@ def make_reverse_journal_entry(source_name, target_doc=None):
 	if not frappe.has_permission("Journal Entry", doc=source_name):
 		frappe.throw(_("Not permitted"), frappe.PermissionError)
 
+	return map_reverse_journal_entry(source_name, target_doc)
+
+
+def map_reverse_journal_entry(source_name: str, target_doc=None, ignore_permissions: bool = False):
 	reversal_of = frappe.db.get_value("Journal Entry", source_name, "reversal_of")
 	if reversal_of:
 		frappe.throw(
@@ -1943,6 +1974,7 @@ def make_reverse_journal_entry(source_name, target_doc=None):
 		},
 		target_doc,
 		post_process,
+		ignore_permissions=ignore_permissions,
 	)
 
 	return doclist

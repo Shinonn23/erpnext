@@ -95,10 +95,8 @@
  "fields": [
   {
    "allow_on_submit": 1,
-   "default": "{supplier_name}",
    "fieldname": "title",
    "fieldtype": "Data",
-   "hidden": 1,
    "label": "Title",
    "no_copy": 1,
    "print_hide": 1
@@ -281,6 +279,7 @@
    "options": "Warehouse",
    "print_hide": 1,
    "print_width": "50px",
+   "read_only_depends_on": "eval:doc.is_return",
    "width": "50px"
   },
   {
@@ -771,6 +770,6 @@
  "sort_order": "DESC",
  "states": [],
  "timeline_field": "supplier",
- "title_field": "title",
+ "title_field": "supplier_name",
  "track_changes": 1
 }

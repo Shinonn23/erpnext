@@ -7,6 +7,9 @@ from frappe import _
 from frappe.utils import flt
 
 from erpnext.stock.report.storage_location_utils import show_location_wise_stock, split_bin_rows
+from frappe.core.doctype.user_permission.user_permission import get_user_permissions
+from frappe.permissions import get_allowed_docs_for_doctype
+from frappe.query_builder.functions import Sum
 
 
 def execute(filters=None):

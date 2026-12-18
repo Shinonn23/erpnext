@@ -96,6 +96,9 @@ erpnext.SupplierOverview = class SupplierOverview extends erpnext.PartyOverview 
 	}
 
 	advances_card(label, advances, unpaid_count) {
+		if (advances.value == null)
+			return { label, value: "—", caption: __("Not available with your permissions") };
+
 		const card = { label, value: this.money0(advances.value), onclick: () => this.open_ledger() };
 		if (!flt(advances.value)) return { ...card, caption: __("No unapplied payments") };
 		if (!unpaid_count) return { ...card, caption: __("Debit balance, no bills to apply it to") };

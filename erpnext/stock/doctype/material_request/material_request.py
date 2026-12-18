@@ -13,8 +13,8 @@ import frappe.defaults
 from frappe import _, msgprint
 from frappe.model.document import Document
 from frappe.model.mapper import get_mapped_doc
-from frappe.query_builder import Order
-from frappe.query_builder.functions import Min, Sum
+from frappe.query_builder import Case, Order
+from frappe.query_builder.functions import IfNull, Min, Sum
 from frappe.utils import (
 	cint,
 	comma_and,
@@ -123,7 +123,8 @@ class MaterialRequest(BuyingController):
 				"target_parent_dt": "Sales Order",
 				"join_field": "packed_item",
 				"target_ref_field": "qty",
-				"source_field": "qty",
+				# packed item qty is in the component's stock uom
+				"source_field": "stock_qty",
 			},
 		]
 
@@ -183,14 +184,22 @@ class MaterialRequest(BuyingController):
 						).format(actual_so_qty - already_indented, item, so_no)
 					)
 
+	def set_item_amounts(self):
+		precision = self.precision("amount", "items")
+		for item in self.items:
+			item.amount = flt(flt(item.qty) * flt(item.rate), precision)
+
 	def validate(self):
+		self.clear_source_warehouse()
+		self.validate_material_request_type()
 		super().validate()
 
 		self.validate_schedule_date()
+		self.set_item_amounts()
 		self.check_for_on_hold_or_closed_status("Sales Order", "sales_order")
 		self.validate_with_previous_doc()
 		self.validate_uom_is_integer("uom", "qty")
-		self.validate_material_request_type()
+		self.validate_uom_is_integer("stock_uom", "stock_qty")
 
 		if not self.status:
 			self.status = "Draft"
@@ -240,13 +249,18 @@ class MaterialRequest(BuyingController):
 			self.buying_price_list = default_price_list
 
 	def on_update(self):
-		if not self.is_new() and self.buying_price_list and self.has_value_changed("buying_price_list"):
+		if (
+			self.get_doc_before_save()
+			and self.buying_price_list
+			and self.has_value_changed("buying_price_list")
+		):
 			self.update_item_rates()
 
 	def update_item_rates(self):
 		price_not_uom_dependent = frappe.get_value(
 			"Price List", self.buying_price_list, "price_not_uom_dependent"
 		)
+		precision = self.precision("amount", "items")
 		for item in self.items:
 			rate = get_price_list_rate_for(
 				frappe._dict(
@@ -263,7 +277,13 @@ class MaterialRequest(BuyingController):
 				item.item_code,
 			)
 			if rate is not None:
-				item.db_set({"rate": rate, "amount": flt(rate * item.qty, item.precision("amount"))})
+				item.db_set(
+					{
+						"price_list_rate": rate,
+						"rate": rate,
+						"amount": flt(rate * item.qty, precision),
+					}
+				)
 
 		frappe.msgprint(
 			_("Item rates have been updated based on the selected Buying Price List {0}").format(
@@ -274,42 +294,67 @@ class MaterialRequest(BuyingController):
 
 	def validate_pp_qty(self):
 		items_from_pp = [item for item in self.items if item.material_request_plan_item]
-		if items_from_pp:
-			items_mr_plan_items = [item.material_request_plan_item for item in items_from_pp]
-			table = frappe.qb.DocType("Material Request Plan Item")
-			query = (
-				frappe.qb.from_(table)
-				.select(table.name, (table.quantity - table.requested_qty).as_("available_qty"))
-				.where(table.name.isin(items_mr_plan_items))
-			)
-			result = query.run(as_dict=True)
+		if not items_from_pp:
+			return
 
-			requested_qty = {}
-			for item in items_from_pp:
-				plan_item = item.material_request_plan_item
-				requested_qty[plan_item] = requested_qty.get(plan_item, 0) + item.qty
-				row = next(r for r in result if r.name == item.material_request_plan_item)
-				if (
-					item.qty > row.available_qty
-					or flt(requested_qty[plan_item], item.precision("qty")) > row.available_qty
-				):
-					frappe.throw(
-						_("Quantity cannot be greater than {0} for Item {1}").format(
-							row.available_qty, item.item_code
-						)
+		plan_items = self.get_plan_items(items_from_pp)
+		requested_qty = {}
+		for item in items_from_pp:
+			row = plan_items[item.material_request_plan_item]
+			precision = item.precision("qty")
+			available_qty = flt(flt(row.quantity) - flt(row.requested_qty), precision)
+			qty = get_qty_in_plan_uom(item, row)
+			requested_qty[row.name] = requested_qty.get(row.name, 0) + qty
+			if max(flt(qty, precision), flt(requested_qty[row.name], precision)) > available_qty:
+				frappe.throw(
+					_("Quantity cannot be greater than {0} for Item {1}").format(
+						available_qty, item.item_code
 					)
+				)
+
+	def get_plan_items(self, items):
+		return {
+			row.name: row
+			for row in frappe.get_all(
+				"Material Request Plan Item",
+				filters={"name": ("in", {item.material_request_plan_item for item in items})},
+				fields=["name", "quantity", "requested_qty", "conversion_factor"],
+			)
+		}
 
 	def before_update_after_submit(self):
 		self.validate_schedule_date()
 
+	def clear_source_warehouse(self):
+		"""Source Warehouse is only used by Material Transfer, so it stays hidden and stale otherwise."""
+		if self.material_request_type == "Material Transfer":
+			return
+
+		for item in self.items:
+			item.from_warehouse = None
+
 	def validate_material_request_type(self):
 		"""Validate fields in accordance with selected type"""
 
-		if self.material_request_type != "Customer Provided":
+		if self.material_request_type == "Customer Provided":
+			self.validate_customer_provided_items()
+		else:
 			self.customer = None
 
 		if self.material_request_type == "Subcontracting":
 			self.validate_subcontracted_items()
+
+	def validate_customer_provided_items(self):
+		items = {d.item_code for d in self.items if d.item_code}
+		provided_items = frappe.get_all(
+			"Item", filters={"name": ("in", items), "is_customer_provided_item": 1}, pluck="name"
+		)
+		if other_items := items - set(provided_items):
+			frappe.throw(
+				_("Items {0} are not Customer Provided Items").format(
+					", ".join(frappe.bold(d) for d in sorted(other_items))
+				)
+			)
 
 	def validate_subcontracted_items(self):
 		items = frappe.get_all(
@@ -338,17 +383,38 @@ class MaterialRequest(BuyingController):
 	def on_submit(self):
 		self.update_requested_qty_in_production_plan()
 		self.update_requested_qty()
-		if self.material_request_type in ("Purchase", "Subcontracting"):
-			self.update_prevdoc_status()
-		if self.material_request_type == "Purchase":
-			if frappe.db.exists("Budget", {"applicable_on_material_request": 1, "docstatus": 1}):
-				self.validate_budget()
+		self.update_requested_qty_in_job_card()
+		self.update_requested_qty_in_work_order()
+		self.update_prevdoc_status()
+		if self.material_request_type == "Purchase" and frappe.db.exists(
+			"Budget", {"applicable_on_material_request": 1, "docstatus": 1}
+		):
+			self.validate_budget()
 
 	def before_save(self):
 		self.set_status(update=True)
 
 	def before_submit(self):
 		self.set_status(update=True)
+		self.validate_pending_qty_in_job_card()
+		self.validate_pending_qty_in_work_order()
+
+	def validate_pending_qty_in_job_card(self):
+		if self.job_card:
+			job_card = frappe.get_doc("Job Card", self.job_card, for_update=True)
+			job_card.validate_incoming_material_demand(self)
+
+	def validate_pending_qty_in_work_order(self):
+		"""Job card requests are tracked on the job card, not the work order."""
+		if not self.work_order or self.job_card or self.material_request_type != "Material Transfer":
+			return
+
+		work_order = frappe.get_doc("Work Order", self.work_order, for_update=True)
+		incoming = {}
+		for row in self.items:
+			incoming[row.item_code] = incoming.get(row.item_code, 0.0) + flt(row.stock_qty)
+
+		work_order.validate_incoming_material_demand(incoming)
 
 	def before_cancel(self):
 		# if MRQ is already closed, no point saving the document
@@ -368,6 +434,8 @@ class MaterialRequest(BuyingController):
 		self.status_can_change(status)
 		self.set_status(update=True, status=status)
 		self.update_requested_qty()
+		self.update_requested_qty_in_job_card()
+		self.update_requested_qty_in_work_order()
 
 	def status_can_change(self, status):
 		"""
@@ -397,8 +465,9 @@ class MaterialRequest(BuyingController):
 	def on_cancel(self):
 		self.update_requested_qty_in_production_plan(cancel=True)
 		self.update_requested_qty()
-		if self.material_request_type in ("Purchase", "Subcontracting"):
-			self.update_prevdoc_status()
+		self.update_requested_qty_in_job_card()
+		self.update_requested_qty_in_work_order()
+		self.update_prevdoc_status()
 
 	def get_mr_items_ordered_qty(self, mr_items):
 		mr_items_ordered_qty = {}
@@ -410,7 +479,13 @@ class MaterialRequest(BuyingController):
 			qty_field = doctype.transfer_qty
 		elif self.material_request_type == "Manufacture":
 			doctype = frappe.qb.DocType("Work Order")
-			qty_field = doctype.qty
+			qty_field = (
+				Case()
+				.when(
+					(doctype.status == "Closed") & (doctype.produced_qty < doctype.qty), doctype.produced_qty
+				)
+				.else_(doctype.qty)
+			)
 
 		if doctype and qty_field:
 			query = (
@@ -423,9 +498,6 @@ class MaterialRequest(BuyingController):
 				)
 				.groupby(doctype.material_request_item)
 			)
-
-			if self.material_request_type == "Manufacture":
-				query = query.where(doctype.status != "Closed")
 
 			mr_items_ordered_qty = frappe._dict(query.run())
 
@@ -468,10 +540,16 @@ class MaterialRequest(BuyingController):
 						)
 
 				elif self.material_request_type == "Manufacture":
-					d.ordered_qty = flt(mr_items_ordered_qty.get(d.name))
+					ordered_qty = flt(mr_items_ordered_qty.get(d.name))
+					self.validate_work_order_qty(d, ordered_qty, mr_qty_allowance)
+					d.ordered_qty = ordered_qty
 
 				frappe.db.set_value(d.doctype, d.name, "ordered_qty", d.ordered_qty)
 
+		self.update_per_ordered(update_modified)
+		self.update_requested_qty_in_work_order()
+
+	def update_per_ordered(self, update_modified=True):
 		self._update_percent_field(
 			{
 				"target_dt": "Material Request Item",
@@ -483,6 +561,35 @@ class MaterialRequest(BuyingController):
 			},
 			update_modified,
 		)
+
+	def update_requested_qty_in_work_order(self):
+		"""Refresh both counters: stop and cancel also flip pick list coverage."""
+		if not self.work_order or self.material_request_type != "Material Transfer":
+			return
+
+		work_order = frappe.get_doc("Work Order", self.work_order)
+		work_order.update_requested_qty_for_required_items()
+		work_order.update_picked_qty_for_required_items()
+
+	def update_requested_qty_in_job_card(self):
+		if self.job_card:
+			frappe.get_doc("Job Card", self.job_card).set_requested_qty()
+
+	def validate_work_order_qty(self, row, ordered_qty, mr_qty_allowance):
+		precision = row.precision("ordered_qty")
+		if flt(ordered_qty, precision) <= flt(row.ordered_qty, precision):
+			return
+
+		if self.status == "Stopped":
+			frappe.throw(_("Material Request {0} is stopped").format(self.name), frappe.InvalidStatusError)
+
+		allowed_qty = flt(row.stock_qty + row.stock_qty * flt(mr_qty_allowance) / 100, precision)
+		if flt(ordered_qty, precision) > allowed_qty:
+			frappe.throw(
+				_(
+					"The total Work Order quantity {0} in Material Request {1} cannot be greater than allowed requested quantity {2} for Item {3}"
+				).format(ordered_qty, self.name, allowed_qty, row.item_code)
+			)
 
 	def update_requested_qty(self, mr_item_rows=None):
 		"""update requested qty (before ordered_qty is updated)"""
@@ -518,25 +625,83 @@ class MaterialRequest(BuyingController):
 			)
 
 	def update_requested_qty_in_production_plan(self, cancel=False):
-		production_plans = []
-		for d in self.get("items"):
-			if d.production_plan and d.material_request_plan_item:
-				requested_qty = frappe.get_value(
-					"Material Request Plan Item", d.material_request_plan_item, "requested_qty"
-				)
-				qty = (requested_qty + d.qty) if not cancel else (requested_qty - d.qty)
-				frappe.db.set_value(
-					"Material Request Plan Item", d.material_request_plan_item, "requested_qty", qty
-				)
+		items_from_pp = [d for d in self.items if d.production_plan and d.material_request_plan_item]
+		if not items_from_pp:
+			return
 
-				if d.production_plan not in production_plans:
-					production_plans.append(d.production_plan)
+		update_plan_item_requested_qty({d.material_request_plan_item for d in items_from_pp})
+		update_production_plan_status({d.production_plan for d in items_from_pp})
 
-		for production_plan in production_plans:
-			doc = frappe.get_doc("Production Plan", production_plan)
-			doc.flags.ignore_permissions = True
-			doc.set_status()
-			doc.db_set("status", doc.status)
+
+def update_production_plan_status(production_plans):
+	for production_plan in production_plans:
+		doc = frappe.get_doc("Production Plan", production_plan)
+		doc.flags.ignore_permissions = True
+		doc.set_status()
+		doc.db_set("status", doc.status)
+
+
+def update_plan_item_requested_qty(plan_item_names):
+	mr_item = frappe.qb.DocType("Material Request Item")
+	plan_item = frappe.qb.DocType("Material Request Plan Item")
+	requested = (
+		frappe.qb.from_(plan_item)
+		.left_join(mr_item)
+		.on((mr_item.material_request_plan_item == plan_item.name) & (mr_item.docstatus == 1))
+		.select(
+			plan_item.name, plan_item.conversion_factor, Sum(IfNull(mr_item.stock_qty, 0)).as_("stock_qty")
+		)
+		.where(plan_item.name.isin(list(plan_item_names)))
+		.groupby(plan_item.name, plan_item.conversion_factor)
+	).run(as_dict=True)
+
+	for row in requested:
+		requested_qty = flt(row.stock_qty) / (flt(row.conversion_factor) or 1)
+		frappe.db.set_value("Material Request Plan Item", row.name, "requested_qty", requested_qty)
+
+
+def get_qty_in_plan_uom(item, plan_item):
+	return flt(item.stock_qty) / (flt(plan_item.conversion_factor) or 1)
+
+
+def validate_request_not_stopped(source_name):
+	if frappe.db.get_value("Material Request", source_name, "status") == "Stopped":
+		frappe.throw(_("Material Request {0} is stopped").format(source_name), frappe.InvalidStatusError)
+
+
+def get_open_pick_qty(material_request: str) -> dict[str, float]:
+	"""Stock qty picked on submitted pick lists but not yet transferred, per request row."""
+	pick_list = frappe.qb.DocType("Pick List")
+	pick_list_item = frappe.qb.DocType("Pick List Item")
+	rows = (
+		frappe.qb.from_(pick_list_item)
+		.join(pick_list)
+		.on(pick_list.name == pick_list_item.parent)
+		.select(
+			pick_list_item.material_request_item,
+			Sum(pick_list_item.picked_qty - pick_list_item.transferred_qty),
+		)
+		.where((pick_list.docstatus == 1) & (pick_list_item.material_request == material_request))
+		.groupby(pick_list_item.material_request_item)
+	).run()
+
+	return {row_name: flt(qty) for row_name, qty in rows}
+
+
+def get_pending_pick_qty(row, open_pick_qty: dict[str, float]):
+	# ordered_qty already holds what open picks transferred, so add only the untransferred part
+	return flt(row.stock_qty) - flt(row.ordered_qty) - flt(open_pick_qty.get(row.name))
+
+
+def get_draft_work_order_qty(material_request):
+	work_order = frappe.qb.DocType("Work Order")
+	return frappe._dict(
+		frappe.qb.from_(work_order)
+		.select(work_order.material_request_item, Sum(work_order.qty))
+		.where((work_order.material_request == material_request) & (work_order.docstatus == 0))
+		.groupby(work_order.material_request_item)
+		.run()
+	)
 
 
 def is_valid_buying_price_list(price_list: str | None) -> bool:
@@ -732,6 +897,7 @@ def make_purchase_order(
 	target_doc: str | dict | Document | None = None,
 	args: str | dict | None = None,
 ):
+	validate_request_not_stopped(source_name)
 	if args is None:
 		args = frappe.flags.args or {}
 	if isinstance(args, str):
@@ -755,6 +921,9 @@ def make_purchase_order(
 		if obj.name in requested_qty:
 			obj = get_source_item_for_qty(obj, requested_qty[obj.name])
 		update_item(obj, target, source_parent)
+		if not target.rate and not target.price_list_rate:
+			# unpriced rows fetch the price for the Purchase Order's supplier
+			target.rate = target.price_list_rate = None
 
 	def select_item(d):
 		filtered_items = args.get("filtered_children", [])
@@ -794,7 +963,9 @@ def make_purchase_order(
 			"Material Request Item": {
 				"doctype": "Purchase Order Item",
 				"field_map": generate_field_map(),
-				"field_no_map": ["item_code", "item_name", "qty"] if is_subcontracted else [],
+				"field_no_map": ["item_code", "item_name", "qty", "expense_account"]
+				if is_subcontracted
+				else [],
 				"postprocess": update_requested_item,
 				"condition": select_item,
 			},
@@ -932,6 +1103,8 @@ def make_purchase_orders_by_supplier(source_name: str, item_suppliers: str | lis
 
 @frappe.whitelist()
 def make_request_for_quotation(source_name: str, target_doc: str | dict | Document | None = None):
+	validate_request_not_stopped(source_name)
+
 	def update_item(obj, target, source_parent):
 		qty = obj.ordered_qty or obj.received_qty
 		target.qty = flt(flt(obj.stock_qty) - flt(qty)) / target.conversion_factor
@@ -955,6 +1128,7 @@ def make_request_for_quotation(source_name: str, target_doc: str | dict | Docume
 					["name", "material_request_item"],
 					["parent", "material_request"],
 					["project", "project_name"],
+					["cost_center", "cost_center"],
 				],
 				"postprocess": update_item,
 				"condition": select_item,
@@ -1091,7 +1265,9 @@ def get_material_requests_based_on_supplier(doctype, txt, searchfield, start, pa
 
 
 @frappe.whitelist()
-def make_supplier_quotation(source_name, target_doc=None):
+def make_supplier_quotation(source_name: str, target_doc: str | dict | Document | None = None):
+	validate_request_not_stopped(source_name)
+
 	def postprocess(source, target_doc):
 		set_missing_values(source, target_doc)
 
@@ -1110,6 +1286,7 @@ def make_supplier_quotation(source_name, target_doc=None):
 					"parent": "material_request",
 					"sales_order": "sales_order",
 				},
+				"condition": lambda doc: flt(doc.ordered_qty or doc.received_qty) < flt(doc.stock_qty),
 			},
 		},
 		target_doc,
@@ -1294,9 +1471,11 @@ def raise_work_orders(material_request: str, company: str, save: int = 1):
 	errors = []
 	work_orders = []
 	default_wip_warehouse = frappe.get_cached_value("Company", company, "default_wip_warehouse")
+	draft_qty = get_draft_work_order_qty(mr.name)
 
 	for d in mr.items:
-		if (d.stock_qty - d.ordered_qty) > 0:
+		pending_qty = flt(d.stock_qty - d.ordered_qty - flt(draft_qty.get(d.name)), d.precision("stock_qty"))
+		if pending_qty > 0:
 			if frappe.db.exists("BOM", {"item": d.item_code, "is_default": 1, "is_active": 1}) or (
 				(variant_of := frappe.get_value("Item", d.item_code, "variant_of"))
 				and frappe.db.exists("BOM", {"item": variant_of, "is_default": 1, "is_active": 1})
@@ -1305,7 +1484,7 @@ def raise_work_orders(material_request: str, company: str, save: int = 1):
 				wo_order.update(
 					{
 						"production_item": d.item_code,
-						"qty": d.stock_qty - d.ordered_qty,
+						"qty": pending_qty,
 						"fg_warehouse": d.warehouse,
 						"fg_storage_location": d.storage_location,
 						"wip_warehouse": default_wip_warehouse,
@@ -1364,9 +1543,12 @@ def raise_work_orders(material_request: str, company: str, save: int = 1):
 
 
 @frappe.whitelist()
-def create_pick_list(source_name, target_doc=None):
+def create_pick_list(source_name: str, target_doc: str | dict | Document | None = None):
+	validate_request_not_stopped(source_name)
+	open_pick_qty = get_open_pick_qty(source_name)
+
 	def update_item(obj, target, source_parent):
-		qty = flt((obj.stock_qty - obj.picked_qty) / target.conversion_factor, obj.precision("qty"))
+		qty = flt(get_pending_pick_qty(obj, open_pick_qty) / target.conversion_factor, obj.precision("qty"))
 		target.qty = qty
 		target.stock_qty = qty * obj.conversion_factor
 		target.conversion_factor = obj.conversion_factor
@@ -1378,7 +1560,7 @@ def create_pick_list(source_name, target_doc=None):
 			"Material Request": {
 				"doctype": "Pick List",
 				"field_map": {"material_request_type": "purpose"},
-				"validation": {"docstatus": ["=", 1]},
+				"validation": {"docstatus": ["=", 1], "material_request_type": ["=", "Material Transfer"]},
 			},
 			"Material Request Item": {
 				"doctype": "Pick List Item",
@@ -1390,8 +1572,7 @@ def create_pick_list(source_name, target_doc=None):
 				},
 				"postprocess": update_item,
 				"condition": lambda doc: (
-					flt(doc.picked_qty, doc.precision("picked_qty"))
-					< flt(doc.stock_qty, doc.precision("stock_qty"))
+					flt(get_pending_pick_qty(doc, open_pick_qty), doc.precision("stock_qty")) > 0
 				),
 			},
 		},

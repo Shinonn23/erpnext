@@ -12,7 +12,7 @@ from frappe import _, msgprint
 from frappe.model.document import Document
 from frappe.model.mapper import get_mapped_doc
 from frappe.query_builder import Case
-from frappe.query_builder.functions import IfNull, Sum
+from frappe.query_builder.functions import IfNull, Max, Sum
 from frappe.utils import (
 	add_days,
 	ceil,
@@ -22,6 +22,7 @@ from frappe.utils import (
 	get_filtered_list_link,
 	get_link_to_form,
 	getdate,
+	now,
 	now_datetime,
 	nowdate,
 	parse_json,
@@ -29,9 +30,10 @@ from frappe.utils import (
 from frappe.utils.csvutils import build_csv_response
 from pypika.terms import ExistsCriterion
 
+import erpnext
 from erpnext.deprecation_dumpster import deprecated
 from erpnext.manufacturing.doctype.bom.bom import get_children as get_bom_children
-from erpnext.manufacturing.doctype.bom.bom import validate_bom_no
+from erpnext.manufacturing.doctype.bom.bom import validate_production_bom
 from erpnext.manufacturing.doctype.production_plan.work_order_quantities import (
 	ProductionPlanWorkOrderQuantities,
 )
@@ -45,6 +47,11 @@ from erpnext.stock.doctype.stock_reservation_entry.stock_reservation_entry impor
 )
 from erpnext.stock.get_item_details import get_conversion_factor
 from erpnext.stock.utils import get_or_make_bin, get_stock_balance, validate_warehouse_company
+from erpnext.stock.doctype.item.item import get_item_defaults
+from erpnext.stock.doctype.stock_reservation_entry.stock_reservation_entry import (
+	clear_reserve_stock_if_disabled,
+)
+from erpnext.utilities.query import get_user_permission_conditions_qb
 from erpnext.utilities.transaction_base import validate_uom_is_integer
 
 
@@ -82,6 +89,7 @@ class ProductionPlan(Document):
 		combine_sub_items: DF.Check
 		company: DF.Link
 		consider_minimum_order_qty: DF.Check
+		consider_process_loss: DF.Check
 		customer: DF.Link | None
 		for_warehouse: DF.Link | None
 		for_storage_location: DF.Link | None
@@ -146,6 +154,7 @@ class ProductionPlan(Document):
 	def validate(self):
 		self.validate_storage_locations()
 		self.set_pending_qty_in_row_without_reference()
+		self.set_process_loss_percentage()
 		self.calculate_total_planned_qty()
 		self.set_status()
 		self._rename_temporary_references()
@@ -154,8 +163,8 @@ class ProductionPlan(Document):
 		self.validate_sales_orders()
 		self.validate_material_request_type()
 		self.validate_raw_material_group_warehouse()
-		if self.for_warehouse:
-			validate_warehouse_company(self.for_warehouse, self.company)
+		self.validate_warehouse_belongs_to_company()
+		clear_reserve_stock_if_disabled(self)
 		self.enable_auto_reserve_stock()
 
 	def validate_storage_locations(self):
@@ -227,7 +236,7 @@ class ProductionPlan(Document):
 
 		data = sales_order_query(filters={"company": self.company, "sales_orders": sales_orders})
 
-		title = _("Production Plan Already Submitted")
+		title = _("Nothing to Produce")
 		if not data and sales_orders:
 			msg = _("No items are available in the sales order {0} for production").format(sales_orders[0])
 			if len(sales_orders) > 1:
@@ -254,19 +263,31 @@ class ProductionPlan(Document):
 			if not item.get("sales_order") or not item.get("material_request"):
 				item.pending_qty = item.planned_qty
 
+	def set_process_loss_percentage(self):
+		for item in self.po_items:
+			item.process_loss_percentage = get_plan_process_loss_percentage(self, item.bom_no)
+
 	def calculate_total_planned_qty(self):
 		self.total_planned_qty = 0
 		for d in self.po_items:
 			self.total_planned_qty += flt(d.planned_qty)
 
 	def validate_data(self):
-		validated_boms = set()
+		templates = frappe.get_all(
+			"Item",
+			filters={"name": ("in", [d.item_code for d in self.po_items]), "has_variants": 1},
+			pluck="name",
+		)
 		for d in self.get("po_items"):
+			if d.item_code in templates:
+				frappe.throw(
+					_("Row #{0}: Item Template {1} cannot be planned.").format(
+						d.idx, frappe.bold(d.item_code)
+					)
+				)
+
 			if not d.bom_no:
 				frappe.throw(_("Please select BOM for Item in Row {0}").format(d.idx))
-			elif (d.item_code, d.bom_no) not in validated_boms:
-				validate_bom_no(d.item_code, d.bom_no)
-				validated_boms.add((d.item_code, d.bom_no))
 
 			if not flt(d.planned_qty):
 				frappe.throw(
@@ -275,11 +296,21 @@ class ProductionPlan(Document):
 					)
 				)
 
+		self.validate_boms()
+
+	def validate_boms(self):
+		"""Each BOM must produce the item of its row."""
+		boms = dict.fromkeys((d.item_code, d.bom_no) for d in self.po_items)
+		boms.update(dict.fromkeys((d.production_item, d.bom_no) for d in self.sub_assembly_items if d.bom_no))
+		for item_code, bom_no in boms:
+			validate_production_bom(item_code, bom_no)
+
 	def _rename_temporary_references(self):
 		"""po_items and sub_assembly_items items are both constructed client side without saving.
 
 		Attempt to fix linkages by using temporary names to map final row names.
 		"""
+		reset_shared_temporary_names(self.po_items)
 		new_name_map = {d.temporary_name: d.name for d in self.po_items if d.temporary_name}
 		actual_names = {d.name for d in self.po_items}
 
@@ -291,10 +322,8 @@ class ProductionPlan(Document):
 	def get_open_sales_orders(self):
 		"""Pull sales orders  which are pending to deliver based on criteria selected"""
 		open_so = get_sales_orders(self)
-
-		if open_so:
-			self.add_so_in_table(open_so)
-		else:
+		self.add_so_in_table(open_so)
+		if not open_so:
 			frappe.msgprint(_("Sales orders are not available for production"))
 
 	def add_so_in_table(self, open_so):
@@ -331,7 +360,8 @@ class ProductionPlan(Document):
 				& (mr.docstatus == 1)
 				& (mr.status != "Stopped")
 				& (mr.company == self.company)
-				& (mr_item.qty > IfNull(mr_item.ordered_qty, 0))
+				& (mr_item.stock_qty > IfNull(mr_item.ordered_qty, 0))
+				& (mr_item.stock_qty > IfNull(get_mr_item_planned_qty_query(mr_item), 0))
 				& (
 					ExistsCriterion(
 						frappe.qb.from_(bom)
@@ -381,6 +411,8 @@ class ProductionPlan(Document):
 					frappe._dict(
 						{
 							"parent": row.sales_order,
+							"name": row.sales_order_item,
+							"parent_item": row.product_bundle_item,
 							"item_code": row.item_code,
 							"warehouse": row.warehouse,
 							"qty": row.pending_qty,
@@ -433,16 +465,16 @@ class ProductionPlan(Document):
 		bom = frappe.qb.DocType("BOM")
 		so_item = frappe.qb.DocType("Sales Order Item")
 
-		items_subquery = frappe.qb.from_(bom).select(bom.name).where(bom.is_active == 1)
+		items_subquery = get_item_or_template_bom_query(bom, so_item)
 		items_query = (
 			frappe.qb.from_(so_item)
 			.select(
 				so_item.parent,
 				so_item.item_code,
 				so_item.warehouse,
-				(so_item.stock_qty - so_item.stock_reserved_qty).as_("qty"),
+				(so_item.stock_qty - _reserved_qty_from_stock(so_item)).as_("qty"),
+				_reserved_work_order_output_qty(so_item).as_("reserved_work_order_output_qty"),
 				so_item.work_order_qty,
-				so_item.stock_qty,
 				so_item.production_plan_qty,
 				so_item.delivered_qty,
 				so_item.conversion_factor,
@@ -454,8 +486,8 @@ class ProductionPlan(Document):
 			.where(
 				(so_item.parent.isin(so_list))
 				& (so_item.docstatus == 1)
-				& ((so_item.stock_qty - so_item.stock_reserved_qty) > so_item.work_order_qty)
-				& (so_item.stock_qty > so_item.production_plan_qty)
+				& ((so_item.stock_qty - _reserved_qty_from_stock(so_item)) > so_item.work_order_qty)
+				& ((so_item.stock_qty - _reserved_qty_from_stock(so_item)) > so_item.production_plan_qty)
 			)
 		)
 
@@ -469,21 +501,27 @@ class ProductionPlan(Document):
 
 		items = items_query.run(as_dict=True)
 
+		precision = frappe.get_precision("Production Plan Item", "planned_qty")
 		for item in items:
-			pending_qty = flt(item.qty) - max(
-				item.work_order_qty, flt(item.delivered_qty) * item.conversion_factor, 0
+			# Reserved Work Order output is not delivered yet, so deliveries come on top of it
+			delivered_or_reserved_qty = flt(item.delivered_qty) * item.conversion_factor + flt(
+				item.reserved_work_order_output_qty
 			)
-			item.pending_qty = min(pending_qty, flt(item.stock_qty) - flt(item.production_plan_qty))
+			pending_qty = flt(item.qty) - max(item.work_order_qty, delivered_or_reserved_qty, 0)
+			item.pending_qty = flt(
+				max(min(pending_qty, flt(item.qty) - flt(item.production_plan_qty)), 0), precision
+			)
 
 		pi = frappe.qb.DocType("Packed Item")
 
-		pending_qty = (
+		per_bundle = pi.qty / so_item.qty
+		work_order_qty = so_item.work_order_qty * per_bundle
+		# reserved stock may be Work Order output, so like deliveries it overlaps work_order_qty
+		delivered_or_reserved_qty = so_item.delivered_qty * per_bundle + _reserved_packed_item_qty(pi)
+		pending_qty = pi.qty - (
 			frappe.qb.terms.Case()
-			.when(
-				(so_item.work_order_qty > so_item.delivered_qty),
-				(((so_item.qty - so_item.work_order_qty) * pi.qty) / so_item.qty),
-			)
-			.else_(((so_item.qty - so_item.delivered_qty) * pi.qty) / so_item.qty)
+			.when(work_order_qty > delivered_or_reserved_qty, work_order_qty)
+			.else_(delivered_or_reserved_qty)
 		)
 
 		packed_items_query = (
@@ -491,9 +529,11 @@ class ProductionPlan(Document):
 			.from_(pi)
 			.select(
 				pi.parent,
+				pi.name.as_("packed_item"),
 				pi.item_code,
 				pi.warehouse.as_("warehouse"),
 				pending_qty.as_("pending_qty"),
+				pi.qty,
 				pi.parent_item,
 				pi.description,
 				so_item.name,
@@ -502,7 +542,7 @@ class ProductionPlan(Document):
 			.where(
 				(so_item.parent == pi.parent)
 				& (so_item.docstatus == 1)
-				& (pi.parent_item == so_item.item_code)
+				& (pi.parent_detail_docname == so_item.name)
 				& (so_item.parent.isin(so_list))
 				& (
 					(
@@ -528,6 +568,7 @@ class ProductionPlan(Document):
 			packed_items_query = packed_items_query.where(so_item.item_code == self.item_code)
 
 		packed_items = packed_items_query.run(as_dict=True)
+		_set_packed_item_pending_qty(packed_items)
 
 		self.add_items(items + packed_items)
 		self.calculate_total_planned_qty()
@@ -553,13 +594,16 @@ class ProductionPlan(Document):
 				mr_item.warehouse,
 				mr_item.description,
 				mr_item.bom_no,
-				((mr_item.qty - mr_item.ordered_qty) * mr_item.conversion_factor).as_("pending_qty"),
+				# ordered_qty of a Manufacture request is the Work Order qty in stock UOM
+				(mr_item.stock_qty - mr_item.ordered_qty).as_("pending_qty"),
+				mr_item.stock_qty,
+				IfNull(get_mr_item_planned_qty_query(mr_item), 0).as_("planned_qty"),
 			)
 			.distinct()
 			.where(
 				(mr_item.parent.isin(mr_list))
 				& (mr_item.docstatus == 1)
-				& (mr_item.qty > mr_item.ordered_qty)
+				& (mr_item.stock_qty > mr_item.ordered_qty)
 				& (
 					ExistsCriterion(
 						frappe.qb.from_(bom)
@@ -574,6 +618,8 @@ class ProductionPlan(Document):
 			items_query = items_query.where(mr_item.item_code == self.item_code)
 
 		items = items_query.run(as_dict=True)
+		for item in items:
+			item.pending_qty = max(min(flt(item.pending_qty), flt(item.stock_qty) - flt(item.planned_qty)), 0)
 
 		self.add_items(items)
 		self.calculate_total_planned_qty()
@@ -585,11 +631,11 @@ class ProductionPlan(Document):
 				continue
 
 			item_details = get_item_details(data.item_code, throw=False)
-			if self.combine_items:
-				bom_no = item_details.get("bom_no")
-				if data.get("bom_no"):
-					bom_no = data.get("bom_no")
+			bom_no = data.bom_no or item_details and item_details.get("bom_no") or ""
+			if not bom_no:
+				continue
 
+			if self.combine_items:
 				if bom_no in refs:
 					refs[bom_no]["so_details"].append(
 						{"sales_order": data.parent, "sales_order_item": data.name, "qty": data.pending_qty}
@@ -606,10 +652,6 @@ class ProductionPlan(Document):
 					refs[bom_no]["so_details"].append(
 						{"sales_order": data.parent, "sales_order_item": data.name, "qty": data.pending_qty}
 					)
-
-			bom_no = data.bom_no or item_details and item_details.get("bom_no") or ""
-			if not bom_no:
-				continue
 
 			pi = self.append(
 				"po_items",
@@ -638,11 +680,19 @@ class ProductionPlan(Document):
 				pi.description = data.description
 
 		if refs:
+			# clear the Sales Order and add references only on rows that combine several order lines
+			combined = {
+				bom_no: ref
+				for bom_no, ref in refs.items()
+				if len({detail["sales_order_item"] for detail in ref["so_details"]}) > 1
+			}
 			for po_item in self.po_items:
-				po_item.planned_qty = refs[po_item.bom_no]["qty"]
-				po_item.pending_qty = refs[po_item.bom_no]["qty"]
-				po_item.sales_order = ""
-			self.add_pp_ref(refs)
+				ref = refs[po_item.bom_no]
+				po_item.planned_qty = ref["qty"]
+				po_item.pending_qty = ref["qty"]
+				if po_item.bom_no in combined:
+					po_item.sales_order = ""
+			self.add_pp_ref(combined)
 
 	def add_pp_ref(self, refs):
 		for bom_no in refs:
@@ -683,6 +733,7 @@ class ProductionPlan(Document):
 
 	def before_submit(self):
 		self.validate_sales_order_planned_qty()
+		self.validate_bundle_component_planned_qty()
 
 	def validate_sales_order_planned_qty(self):
 		planned_qty = self.get_so_item_planned_qty()
@@ -690,14 +741,7 @@ class ProductionPlan(Document):
 			return
 
 		already_planned = self.get_so_wise_planned_qty(list({key[0] for key in planned_qty}))
-		so_items = {
-			row.name: row
-			for row in frappe.get_all(
-				"Sales Order Item",
-				filters={"name": ("in", [key[1] for key in planned_qty])},
-				fields=["name", "item_code", "stock_qty", "stock_uom"],
-			)
-		}
+		so_items = self.get_so_items_to_validate([key[1] for key in planned_qty])
 		allowance = flt(
 			frappe.db.get_single_value("Manufacturing Settings", "overproduction_percentage_for_sales_order")
 		)
@@ -705,19 +749,70 @@ class ProductionPlan(Document):
 
 		for (sales_order, so_item), qty in planned_qty.items():
 			row = so_items[so_item]
+			qty = flt(qty, precision)
 			unplanned_qty = flt(
-				flt(row.stock_qty) * (1 + allowance / 100) - flt(already_planned.get((sales_order, so_item))),
+				flt(row.stock_qty) * (1 + allowance / 100)
+				- flt(row.reserved_qty)
+				- flt(already_planned.get((sales_order, so_item))),
+				precision,
+			)
+			if qty > unplanned_qty:
+				throw_sales_order_qty_exceeded(qty, row.stock_uom, row.item_code, sales_order, unplanned_qty)
+
+	def validate_bundle_component_planned_qty(self):
+		planned_qty = {}
+		for row in self.po_items:
+			if row.sales_order and row.sales_order_item and row.product_bundle_item:
+				key = (row.sales_order, row.sales_order_item, row.item_code)
+				planned_qty[key] = planned_qty.get(key, 0) + flt(row.planned_qty)
+		if not planned_qty:
+			return
+
+		so_items = list({key[1] for key in planned_qty})
+		already_planned = get_planned_bundle_component_qty(so_items)
+		reserved_qty = get_reserved_bundle_component_qty(so_items)
+		packed_qty = {
+			(row.parent_detail_docname, row.item_code): row
+			for row in frappe.get_all(
+				"Packed Item",
+				filters={"parenttype": "Sales Order", "parent_detail_docname": ("in", so_items)},
+				fields=["parent_detail_docname", "item_code", "uom", {"SUM": "qty", "as": "qty"}],
+				group_by="parent_detail_docname, item_code, uom",
+			)
+		}
+		allowance = flt(
+			frappe.db.get_single_value("Manufacturing Settings", "overproduction_percentage_for_sales_order")
+		)
+		precision = frappe.get_precision("Production Plan Item", "planned_qty")
+
+		for (sales_order, so_item, item_code), qty in planned_qty.items():
+			packed = packed_qty.get((so_item, item_code)) or frappe._dict()
+			unplanned_qty = flt(
+				flt(packed.qty) * (1 + allowance / 100)
+				- reserved_qty.get((so_item, item_code), 0)
+				- already_planned.get((so_item, item_code), 0),
 				precision,
 			)
 			if flt(qty, precision) > unplanned_qty:
-				frappe.throw(
-					_(
-						"Cannot plan {0} {1} of Item {2} against Sales Order {3}. Only {4} {1} is left to plan."
-					).format(
-						qty, row.stock_uom, frappe.bold(row.item_code), sales_order, max(unplanned_qty, 0)
-					),
-					title=_("Sales Order Qty Exceeded"),
-				)
+				throw_sales_order_qty_exceeded(qty, packed.uom, item_code, sales_order, unplanned_qty)
+
+	@staticmethod
+	def get_so_items_to_validate(so_items):
+		"""Sales Order Items by name, with the reserved qty that is not their own Work Order output."""
+		so_item = frappe.qb.DocType("Sales Order Item")
+		rows = (
+			frappe.qb.from_(so_item)
+			.select(
+				so_item.name,
+				so_item.item_code,
+				so_item.stock_qty,
+				_reserved_qty_from_stock(so_item).as_("reserved_qty"),
+				so_item.stock_uom,
+			)
+			.where(so_item.name.isin(so_items))
+			.run(as_dict=True)
+		)
+		return {row.name: row for row in rows}
 
 	def get_so_item_planned_qty(self):
 		"""Planned qty per Sales Order line, excluding product bundle components."""
@@ -727,7 +822,34 @@ class ProductionPlan(Document):
 				key = (row.sales_order, row.sales_order_item)
 				planned_qty[key] = planned_qty.get(key, 0) + flt(row.planned_qty)
 
+		for row in self.get_consolidated_planned_qty():
+			key = (row.sales_order, row.sales_order_item)
+			planned_qty[key] = planned_qty.get(key, 0) + row.qty
+
 		return planned_qty
+
+	def get_consolidated_planned_qty(self):
+		"""Planned qty of consolidated rows allotted to their Sales Order lines, excluding product bundle lines."""
+		allotted = [row for row in self.get_allocated_references() if row.qty > 0]
+		if not allotted:
+			return []
+
+		bundle_lines = frappe.get_all(
+			"Packed Item",
+			filters={"parent_detail_docname": ("in", [row.sales_order_item for row in allotted])},
+			pluck="parent_detail_docname",
+		)
+		return [row for row in allotted if row.sales_order_item not in bundle_lines]
+
+	def get_allocated_references(self):
+		"""Combined references with the qty this plan's consolidated rows give each."""
+		planned_qty = {}
+		for row in self.po_items:
+			if not row.sales_order:
+				key = (self.name, row.sales_order_item)
+				planned_qty[key] = planned_qty.get(key, 0) + flt(row.planned_qty)
+
+		return allocate_reference_qty(self.prod_plan_references, planned_qty)
 
 	def on_submit(self):
 		self.update_bin_qty()
@@ -772,21 +894,19 @@ class ProductionPlan(Document):
 				)
 
 	def update_sales_order(self):
-		sales_orders = [row.sales_order for row in self.po_items if row.sales_order]
-		if sales_orders:
-			so_wise_planned_qty = self.get_so_wise_planned_qty(sales_orders)
+		so_items = {
+			(row.sales_order, row.sales_order_item)
+			for row in self.po_items + self.prod_plan_references
+			if row.sales_order and row.sales_order_item
+		}
+		if not so_items:
+			return
 
-			for row in self.po_items:
-				if not row.sales_order and not row.sales_order_item:
-					continue
-
-				key = (row.sales_order, row.sales_order_item)
-				frappe.db.set_value(
-					"Sales Order Item",
-					row.sales_order_item,
-					"production_plan_qty",
-					flt(so_wise_planned_qty.get(key)),
-				)
+		so_wise_planned_qty = self.get_so_wise_planned_qty(list({key[0] for key in so_items}))
+		for key in so_items:
+			frappe.db.set_value(
+				"Sales Order Item", key[1], "production_plan_qty", flt(so_wise_planned_qty.get(key))
+			)
 
 	@staticmethod
 	def get_so_wise_planned_qty(sales_orders):
@@ -798,13 +918,17 @@ class ProductionPlan(Document):
 				"sales_order": ("in", sales_orders),
 				"docstatus": 1,
 				"sales_order_item": ("is", "set"),
+				"product_bundle_item": ("is", "not set"),
 			},
 			group_by="sales_order, sales_order_item",
 		)
 
+		data += get_planned_qty_of_references(sales_orders)
+		data += get_planned_bundle_qty(sales_orders)
+
 		for row in data:
 			key = (row.sales_order, row.sales_order_item)
-			so_wise_planned_qty[key] = row.qty
+			so_wise_planned_qty[key] = flt(so_wise_planned_qty.get(key)) + flt(row.qty)
 
 		return so_wise_planned_qty
 
@@ -827,8 +951,29 @@ class ProductionPlan(Document):
 		):
 			frappe.delete_doc("Work Order", d.name)
 
+	def cancel_untouched_stock_reservations(self):
+		sre_list = frappe.get_all(
+			"Stock Reservation Entry",
+			filters={
+				"voucher_type": self.doctype,
+				"voucher_no": self.name,
+				"docstatus": 1,
+				"status": ("in", ["Reserved", "Partially Reserved"]),
+			},
+			pluck="name",
+		)
+		for sre_name in sre_list:
+			sre_doc = frappe.get_doc("Stock Reservation Entry", sre_name)
+			sre_doc.flags.ignore_permissions = True
+			sre_doc.cancel()
+
 	@frappe.whitelist()
 	def set_status(self, close: bool | None = None, update_bin: bool = False):
+		if close is not None:
+			self.reload()
+			if self.docstatus != 1:
+				frappe.throw(_("Only a submitted Production Plan can be closed or re-opened"))
+
 		self.check_permission("write")
 
 		if close is None and self.status == "Closed":
@@ -838,6 +983,7 @@ class ProductionPlan(Document):
 
 		if close:
 			self.db_set("status", "Closed")
+			self.cancel_untouched_stock_reservations()
 			self.update_bin_qty()
 			return
 
@@ -864,10 +1010,9 @@ class ProductionPlan(Document):
 					return
 
 	def update_requested_status(self):
-		for d in self.mr_items:
-			if d.requested_qty:
-				self.status = "Material Requested"
-				break
+		rows_to_request = [d for d in self.mr_items if flt(d.quantity) > 0]
+		if rows_to_request and all(flt(d.requested_qty) >= flt(d.quantity) for d in rows_to_request):
+			self.status = "Material Requested"
 
 	def get_production_items(self):
 		item_dict = {}
@@ -911,6 +1056,7 @@ class ProductionPlan(Document):
 	def make_work_order(self):
 		from erpnext.manufacturing.doctype.work_order.work_order import get_default_warehouse
 
+		self.validate_plan_is_open()
 		self.reload()
 		wo_list, po_list = [], []
 		subcontracted_po = {}
@@ -944,7 +1090,12 @@ class ProductionPlan(Document):
 		pending = ProductionPlanWorkOrderQuantities(self.name).get_pending_quantities(self)
 		for row in self.sub_assembly_items:
 			if row.type_of_manufacturing == "Subcontract":
-				subcontracted_po.setdefault(row.supplier, []).append(row)
+				order_qty = ProductionPlanWorkOrderQuantities.get_order_qty(
+					row, "production_plan_sub_assembly_item"
+				)
+				subcontracted_po.setdefault(row.supplier, []).append(
+					frappe._dict(row.as_dict(), qty=order_qty)
+				)
 				continue
 
 			if row.type_of_manufacturing == "Material Request":
@@ -1008,20 +1159,7 @@ class ProductionPlan(Document):
 		if not subcontracted_po:
 			return
 
-		def calculate_sub_assembly_items():
-			items_to_remove = defaultdict(list)
-			for supplier, items in subcontracted_po.items():
-				for item in items:
-					if item.qty == item.received_qty:
-						items_to_remove[supplier].append(item)
-					elif item.received_qty:
-						item.qty -= item.received_qty
-
-				subcontracted_po[supplier] = [item for item in items if item not in items_to_remove[supplier]]
-
-			return {key: value for key, value in subcontracted_po.items() if value}
-
-		subcontracted_po = calculate_sub_assembly_items()
+		subcontracted_po = consolidate_subcontracted_po(subcontracted_po, self.get_subcontracted_qty())
 
 		for supplier, po_list in subcontracted_po.items():
 			po = frappe.new_doc("Purchase Order")
@@ -1113,9 +1251,10 @@ class ProductionPlan(Document):
 		self.validate_mr_subcontracted()
 		material_request_list = []
 		material_request_map = {}
+		draft_qty = self.get_draft_requested_qty()
 
 		for item in self.mr_items:
-			qty_to_request = flt(flt(item.quantity) - flt(item.requested_qty), item.precision("quantity"))
+			qty_to_request = get_qty_to_request(item, draft_qty)
 			if qty_to_request <= 0:
 				continue
 
@@ -1204,6 +1343,27 @@ class ProductionPlan(Document):
 		else:
 			msgprint(_("No material request created"))
 
+	def load_saved_plan_for_material_request(self):
+		submit_material_request = cint(self.get("submit_material_request"))
+		if not (self.name and frappe.db.exists("Production Plan", self.name)):
+			frappe.throw(_("Save the Production Plan before creating Material Requests"))
+
+		self.load_from_db()
+		self.check_permission("write")
+		self.submit_material_request = submit_material_request
+		self.validate_plan_is_open()
+
+	def get_draft_requested_qty(self):
+		mr_item = frappe.qb.DocType("Material Request Item")
+		return frappe._dict(
+			(
+				frappe.qb.from_(mr_item)
+				.select(mr_item.material_request_plan_item, Sum(mr_item.stock_qty))
+				.where((mr_item.production_plan == self.name) & (mr_item.docstatus == 0))
+				.groupby(mr_item.material_request_plan_item)
+			).run()
+		)
+
 	@frappe.whitelist()
 	def get_sub_assembly_items(self, manufacturing_type=None):
 		"Fetch sub assembly items and optionally combine them."
@@ -1278,10 +1438,13 @@ class ProductionPlan(Document):
 	def set_sub_assembly_items_based_on_level(self, row, bom_data, manufacturing_type=None):
 		"Modify bom_data, set additional details."
 		is_group_warehouse = frappe.db.get_value("Warehouse", self.sub_assembly_warehouse, "is_group")
+		if not row.name:
+			# the row is not saved yet; validate links the sub-assemblies through this name
+			row.temporary_name = frappe.generate_hash(length=10)
 
 		for data in bom_data:
 			data.qty = data.stock_qty
-			data.production_plan_item = row.name
+			data.production_plan_item = row.name or row.temporary_name
 			data.schedule_date = row.planned_start_date
 			data.type_of_manufacturing = manufacturing_type or (
 				"Subcontract" if data.is_sub_contracted_item else "In House"
@@ -1370,6 +1533,254 @@ class ProductionPlan(Document):
 		)
 		all_work_orders_completed = all(s == "Completed" for s in wo_status)
 		return all_work_orders_completed
+
+
+def _reserved_qty_from_stock(so_item):
+	"""Reserved qty of a Sales Order Item, less the Work Order output that work_order_qty already counts."""
+	return so_item.stock_reserved_qty - _reserved_work_order_output_qty(so_item)
+
+
+def _reserved_work_order_output_qty(so_item):
+	"""Open reservations of the output of a Sales Order Item's own Work Orders, or of Work Orders
+	planned for it, which production_plan_qty already counts."""
+	sre = frappe.qb.DocType("Stock Reservation Entry")
+	stock_entry = frappe.qb.DocType("Stock Entry")
+	work_order = frappe.qb.DocType("Work Order")
+	plan_item = frappe.qb.DocType("Production Plan Item")
+	work_order_output_qty = (
+		frappe.qb.from_(sre)
+		.inner_join(stock_entry)
+		.on(stock_entry.name == sre.from_voucher_no)
+		.inner_join(work_order)
+		.on(work_order.name == stock_entry.work_order)
+		.left_join(plan_item)
+		.on(plan_item.name == work_order.production_plan_item)
+		.select(Sum(sre.reserved_qty - sre.delivered_qty - sre.transferred_qty - sre.consumed_qty))
+		.where(
+			(sre.docstatus == 1)
+			& (sre.voucher_type == "Sales Order")
+			& (sre.voucher_detail_no == so_item.name)
+			& (sre.from_voucher_type == "Stock Entry")
+			& ((work_order.sales_order_item == so_item.name) | (plan_item.sales_order_item == so_item.name))
+		)
+	)
+	return IfNull(work_order_output_qty, 0)
+
+
+def _reserved_packed_item_qty(packed_item):
+	"""Open reservations of a bundle component, which reserves against its Packed Item."""
+	sre = frappe.qb.DocType("Stock Reservation Entry")
+	reserved_qty = (
+		frappe.qb.from_(sre)
+		.select(Sum(sre.reserved_qty - sre.delivered_qty - sre.transferred_qty - sre.consumed_qty))
+		.where(
+			(sre.docstatus == 1)
+			& (sre.voucher_type == "Sales Order")
+			& (sre.voucher_detail_no == packed_item.name)
+		)
+	)
+	return IfNull(reserved_qty, 0)
+
+
+def get_mr_item_planned_qty_query(mr_item):
+	plan_item = frappe.qb.DocType("Production Plan Item")
+	return (
+		frappe.qb.from_(plan_item)
+		.select(Sum(plan_item.planned_qty))
+		.where((plan_item.material_request_item == mr_item.name) & (plan_item.docstatus == 1))
+	)
+
+
+def _set_packed_item_pending_qty(items):
+	"""Share out what is left to plan of each component of a Sales Order line across its packed rows."""
+	so_items = [item.name for item in items]
+	planned_qty = get_planned_bundle_component_qty(so_items)
+	reserved_qty = get_reserved_bundle_component_qty(so_items)
+	totals = {}
+	for item in items:
+		key = (item.name, item.item_code)
+		unplanned, pending = totals.get(key, (-planned_qty.get(key, 0) - reserved_qty.get(key, 0), 0))
+		totals[key] = (unplanned + flt(item.qty), pending + flt(item.pending_qty))
+	remaining = {key: min(unplanned, pending) for key, (unplanned, pending) in totals.items()}
+
+	precision = frappe.get_precision("Production Plan Item", "planned_qty")
+	for item in items:
+		key = (item.name, item.item_code)
+		item.pending_qty = flt(max(min(flt(item.pending_qty), remaining[key]), 0), precision)
+		remaining[key] -= item.pending_qty
+
+
+def get_planned_bundle_component_qty(so_items):
+	"""Qty of each product bundle component of a Sales Order line planned on submitted plans."""
+	if not so_items:
+		return {}
+
+	rows = frappe.get_all(
+		"Production Plan Item",
+		filters={
+			"sales_order": ("is", "set"),
+			"sales_order_item": ("in", so_items),
+			"product_bundle_item": ("is", "set"),
+			"docstatus": 1,
+		},
+		fields=["sales_order_item", "item_code", {"SUM": "planned_qty", "as": "qty"}],
+		group_by="sales_order_item, item_code",
+	)
+	return {(row.sales_order_item, row.item_code): flt(row.qty) for row in rows}
+
+
+def get_reserved_bundle_component_qty(so_items):
+	"""Stock reserved for each product bundle component of a Sales Order line, less Work Order output."""
+	if not so_items:
+		return {}
+
+	sre = frappe.qb.DocType("Stock Reservation Entry")
+	pi = frappe.qb.DocType("Packed Item")
+	rows = (
+		frappe.qb.from_(sre)
+		.join(pi)
+		.on(pi.name == sre.voucher_detail_no)
+		.select(
+			pi.parent_detail_docname,
+			pi.item_code,
+			Sum(sre.reserved_qty - sre.delivered_qty - sre.transferred_qty - sre.consumed_qty).as_("qty"),
+		)
+		.where(
+			(sre.docstatus == 1)
+			& (sre.voucher_type == "Sales Order")
+			& (IfNull(sre.from_voucher_type, "") != "Stock Entry")
+			& pi.parent_detail_docname.isin(so_items)
+		)
+		.groupby(pi.parent_detail_docname, pi.item_code)
+	).run(as_dict=True)
+	return {(row.parent_detail_docname, row.item_code): flt(row.qty) for row in rows}
+
+
+def get_planned_bundle_qty(sales_orders):
+	"""Bundles planned per Sales Order line: the least planned share among its manufactured components."""
+	components = _get_manufactured_bundle_components(sales_orders)
+	planned_qty = get_planned_bundle_component_qty(list({row.sales_order_item for row in components}))
+	precision = frappe.get_precision("Sales Order Item", "production_plan_qty")
+
+	bundle_qty = {}
+	for row in components:
+		key = (row.sales_order, row.sales_order_item)
+		planned = planned_qty.get((row.sales_order_item, row.item_code), 0)
+		qty = flt(planned * flt(row.stock_qty) / flt(row.qty), precision)
+		bundle_qty[key] = min(bundle_qty.get(key, qty), qty)
+
+	return [
+		frappe._dict(sales_order=key[0], sales_order_item=key[1], qty=qty) for key, qty in bundle_qty.items()
+	]
+
+
+def _get_manufactured_bundle_components(sales_orders):
+	bom = frappe.qb.DocType("BOM")
+	so_item = frappe.qb.DocType("Sales Order Item")
+	pi = frappe.qb.DocType("Packed Item")
+	bom_exists = ExistsCriterion(
+		frappe.qb.from_(bom).select(bom.name).where((bom.item == pi.item_code) & (bom.is_active == 1))
+	)
+	return (
+		frappe.qb.from_(pi)
+		.join(so_item)
+		.on(pi.parent_detail_docname == so_item.name)
+		.select(
+			pi.parent.as_("sales_order"),
+			so_item.name.as_("sales_order_item"),
+			so_item.stock_qty,
+			pi.item_code,
+			Sum(pi.qty).as_("qty"),
+		)
+		.where((pi.parenttype == "Sales Order") & pi.parent.isin(sales_orders) & (pi.qty > 0) & bom_exists)
+		.groupby(pi.parent, so_item.name, so_item.stock_qty, pi.item_code)
+	).run(as_dict=True)
+
+
+def throw_sales_order_qty_exceeded(qty, uom, item_code, sales_order, unplanned_qty):
+	frappe.throw(
+		_("Cannot plan {0} {1} of Item {2} against Sales Order {3}. Only {4} {1} is left to plan.").format(
+			qty, uom, frappe.bold(item_code), sales_order, max(unplanned_qty, 0)
+		),
+		title=_("Sales Order Qty Exceeded"),
+	)
+
+
+def get_planned_qty_of_references(sales_orders):
+	plans = get_plans_with_references(sales_orders)
+	if not plans:
+		return []
+
+	reference = frappe.qb.DocType("Production Plan Item Reference")
+	references = (
+		frappe.qb.from_(reference)
+		.select(
+			reference.parent,
+			reference.item_reference,
+			reference.sales_order,
+			reference.sales_order_item,
+			reference.qty,
+		)
+		.where(reference.parent.isin(plans))
+		.orderby(reference.idx)
+	).run(as_dict=True)
+	return allocate_reference_qty(references, get_planned_qty_by_order_row(plans))
+
+
+def allocate_reference_qty(references, planned_qty):
+	"""Split the planned qty of each combined row over its references, in order.
+	Qty above the references goes to the row's own line, its first reference."""
+	allocated = []
+	own_line = {}
+	for row in references:
+		key = (row.parent, row.item_reference)
+		qty = min(flt(row.qty), max(planned_qty.get(key, 0), 0))
+		planned_qty[key] = planned_qty.get(key, 0) - qty
+		line = frappe._dict(sales_order=row.sales_order, sales_order_item=row.sales_order_item, qty=qty)
+		allocated.append(line)
+		own_line.setdefault(key, line)
+
+	for key, line in own_line.items():
+		line.qty += planned_qty[key]
+	return allocated
+
+
+def get_plans_with_references(sales_orders):
+	reference = frappe.qb.DocType("Production Plan Item Reference")
+	plan = frappe.qb.DocType("Production Plan")
+	return (
+		frappe.qb.from_(reference)
+		.join(plan)
+		.on(plan.name == reference.parent)
+		.select(reference.parent)
+		.distinct()
+		.where(reference.sales_order.isin(sales_orders) & (plan.docstatus == 1))
+	).run(pluck=True)
+
+
+def get_planned_qty_by_order_row(plans):
+	"""Planned qty of consolidated rows, which have no Sales Order of their own."""
+	plan_item = frappe.qb.DocType("Production Plan Item")
+	rows = (
+		frappe.qb.from_(plan_item)
+		.select(plan_item.parent, plan_item.sales_order_item, Sum(plan_item.planned_qty).as_("qty"))
+		.where(plan_item.parent.isin(plans) & (IfNull(plan_item.sales_order, "") == ""))
+		.groupby(plan_item.parent, plan_item.sales_order_item)
+	).run(as_dict=True)
+	return {(row.parent, row.sales_order_item): flt(row.qty) for row in rows}
+
+
+def get_qty_to_request(item, draft_qty):
+	qty_to_request = flt(
+		flt(item.quantity)
+		- flt(item.requested_qty)
+		- flt(draft_qty.get(item.name)) / (flt(item.conversion_factor) or 1),
+		item.precision("quantity"),
+	)
+	if qty_to_request > 0 and frappe.get_cached_value("UOM", item.uom, "must_be_whole_number"):
+		qty_to_request = ceil(qty_to_request)
+
+	return qty_to_request
 
 
 @frappe.whitelist()
@@ -1653,6 +2064,24 @@ def get_subitems(
 	return {key: value for key, value in item_details.items() if not value.get("is_phantom_item")}
 
 
+def _merge_subitem(item_details, d):
+	if d.item_code in item_details:
+		item_details[d.item_code].qty = item_details[d.item_code].qty + d.qty
+		return
+
+	if not d.conversion_factor and d.purchase_uom:
+		d.conversion_factor = get_uom_conversion_factor(d.item_code, d.purchase_uom)
+	item_details[d.item_code] = d
+
+
+def _should_explode_subitem(d, include_subcontracted_items):
+	return bool(
+		(d.default_material_request_type in ["Manufacture", "Purchase"] and not d.is_sub_contracted)
+		or (d.is_sub_contracted and include_subcontracted_items)
+		or d.is_phantom_item
+	)
+
+
 def get_material_request_items(
 	doc,
 	row,
@@ -1729,6 +2158,59 @@ def get_material_request_items(
 		"main_item_code": row.get("main_bom_item"),
 		"from_bom": row.get("main_bom"),
 	}
+
+
+def consolidate_subcontracted_po(subcontracted_po, subcontracted_qty):
+	items_to_remove = defaultdict(list)
+	for supplier, items in subcontracted_po.items():
+		for item in items:
+			ordered_qty = flt(subcontracted_qty.get(item.name))
+			if flt(item.qty) <= ordered_qty:
+				items_to_remove[supplier].append(item)
+			elif ordered_qty:
+				item.qty -= ordered_qty
+
+		subcontracted_po[supplier] = [item for item in items if item not in items_to_remove[supplier]]
+	return {key: value for key, value in subcontracted_po.items() if value}
+
+
+def _get_sub_assemblies_by_plan_row(doc):
+	"""(item, BOM) of each plan row's sub-assemblies: the ones to request, and the type of the others."""
+	requested, planned = defaultdict(set), defaultdict(dict)
+	for row in doc.get("sub_assembly_items") or []:
+		row = frappe._dict(row)
+		key = (row.production_item, row.bom_no)
+		if row.type_of_manufacturing == "Material Request":
+			requested[row.production_plan_item].add(key)
+		else:
+			planned[row.production_plan_item][key] = row.type_of_manufacturing
+	return requested, planned
+
+
+def reset_shared_temporary_names(po_items):
+	"""A row that shares an earlier row's temporary name (a copy) gets a fresh one, so sub-assemblies stay with the first."""
+	seen = set()
+	for row in po_items:
+		temporary_name = row.get("temporary_name")
+		if temporary_name and temporary_name in seen:
+			row.update({"temporary_name": frappe.generate_hash(length=10)})
+		seen.add(temporary_name)
+
+
+def round_up_whole_uom(quantity, uom):
+	if uom and frappe.get_cached_value("UOM", uom, "must_be_whole_number"):
+		return ceil(flt(quantity, frappe.get_precision("Material Request Plan Item", "quantity")))
+	return quantity
+
+
+def get_mr_purchase_uom(row):
+	item_details = frappe.get_cached_value("Item", row.item_code, ["purchase_uom", "stock_uom"], as_dict=1)
+	if (
+		row.get("default_material_request_type") == "Purchase"
+		and item_details.purchase_uom
+		and item_details.purchase_uom != item_details.stock_uom
+	):
+		return item_details.purchase_uom
 
 
 def _quantity_in_purchase_uom(required_qty, conversion_factor, min_order_qty=0):
@@ -1815,6 +2297,22 @@ def _set_stock_quantity(row, stock_qty):
 	if frappe.get_cached_value("UOM", row.get("uom"), "must_be_whole_number"):
 		quantity = ceil(quantity)
 	row["quantity"] = quantity
+	_keep_stock_qty_whole(row, stock_qty)
+
+
+def _keep_stock_qty_whole(row, stock_qty):
+	"""Request ``stock_qty`` in the stock UOM when the row's qty is a fraction of a whole number stock UOM."""
+	stock_uom = row.get("stock_uom")
+	if not frappe.get_cached_value("UOM", stock_uom, "must_be_whole_number"):
+		return
+
+	row_stock_qty = flt(_stock_quantity(row), frappe.get_precision("Material Request Item", "stock_qty"))
+	if row_stock_qty.is_integer():
+		return
+
+	row.update(
+		{"uom": stock_uom, "conversion_factor": 1.0, "quantity": round_up_whole_uom(stock_qty, stock_uom)}
+	)
 
 
 def get_sales_orders(self):
@@ -1823,7 +2321,7 @@ def get_sales_orders(self):
 	so = frappe.qb.DocType("Sales Order")
 	so_item = frappe.qb.DocType("Sales Order Item")
 
-	open_so_subquery1 = frappe.qb.from_(bom).select(bom.name).where(bom.is_active == 1)
+	open_so_subquery1 = get_item_or_template_bom_query(bom, so_item)
 
 	open_so_subquery2 = (
 		frappe.qb.from_(pi)
@@ -1851,7 +2349,8 @@ def get_sales_orders(self):
 			& (so.docstatus == 1)
 			& (so.status.notin(["Stopped", "Closed"]))
 			& (so.company == self.company)
-			& (so_item.stock_qty > so_item.production_plan_qty)
+			& ((so_item.stock_qty - _reserved_qty_from_stock(so_item)) > so_item.production_plan_qty)
+			& (so_item.delivered_qty < so_item.qty)
 		)
 	)
 
@@ -1886,6 +2385,21 @@ def get_sales_orders(self):
 	return open_so
 
 
+def get_item_or_template_bom_query(bom, so_item):
+	"""Active BOMs of the Sales Order item or of its template."""
+	item = frappe.qb.DocType("Item")
+	return (
+		frappe.qb.from_(bom)
+		.from_(item)
+		.select(bom.name)
+		.where(
+			(item.name == so_item.item_code)
+			& bom.item.isin([item.name, item.variant_of])
+			& (bom.is_active == 1)
+		)
+	)
+
+
 def _required_qty_for_mr(
 	row,
 	ignore_existing_ordered_qty,
@@ -1918,85 +2432,34 @@ def _adjust_required_qty_for_uom(row, required_qty):
 				)
 			)
 
-	if frappe.db.get_value("UOM", row["purchase_uom"], "must_be_whole_number"):
-		required_qty = ceil(required_qty)
 	return required_qty
 
 
 @frappe.whitelist()
 def get_bin_details(row, company, for_warehouse=None, all_warehouse=False, storage_location=None):
-	if isinstance(row, str):
-		row = frappe._dict(json.loads(row))
-
-	bin = frappe.qb.DocType("Bin")
-	wh = frappe.qb.DocType("Warehouse")
-
-	subquery = frappe.qb.from_(wh).select(wh.name).where(wh.company == company)
-
-	warehouse = ""
-	if not all_warehouse:
-		warehouse = for_warehouse or row.get("source_warehouse") or row.get("default_warehouse")
-
-	if storage_location:
-		location_warehouse = frappe.get_cached_value("Storage Location", storage_location, "warehouse")
-		if warehouse and warehouse != location_warehouse:
-			warehouse_bounds = frappe.db.get_value("Warehouse", warehouse, ["lft", "rgt"])
-			location_bounds = frappe.db.get_value("Warehouse", location_warehouse, ["lft", "rgt"])
-			if not (
-				warehouse_bounds
-				and location_bounds
-				and location_bounds[0] >= warehouse_bounds[0]
-				and location_bounds[1] <= warehouse_bounds[1]
-			):
-				return []
-
-		item_code = row.get("item_code")
-		actual_qty = get_stock_balance(
-			item_code,
-			location_warehouse,
-			inventory_dimensions_dict={"storage_location": storage_location},
-		)
-		available_qty = get_available_qty_to_reserve(
-			item_code, location_warehouse, storage_location=storage_location
-		)
-		return [
-			frappe._dict(
-				{
-					"warehouse": location_warehouse,
-					"actual_qty": actual_qty,
-					"projected_qty": available_qty,
-					"ordered_qty": 0,
-					"reserved_qty_for_production": 0,
-					"planned_qty": 0,
-				}
-			)
-		]
-
-	if warehouse:
-		lft, rgt = frappe.db.get_value("Warehouse", warehouse, ["lft", "rgt"])
-		subquery = subquery.where((wh.lft >= lft) & (wh.rgt <= rgt) & (wh.name == bin.warehouse))
-
-	query = (
-		frappe.qb.from_(bin)
-		.select(
-			bin.warehouse,
-			IfNull(Sum(bin.projected_qty), 0).as_("projected_qty"),
-			IfNull(Sum(bin.actual_qty), 0).as_("actual_qty"),
-			IfNull(Sum(bin.ordered_qty), 0).as_("ordered_qty"),
-			IfNull(Sum(bin.reserved_qty_for_production), 0).as_("reserved_qty_for_production"),
-			IfNull(Sum(bin.planned_qty), 0).as_("planned_qty"),
-		)
-		.where((bin.item_code == row["item_code"]) & (bin.warehouse.isin(subquery)))
-		.groupby(bin.item_code, bin.warehouse)
+	frappe.has_permission("Production Plan", "read", throw=True)
+	return _get_bin_details(
+		row, company, for_warehouse, all_warehouse, ignore_permissions=False, storage_location=storage_location
 	)
 
-	return query.run(as_dict=True)
+
+@frappe.whitelist()
+def get_pooled_bin_details(row: str | dict, company: str, for_warehouse: str, storage_location: str | None = None):
+	frappe.has_permission("Production Plan", "read", throw=True)
+	return _aggregate_bin_details(get_bin_details(row, company, for_warehouse, storage_location=storage_location))
 
 
 @frappe.whitelist()
 def get_so_details(sales_order):
+	# planners pick orders without a Sales Order role, as in sales_order_query
+	frappe.has_permission("Production Plan", throw=True)
+	erpnext.require_user_permission("Sales Order", sales_order)
+
 	return frappe.db.get_value(
-		"Sales Order", sales_order, ["transaction_date", "customer", "grand_total"], as_dict=1
+		"Sales Order",
+		{"name": sales_order, "docstatus": 1},
+		["transaction_date", "customer", "grand_total"],
+		as_dict=1,
 	)
 
 
@@ -2367,8 +2830,6 @@ def _aggregate_bin_details(bin_list):
 def get_materials_from_other_locations(
 	item, warehouses, new_mr_items, company, consider_minimum_order_qty=False, locations=None
 ):
-	purchase_uom = frappe.db.get_value("Item", item.get("item_code"), "purchase_uom")
-
 	if locations is None:
 		key = (item.get("item_code"), item.get("warehouse"), item.get("storage_location"))
 		locations = _get_transfer_locations([item], warehouses, company)[key]
@@ -2378,21 +2839,34 @@ def get_materials_from_other_locations(
 		# Convert qty to stock UOM
 		required_qty = required_qty * item.get("conversion_factor")
 
+	first_row = len(new_mr_items)
 	required_qty = _transfer_from_locations(item, locations, new_mr_items, required_qty)
 
 	# raise purchase request for remaining qty
 
 	precision = frappe.get_precision("Material Request Plan Item", "quantity")
 	if flt(required_qty, precision) > 0:
-		if frappe.db.get_value("UOM", purchase_uom, "must_be_whole_number"):
-			required_qty = ceil(required_qty)
-
 		min_order_qty = flt(item.get("min_order_qty")) if consider_minimum_order_qty else 0
-		item["quantity"] = _quantity_in_purchase_uom(
-			required_qty, item.get("conversion_factor"), min_order_qty
-		)
+		quantity = _quantity_in_purchase_uom(required_qty, item.get("conversion_factor"), min_order_qty)
+		item["quantity"] = round_up_whole_uom(quantity, item.get("uom"))
+		_keep_stock_qty_whole(item, required_qty)
 
 		new_mr_items.append(item)
+
+	_split_required_bom_qty(item, new_mr_items[first_row:])
+
+
+def _split_required_bom_qty(item, rows):
+	"""Share the item's BOM qty across the rows it is split into, so it is reserved once."""
+	if not rows:
+		return
+
+	precision = frappe.get_precision("Material Request Plan Item", "required_bom_qty")
+	remaining_qty = flt(item.get("required_bom_qty"))
+	for row in rows[:-1]:
+		row["required_bom_qty"] = flt(min(flt(row.get("quantity")), remaining_qty), precision)
+		remaining_qty -= row["required_bom_qty"]
+	rows[-1]["required_bom_qty"] = flt(remaining_qty, precision)
 
 
 def _get_transfer_locations(mr_items, warehouses, company):
@@ -2494,6 +2968,10 @@ def _transfer_from_locations(item, locations, new_mr_items, required_qty):
 	for d in locations:
 		if flt(required_qty, precision) <= 0:
 			return required_qty
+
+		# stock is not transferred from the receiving warehouse to itself
+		if d.get("warehouse") == item.get("warehouse"):
+			continue
 
 		quantity = flt(min(required_qty, d.get("qty")), precision)
 		if quantity <= 0:
@@ -2666,10 +3144,7 @@ def _get_material_request_plan_query(item_code):
 		.select(
 			table.name.as_("production_plan"),
 			child.warehouse,
-			Sum(
-				Case().when(child.quantity == 0, child.required_bom_qty).else_(child.quantity)
-				* child.conversion_factor
-			).as_("reserved_qty"),
+			Sum(child.required_bom_qty).as_("reserved_qty"),
 		)
 		.where(_is_open_plan(table) & (child.item_code == item_code))
 		.groupby(table.name, child.warehouse)
@@ -2867,7 +3342,11 @@ def sales_order_query(doctype=None, txt=None, searchfield=None, start=None, page
 		.on(table.parent == so_table.name)
 		.select(table.parent)
 		.distinct()
-		.where((table.stock_qty > table.production_plan_qty) & (table.docstatus == 1))
+		.where(
+			((table.stock_qty - _reserved_qty_from_stock(table)) > table.production_plan_qty)
+			& (table.delivered_qty < table.qty)
+			& (table.docstatus == 1)
+		)
 	)
 
 	if filters.get("company"):
@@ -2881,6 +3360,9 @@ def sales_order_query(doctype=None, txt=None, searchfield=None, start=None, page
 
 	if txt:
 		query = query.where(table.parent.like(f"%{txt}%"))
+
+	for condition in get_user_permission_conditions_qb("Sales Order", so_table):
+		query = query.where(condition)
 
 	if page_len:
 		query = query.limit(page_len)
@@ -2938,7 +3420,7 @@ def reserve_stock_for_production_plan(doc, items=None, table_name=None, notify=F
 		if table_name and table_name != child_table_name:
 			continue
 
-		sre = StockReservation(doc, items=items, kwargs=mapper[child_table_name], notify=notify)
+		sre = StockReservation(doc, items=items, kwargs=mapper[child_table_name])
 		if doc.docstatus == 1:
 			sre_created = sre.make_stock_reservation_entries()
 			if sre_created:
@@ -2962,3 +3444,194 @@ def cancel_stock_reservation_entries(doc, sre_list):
 	sre.cancel_stock_reservation_entries(sre_list)
 
 	doc.reload()
+
+
+def get_subcontracted_received_qty(po_details):
+	"""Accepted finished good qty from Subcontracting Receipts, by Purchase Order Item."""
+	if not po_details:
+		return {}
+
+	scr_item = frappe.qb.DocType("Subcontracting Receipt Item")
+	sco_item = frappe.qb.DocType("Subcontracting Order Item")
+	# return rows don't carry purchase_order_item, so link via the subcontracting order item
+	return_against = frappe.qb.DocType("Subcontracting Receipt Item").as_("return_against")
+
+	return frappe._dict(
+		frappe.qb.from_(scr_item)
+		.inner_join(sco_item)
+		.on(scr_item.subcontracting_order_item == sco_item.name)
+		.left_join(return_against)
+		.on(scr_item.subcontracting_receipt_item == return_against.name)
+		.select(sco_item.purchase_order_item, Sum(scr_item.qty))
+		.where(
+			(scr_item.docstatus == 1)
+			& sco_item.purchase_order_item.isin(po_details)
+			# skip returns of rejected qty, they come out of the rejected warehouse
+			& (
+				return_against.name.isnull()
+				| (scr_item.warehouse != IfNull(return_against.rejected_warehouse, ""))
+			)
+		)
+		.groupby(sco_item.purchase_order_item)
+		.run()
+	)
+
+
+def update_subcontracted_received_qty(subcontracting_order_items: list[str]):
+	"""Set the accepted finished good qty received on the plan's subcontracted sub-assembly rows."""
+	if not subcontracting_order_items:
+		return
+
+	po_item = frappe.qb.DocType("Purchase Order Item")
+	sco_item = frappe.qb.DocType("Subcontracting Order Item")
+	sub_assembly_items = (
+		frappe.qb.from_(sco_item)
+		.inner_join(po_item)
+		.on(po_item.name == sco_item.purchase_order_item)
+		.select(po_item.production_plan_sub_assembly_item)
+		.distinct()
+		.where(
+			sco_item.name.isin(subcontracting_order_items)
+			& (IfNull(po_item.production_plan_sub_assembly_item, "") != "")
+		)
+		.run(pluck=True)
+	)
+	if not sub_assembly_items:
+		return
+
+	po_items = frappe.get_all(
+		"Purchase Order Item",
+		filters={"production_plan_sub_assembly_item": ("in", sub_assembly_items), "docstatus": 1},
+		fields=["name", "production_plan_sub_assembly_item", "production_plan"],
+	)
+	received_qty = get_subcontracted_received_qty([row.name for row in po_items])
+
+	sub_assembly_received_qty = dict.fromkeys(sub_assembly_items, 0.0)
+	for row in po_items:
+		sub_assembly_received_qty[row.production_plan_sub_assembly_item] += flt(received_qty.get(row.name))
+
+	precision = frappe.get_precision("Production Plan Sub Assembly Item", "received_qty")
+	for name, qty in sub_assembly_received_qty.items():
+		frappe.db.set_value("Production Plan Sub Assembly Item", name, "received_qty", flt(qty, precision))
+
+	# so an open plan form can't save its stale received qty back
+	frappe.db.set_value(
+		"Production Plan",
+		{"name": ("in", list({row.production_plan for row in po_items}))},
+		{"modified": now(), "modified_by": frappe.session.user},
+		update_modified=False,
+	)
+
+
+def get_planned_process_loss_percentage(bom_no):
+	"""BOM process loss % to add to the quantity, 0 when the BOM loses everything."""
+	return get_planned_loss_percentage(frappe.get_cached_value("BOM", bom_no, "process_loss_percentage"))
+
+
+
+def get_plan_process_loss_percentage(plan, bom_no):
+	"""BOM process loss % a Production Plan orders for, 0 unless it considers process loss."""
+	if not plan.get("consider_process_loss"):
+		return 0
+	return get_planned_process_loss_percentage(bom_no)
+
+
+
+def get_planned_loss_percentage(loss_percentage):
+	"""Process loss % to plan for, 0 when everything is lost."""
+	loss_percentage = flt(loss_percentage)
+	return loss_percentage if loss_percentage < 100 else 0
+
+
+
+def get_qty_before_process_loss(qty, loss_percentage, uom):
+	"""Quantity to make so that `qty` is left after `loss_percentage` process loss."""
+	loss_percentage = get_planned_loss_percentage(loss_percentage)
+	if not loss_percentage:
+		return flt(qty)
+	return round_up_to_whole_unit(flt(qty) / (1 - loss_percentage / 100), uom)
+
+
+
+def round_up_to_whole_unit(qty, uom):
+	"""A fraction of a whole number UOM cannot be made, so make the next whole unit."""
+	if uom and frappe.get_cached_value("UOM", uom, "must_be_whole_number"):
+		return ceil(flt(qty, frappe.get_precision("Work Order", "qty")))
+	return qty
+
+
+
+def _get_bin_details(row, company, for_warehouse=None, all_warehouse=False, ignore_permissions=True, storage_location=None):
+	if isinstance(row, str):
+		row = frappe._dict(json.loads(row))
+
+	bin = frappe.qb.DocType("Bin")
+	wh = frappe.qb.DocType("Warehouse")
+
+	subquery = frappe.qb.get_query("Warehouse", fields=["name"], ignore_permissions=ignore_permissions).where(
+		wh.company == company
+	)
+
+	warehouse = ""
+	if not all_warehouse:
+		warehouse = for_warehouse or row.get("source_warehouse") or row.get("default_warehouse")
+
+	if storage_location:
+		location_warehouse = frappe.get_cached_value("Storage Location", storage_location, "warehouse")
+		if not location_warehouse or frappe.get_cached_value("Warehouse", location_warehouse, "company") != company:
+			return []
+		if not ignore_permissions:
+			frappe.get_doc("Warehouse", location_warehouse).check_permission("read")
+			frappe.get_doc("Storage Location", storage_location).check_permission("read")
+		if warehouse and warehouse != location_warehouse:
+			warehouse_bounds = frappe.db.get_value("Warehouse", warehouse, ["lft", "rgt"])
+			location_bounds = frappe.db.get_value("Warehouse", location_warehouse, ["lft", "rgt"])
+			if not (
+				warehouse_bounds
+				and location_bounds
+				and location_bounds[0] >= warehouse_bounds[0]
+				and location_bounds[1] <= warehouse_bounds[1]
+			):
+				return []
+
+		item_code = row.get("item_code")
+		actual_qty = get_stock_balance(
+			item_code,
+			location_warehouse,
+			inventory_dimensions_dict={"storage_location": storage_location},
+		)
+		available_qty = get_available_qty_to_reserve(
+			item_code, location_warehouse, storage_location=storage_location
+		)
+		return [
+			frappe._dict(
+				{
+					"warehouse": location_warehouse,
+					"actual_qty": actual_qty,
+					"projected_qty": available_qty,
+					"ordered_qty": 0,
+					"reserved_qty_for_production": 0,
+					"planned_qty": 0,
+				}
+			)
+		]
+
+	if warehouse:
+		lft, rgt = frappe.db.get_value("Warehouse", warehouse, ["lft", "rgt"])
+		subquery = subquery.where((wh.lft >= lft) & (wh.rgt <= rgt) & (wh.name == bin.warehouse))
+
+	query = (
+		frappe.qb.from_(bin)
+		.select(
+			bin.warehouse,
+			IfNull(Sum(bin.projected_qty), 0).as_("projected_qty"),
+			IfNull(Sum(bin.actual_qty), 0).as_("actual_qty"),
+			IfNull(Sum(bin.ordered_qty), 0).as_("ordered_qty"),
+			IfNull(Sum(bin.reserved_qty_for_production), 0).as_("reserved_qty_for_production"),
+			IfNull(Sum(bin.planned_qty), 0).as_("planned_qty"),
+		)
+		.where((bin.item_code == row["item_code"]) & (bin.warehouse.isin(subquery)))
+		.groupby(bin.item_code, bin.warehouse)
+	)
+
+	return query.run(as_dict=True)

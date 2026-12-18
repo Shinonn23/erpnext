@@ -11,6 +11,22 @@ from erpnext.stock.doctype.price_list.price_list import is_price_list_enabled
 from erpnext.stock.doctype.stock_settings.stock_settings import is_putaway_rule_enabled
 from erpnext.stock.item_uom import is_item_uom_restricted
 
+BOOT_COMPANY_FIELDS = (
+	"name",
+	"default_currency",
+	"country",
+	"default_letter_head",
+	"enable_perpetual_inventory",
+)
+READABLE_COMPANY_FIELDS = (
+	"name",
+	"cost_center",
+	"default_selling_terms",
+	"default_buying_terms",
+	"default_bank_account",
+	"exchange_gain_loss_account",
+)
+
 
 def boot_session(bootinfo):
 	"""boot session - send website info if guest"""
@@ -29,6 +45,12 @@ def boot_session(bootinfo):
 			frappe.get_single_value("Selling Settings", "use_legacy_js_reactivity")
 		)
 		bootinfo.sysdefaults.allow_stale = cint(frappe.get_single_value("Accounts Settings", "allow_stale"))
+		bootinfo.sysdefaults.bill_for_rejected_quantity_in_purchase_invoice = cint(
+			frappe.get_single_value("Buying Settings", "bill_for_rejected_quantity_in_purchase_invoice")
+		)
+		bootinfo.sysdefaults.set_valuation_rate_for_rejected_materials = cint(
+			frappe.get_single_value("Buying Settings", "set_valuation_rate_for_rejected_materials")
+		)
 		bootinfo.sysdefaults.over_billing_allowance = frappe.get_single_value(
 			"Accounts Settings", "over_billing_allowance"
 		)
@@ -41,8 +63,8 @@ def boot_session(bootinfo):
 
 		remove_disabled_price_list_defaults(bootinfo)
 
-		bootinfo.sysdefaults.quotation_valid_till = cint(
-			frappe.db.get_single_value("CRM Settings", "default_valid_till")
+		bootinfo.sysdefaults.quotation_valid_till = max(
+			cint(frappe.db.get_single_value("CRM Settings", "default_valid_till")), 0
 		)
 
 		bootinfo.sysdefaults.allow_sales_order_creation_for_expired_quotation = cint(
@@ -83,6 +105,26 @@ def boot_session(bootinfo):
 			"Accounts Settings", "default_ageing_range"
 		)
 		bootinfo.sysdefaults.repost_allowed_doctypes = frappe.get_hooks("repost_allowed_doctypes")
+
+
+def get_boot_companies():
+	# every company is listed (currency is needed client-side); ledger defaults only where readable
+	companies = frappe.get_all("Company", fields=list(BOOT_COMPANY_FIELDS), limit_page_length=0)
+	readable_defaults = get_readable_company_defaults()
+
+	for company in companies:
+		company.update(readable_defaults.get(company.name, {}))
+		company.doctype = ":Company"
+
+	return companies
+
+
+def get_readable_company_defaults():
+	if not frappe.has_permission("Company", "read"):
+		return {}
+
+	companies = frappe.get_list("Company", fields=list(READABLE_COMPANY_FIELDS), limit_page_length=0)
+	return {company.name: company for company in companies}
 
 
 def remove_disabled_price_list_defaults(bootinfo):

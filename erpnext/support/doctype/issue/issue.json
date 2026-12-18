@@ -532,5 +532,6 @@
  "timeline_field": "customer",
  "title_field": "subject",
  "track_changes": 1,
- "track_seen": 1
+ "track_seen": 1,
+ "recipient_account_field": "email_account"
 }

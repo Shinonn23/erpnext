@@ -3,6 +3,7 @@
 
 import json
 from pathlib import Path
+from functools import partial
 from unittest.mock import patch
 
 import frappe
@@ -17,6 +18,7 @@ from erpnext.stock.doctype.inventory_dimension.inventory_dimension import (
 	CanNotBeDefaultDimension,
 	DoNotChangeError,
 	delete_dimension,
+	get_evaluated_inventory_dimension,
 	get_inventory_dimensions,
 	get_inventory_documents,
 )
@@ -270,6 +272,18 @@ class TestInventoryDimension(ERPNextTestSuite):
 
 		self.assertRaises(CanNotBeDefaultDimension, inv_dim1.insert)
 
+	def test_fetch_from_parent_must_be_a_parent_field(self):
+		doc = frappe.get_doc(
+			{
+				"doctype": "Inventory Dimension",
+				"dimension_name": "_Test Fetch From Parent",
+				"reference_document": "Project",
+				"apply_to_all_doctypes": 1,
+				"fetch_from_parent": "customer",
+			}
+		)
+		self.assertRaises(frappe.ValidationError, doc.insert)
+
 	def test_delete_inventory_dimension(self):
 		inv_dim1 = create_inventory_dimension(
 			reference_document="Shelf",
@@ -295,6 +309,75 @@ class TestInventoryDimension(ERPNextTestSuite):
 		)
 
 		self.assertFalse(custom_field)
+
+	def test_delete_dimension_removes_only_its_own_custom_fields(self):
+		dimension = create_inventory_dimension(
+			reference_document="Shelf",
+			dimension_name="Shelf Cleanup",
+			apply_to_all_doctypes=1,
+			do_not_save=True,
+		)
+		dimension.set_source_and_target_fieldname()
+		custom_field_filters = []
+		get_all = frappe.get_all
+
+		def record_custom_field_filters(doctype, *args, **kwargs):
+			if doctype == "Custom Field":
+				custom_field_filters.append(kwargs["filters"])
+				return []
+			return get_all(doctype, *args, **kwargs)
+
+		with patch("frappe.get_all", side_effect=record_custom_field_filters):
+			dimension.delete_custom_fields()
+
+		doctypes = {filters.get("dt") for filters in custom_field_filters}
+		self.assertNotIn(None, doctypes)
+		self.assertNotIn("Customer", doctypes)
+		self.assertTrue({"Stock Entry Detail", "Stock Ledger Entry", "Stock Closing Balance"} <= doctypes)
+
+		with patch.object(type(dimension), "has_stock_ledger", return_value=[frappe._dict(name="SLE")]):
+			self.assertRaises(DoNotChangeError, dimension.on_trash)
+
+	def test_stock_manager_can_create_dimension_fields(self):
+		from frappe.core.doctype.user_permission.test_user_permission import create_user
+
+		dimension = create_inventory_dimension(
+			reference_document="Pallet",
+			dimension_name="Pallet Stock Manager",
+			apply_to_all_doctypes=0,
+			document_type="Delivery Note Item",
+			do_not_save=True,
+		)
+		dimension.set_source_and_target_fieldname()
+		user = create_user("test_dimension_manager@example.com", "Stock Manager")
+
+		field_filters = {"dt": "Delivery Note Item", "fieldname": dimension.source_fieldname}
+		frappe.set_user(user.name)
+		try:
+			with patch("frappe.db.updatedb"):
+				dimension.add_custom_fields()
+				self.assertTrue(frappe.db.exists("Custom Field", field_filters))
+
+				dimension.delete_custom_fields()
+				self.assertFalse(frappe.db.exists("Custom Field", field_filters))
+
+			self.assertEqual(frappe.session.user, user.name)
+		finally:
+			frappe.set_user("Administrator")
+
+	def test_parent_fields_need_inventory_dimension_access(self):
+		from frappe.core.doctype.user_permission.test_user_permission import create_user
+
+		projects_user = create_user("dimension-parent-fields-projects@example.com", "Projects User").name
+		stock_user = create_user("dimension-parent-fields-stock@example.com", "Stock User").name
+		self.addCleanup(frappe.set_user, "Administrator")
+
+		frappe.set_user(projects_user)
+		self.assertRaises(frappe.PermissionError, get_parent_fields, "Stock Entry Detail", "Warehouse")
+
+		frappe.set_user(stock_user)
+		fields = [field.value for field in get_parent_fields("Stock Entry Detail", "Warehouse")]
+		self.assertIn("from_warehouse", fields)
 
 	def test_inventory_dimension(self):
 		create_warehouse("Shelf Warehouse")
@@ -466,6 +549,40 @@ class TestInventoryDimension(ERPNextTestSuite):
 
 		doc.reqd = 0
 		doc.save()
+
+	def test_dimension_condition_limits_rows(self):
+		dimension = frappe._dict(name="Pallet", condition="doc.qty > 100", type_of_transaction="Both")
+		module = "erpnext.stock.doctype.inventory_dimension.inventory_dimension"
+		with patch(f"{module}.get_document_wise_inventory_dimensions", return_value=[dimension]):
+			for qty, expected in ((5, []), (150, [dimension])):
+				row = frappe._dict(doctype="Purchase Receipt Item", docstatus=1, qty=qty)
+				self.assertEqual(
+					get_evaluated_inventory_dimension(row, frappe._dict(actual_qty=qty)), expected
+				)
+
+	def test_dimension_condition_reads_field_values_only(self):
+		stock_entry = make_stock_entry(
+			item_code="_Test Item", target="_Test Warehouse - _TC", qty=7, basic_rate=100, do_not_submit=True
+		)
+		row = stock_entry.items[0]
+		dimension = frappe._dict(
+			name="Pallet",
+			condition="parent.purpose == 'Material Receipt' and doc.qty == 7 and doc.doctype == 'Stock Entry Detail'",
+			type_of_transaction="Both",
+		)
+		module = "erpnext.stock.doctype.inventory_dimension.inventory_dimension"
+		with patch(f"{module}.get_document_wise_inventory_dimensions", return_value=[dimension]):
+			evaluate = partial(
+				get_evaluated_inventory_dimension, row, frappe._dict(actual_qty=7), stock_entry
+			)
+			self.assertEqual(evaluate(), [dimension])
+
+			dimension.condition = "parent.db_set('remarks', 'Changed by condition') or True"
+			self.assertRaises(TypeError, evaluate)
+
+		self.assertNotEqual(
+			frappe.db.get_value("Stock Entry", stock_entry.name, "remarks"), "Changed by condition"
+		)
 
 	def test_check_mandatory_depends_on_backend(self):
 		doc = create_inventory_dimension(
@@ -888,6 +1005,102 @@ class TestInventoryDimension(ERPNextTestSuite):
 			)
 		)
 
+	def test_end_transit_takes_serial_no_from_transit_inventory_dimension(self):
+		from erpnext.stock.doctype.stock_entry.stock_entry import make_stock_in_entry
+
+		item = make_item(
+			"Test Serialized Transit Inventory Dimension Item",
+			{"has_serial_no": 1, "is_stock_item": 1},
+		)
+		serial_no = "Test Serialized Transit Inventory Dimension Serial No"
+		warehouse = create_warehouse("Serialized Transit Dimension Source Warehouse")
+		transit_warehouse = create_warehouse(
+			"Serialized Transit Dimension Transit Warehouse", properties={"warehouse_type": "Transit"}
+		)
+		target_warehouse = create_warehouse("Serialized Transit Dimension Target Warehouse")
+
+		create_inventory_dimension(
+			apply_to_all_doctypes=0,
+			document_type="Stock Entry Detail",
+			dimension_name="Serial Rack",
+			reference_document="Rack",
+			validate_negative_stock=0,
+		)
+
+		receipt = make_stock_entry(
+			item_code=item.name,
+			to_warehouse=warehouse,
+			qty=1,
+			serial_no=serial_no,
+			use_serial_batch_fields=1,
+			do_not_submit=True,
+		)
+		receipt.items[0].to_serial_rack = "Rack 1"
+		receipt.save()
+		receipt.submit()
+
+		# the serial no reaches transit without a rack
+		transit_entry = make_stock_entry(
+			item_code=item.name,
+			from_warehouse=warehouse,
+			to_warehouse=transit_warehouse,
+			qty=1,
+			serial_no=serial_no,
+			use_serial_batch_fields=1,
+			add_to_transit=1,
+			do_not_submit=True,
+		)
+		transit_entry.items[0].serial_rack = "Rack 1"
+		transit_entry.save()
+		transit_entry.submit()
+
+		end_transit_entry = make_stock_in_entry(transit_entry.name)
+		self.assertFalse(end_transit_entry.items[0].serial_rack)
+
+		end_transit_entry.items[0].t_warehouse = target_warehouse
+		end_transit_entry.save()
+		end_transit_entry.submit()
+
+		self.assertEqual(end_transit_entry.docstatus, 1)
+
+	def test_blank_inventory_dimension_matches_unset_dimension(self):
+		item = make_item(
+			"Test Serialized Blank Inventory Dimension Item",
+			{"has_serial_no": 1, "is_stock_item": 1},
+		)
+		serial_no = "Test Serialized Blank Inventory Dimension Serial No"
+		warehouse = create_warehouse("Serialized Blank Inventory Dimension Warehouse")
+
+		create_inventory_dimension(
+			apply_to_all_doctypes=0,
+			document_type="Stock Entry Detail",
+			dimension_name="Serial Rack",
+			reference_document="Rack",
+			validate_negative_stock=0,
+		)
+
+		make_stock_entry(
+			item_code=item.name,
+			to_warehouse=warehouse,
+			qty=1,
+			serial_no=serial_no,
+			use_serial_batch_fields=1,
+		)
+
+		issue = make_stock_entry(
+			item_code=item.name,
+			from_warehouse=warehouse,
+			qty=1,
+			serial_no=serial_no,
+			use_serial_batch_fields=1,
+			do_not_submit=True,
+		)
+		issue.items[0].serial_rack = ""
+		issue.save()
+		issue.submit()
+
+		self.assertEqual(issue.docstatus, 1)
+
 	def test_serial_no_inventory_dimension_with_legacy_inward_sle(self):
 		item = make_item(
 			"Test Serialized Legacy Inventory Dimension Item",
@@ -934,7 +1147,141 @@ class TestInventoryDimension(ERPNextTestSuite):
 
 		self.assertRaises(SerialNoInventoryDimensionError, issue.submit)
 
-	@ERPNextTestSuite.change_settings("Stock Settings", {"allow_negative_stock": 0})
+	def test_backdated_issue_cannot_make_later_dimension_balance_negative(self):
+		from frappe.utils import add_days
+
+		item_code = make_item(properties={"is_stock_item": 1}).name
+		inv_dimension = create_inventory_dimension(
+			apply_to_all_doctypes=1,
+			dimension_name="Inv Site",
+			reference_document="Inv Site",
+			document_type="Inv Site",
+			validate_negative_stock=1,
+		)
+		inv_dimension.db_set("validate_negative_stock", 1)
+		frappe.clear_cache(doctype="Inventory Dimension")
+		with ERPNextTestSuite.change_settings("Stock Settings", {"allow_negative_stock": 0}):
+			warehouse = create_warehouse("Negative Stock Warehouse")
+
+			make_stock_entry(
+				item_code=item_code, target=warehouse, qty=20, posting_date=add_days(nowdate(), -10)
+			)
+			for qty, days, field in ((10, -5, "to_inv_site"), (-8, -1, "inv_site"), (-5, -3, "inv_site")):
+				kwargs = {"target": warehouse} if qty > 0 else {"source": warehouse}
+				doc = make_stock_entry(
+					item_code=item_code,
+					qty=abs(qty),
+					posting_date=add_days(nowdate(), days),
+					do_not_submit=True,
+					**kwargs,
+				)
+				doc.items[0].set(field, "Site 1")
+				if days == -3:
+					self.assertRaises(InventoryDimensionNegativeStockError, doc.submit)
+				else:
+					doc.submit()
+
+	def test_backdated_issue_before_a_transfer_within_the_dimension_is_allowed(self):
+		from frappe.utils import add_days
+
+		item_code = make_item(properties={"is_stock_item": 1}).name
+		for dimension_name, validate_negative_stock in (("Inv Site", 1), ("Rack", 0)):
+			create_inventory_dimension(
+				apply_to_all_doctypes=1,
+				dimension_name=dimension_name,
+				reference_document=dimension_name,
+				document_type=dimension_name,
+			).db_set("validate_negative_stock", validate_negative_stock)
+		frappe.clear_cache(doctype="Inventory Dimension")
+		with ERPNextTestSuite.change_settings("Stock Settings", {"allow_negative_stock": 0}):
+			warehouse = create_warehouse("Negative Stock Warehouse")
+
+			for site in ("Site 1", "Site 2"):
+				receipt = make_stock_entry(
+					item_code=item_code,
+					target=warehouse,
+					qty=10,
+					posting_date=add_days(nowdate(), -10),
+					do_not_submit=True,
+				)
+				receipt.items[0].update({"to_inv_site": site, "to_rack": "Rack 1"})
+				receipt.submit()
+
+			transfer = make_stock_entry(
+				item_code=item_code,
+				source=warehouse,
+				target=warehouse,
+				qty=10,
+				posting_date=add_days(nowdate(), -2),
+				do_not_submit=True,
+			)
+			transfer.items[0].update(
+				{"inv_site": "Site 1", "to_inv_site": "Site 1", "rack": "Rack 1", "to_rack": "Rack 2"}
+			)
+			transfer.submit()
+
+			issue = make_stock_entry(
+				item_code=item_code,
+				source=warehouse,
+				qty=1,
+				posting_date=add_days(nowdate(), -5),
+				do_not_submit=True,
+			)
+			issue.items[0].update({"inv_site": "Site 1", "rack": "Rack 1"})
+			issue.submit()
+			self.assertEqual(issue.docstatus, 1)
+
+	def test_backdated_transfer_keeping_checked_dimension_is_allowed(self):
+		from frappe.utils import add_days
+
+		item_code = make_item(properties={"is_stock_item": 1}).name
+		for dimension_name, validate_negative_stock in (("Inv Site", 1), ("Rack", 0)):
+			create_inventory_dimension(
+				apply_to_all_doctypes=1,
+				dimension_name=dimension_name,
+				reference_document=dimension_name,
+				document_type=dimension_name,
+			).db_set("validate_negative_stock", validate_negative_stock)
+		frappe.clear_cache(doctype="Inventory Dimension")
+		with ERPNextTestSuite.change_settings("Stock Settings", {"allow_negative_stock": 0}):
+			warehouse = create_warehouse("Negative Stock Warehouse")
+
+			for site in ("Site 1", "Site 2"):
+				receipt = make_stock_entry(
+					item_code=item_code,
+					target=warehouse,
+					qty=10,
+					posting_date=add_days(nowdate(), -10),
+					do_not_submit=True,
+				)
+				receipt.items[0].update({"to_inv_site": site, "to_rack": "Rack 1"})
+				receipt.submit()
+
+			issue = make_stock_entry(
+				item_code=item_code,
+				source=warehouse,
+				qty=10,
+				posting_date=add_days(nowdate(), -1),
+				do_not_submit=True,
+			)
+			issue.items[0].update({"inv_site": "Site 1", "rack": "Rack 1"})
+			issue.submit()
+
+			transfer = make_stock_entry(
+				item_code=item_code,
+				source=warehouse,
+				target=warehouse,
+				qty=5,
+				posting_date=add_days(nowdate(), -5),
+				do_not_submit=True,
+			)
+			transfer.items[0].update(
+				{"inv_site": "Site 1", "to_inv_site": "Site 1", "rack": "Rack 1", "to_rack": "Rack 2"}
+			)
+			transfer.submit()
+
+			self.assertEqual(transfer.docstatus, 1)
+
 	def test_validate_negative_stock_with_multiple_dimension(self):
 		item_code = "Test Negative Multi Inventory Dimension Item"
 		create_item(item_code)
@@ -1098,3 +1445,5 @@ def prepare_data_for_internal_transfer():
 			),
 		}
 	)
+
+from erpnext.stock.doctype.inventory_dimension.inventory_dimension import get_parent_fields

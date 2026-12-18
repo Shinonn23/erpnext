@@ -18,10 +18,16 @@ from erpnext.regional.doctype.import_supplier_invoice import import_supplier_inv
 from erpnext.regional.italy import utils as italy
 from erpnext.setup.doctype.transaction_deletion_record import transaction_deletion_record as deletion
 from erpnext.stock import stock_ledger
-from erpnext.support import service_equipment
+from frappe.core.doctype.file import file as file_module
 
 
 class TestAttachmentStorage(unittest.TestCase):
+	def setUp(self):
+		# XLSX styles now read the configured date/time formats. Keep this
+		# storage-only fixture independent of site settings and client cache.
+		settings = {"date_format": "yyyy-mm-dd", "time_format": "HH:mm:ss"}
+		self.enterContext(patch.object(frappe, "get_system_settings", side_effect=settings.__getitem__))
+
 	def test_bank_updates_cloud_csv_without_disk(self):
 		file_doc = Mock()
 		file_doc.get_extension.return_value = ("statement", ".csv")
@@ -117,24 +123,21 @@ class TestAttachmentStorage(unittest.TestCase):
 		file_doc.get_content.assert_called_once_with(encodings=[])
 		file_doc.get_full_path.assert_not_called()
 
-	def test_private_evidence_keeps_ownership_and_existence_checks(self):
-		doc = SimpleNamespace(doctype="Asset Movement", name="movement-1")
-		file_doc = Mock()
-		file_doc.exists_on_disk.return_value = True
-		with patch.object(frappe, "db", Mock()) as db, patch.object(frappe, "get_doc", return_value=file_doc):
-			db.get_value.return_value = "file-1"
-			service_equipment.check_private_file(doc, "service_evidence", "/private/files/evidence.pdf")
-			self.assertEqual(
-				db.get_value.call_args.args[1],
-				{
-					"file_url": "/private/files/evidence.pdf",
-					"is_private": 1,
-					"attached_to_doctype": doc.doctype,
-					"attached_to_name": doc.name,
-				},
-			)
-			file_doc.exists_on_disk.assert_called_once()
-			file_doc.get_full_path.assert_not_called()
+	def test_private_file_checks_cloud_existence_without_local_disk(self):
+		# The Service Equipment consumer was retired. Exercise the shared File
+		# storage contract used by the remaining attachment consumers instead.
+		file_doc = SimpleNamespace(
+			file_url="/private/files/evidence.pdf", is_remote_file=False,
+			get_full_path=Mock(side_effect=AssertionError("local path access")),
+		)
+		with (
+			patch.object(file_module.gcs_storage, "enabled", return_value=True),
+			patch.object(file_module.gcs_storage, "exists", return_value=True) as exists,
+			patch.object(file_module.os.path, "exists", side_effect=AssertionError("disk access")),
+		):
+			self.assertTrue(file_module.File.exists_on_disk(file_doc))
+			exists.assert_called_once_with(file_doc.file_url)
+		file_doc.get_full_path.assert_not_called()
 
 	def test_deletion_csv_decodes_bytes_and_checks_permissions(self):
 		for content in ("doctype,name\nSales Invoice,INV-1", b"doctype,name\nSales Invoice,INV-1"):
@@ -165,18 +168,19 @@ class TestAttachmentStorage(unittest.TestCase):
 		file_doc.get_content.assert_not_called()
 		doc.import_to_delete_template_method.assert_not_called()
 
-	def test_private_evidence_rejects_missing_objects(self):
-		doc = SimpleNamespace(doctype="Asset Movement", name="movement-1")
-		file_doc = Mock()
-		file_doc.exists_on_disk.return_value = False
+	def test_private_file_reports_missing_cloud_objects(self):
+		file_doc = SimpleNamespace(
+			file_url="/private/files/evidence.pdf", is_remote_file=False,
+			get_full_path=Mock(side_effect=AssertionError("local path access")),
+		)
 		with (
-			patch.object(frappe, "db", Mock()),
-			patch.object(frappe, "get_doc", return_value=file_doc),
-			patch.object(service_equipment, "_", side_effect=lambda value: value),
-			patch.object(frappe, "throw", side_effect=ValueError("missing attachment")),
-			self.assertRaisesRegex(ValueError, "missing attachment"),
+			patch.object(file_module.gcs_storage, "enabled", return_value=True),
+			patch.object(file_module.gcs_storage, "exists", return_value=False) as exists,
+			patch.object(file_module.os.path, "exists", side_effect=AssertionError("disk access")),
 		):
-			service_equipment.check_private_file(doc, "service_evidence", "/private/files/evidence.pdf")
+			self.assertFalse(file_module.File.exists_on_disk(file_doc))
+			exists.assert_called_once_with(file_doc.file_url)
+		file_doc.get_full_path.assert_not_called()
 
 	def test_reposting_overwrites_cloud_file_without_disk(self):
 		file_doc = Mock(file_url="/private/files/reposting.json.gz")

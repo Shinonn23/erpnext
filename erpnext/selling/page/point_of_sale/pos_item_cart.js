@@ -206,6 +206,7 @@ erpnext.PointOfSale.ItemCart = class {
 		});
 
 		this.$component.on("click", ".add-discount-wrapper", () => {
+			if (!this.allow_discount_change) return;
 			const can_edit_discount = this.$add_discount_elem.find(".edit-discount-btn").length;
 
 			if (!this.discount_field || can_edit_discount) this.show_discount_control();
@@ -366,6 +367,7 @@ erpnext.PointOfSale.ItemCart = class {
 						if (loyalty_program) {
 							frappe.call({
 								method: "erpnext.accounts.doctype.loyalty_program.loyalty_program.get_loyalty_program_details_with_points",
+								type: "GET",
 								args: { customer, loyalty_program, silent: true },
 								callback: (r) => {
 									const { loyalty_points, conversion_factor } = r.message;
@@ -395,6 +397,7 @@ erpnext.PointOfSale.ItemCart = class {
 	}
 
 	show_discount_control() {
+		if (!this.allow_discount_change) return;
 		this.$add_discount_elem.css({ padding: "0px", border: "none" });
 		this.$add_discount_elem.html(`<div class="add-discount-field"></div>`);
 		const me = this;
@@ -743,7 +746,7 @@ erpnext.PointOfSale.ItemCart = class {
 
 	highlight_checkout_btn(toggle) {
 		if (toggle) {
-			this.$add_discount_elem.css("display", "flex");
+			this.$add_discount_elem.css("display", this.allow_discount_change ? "flex" : "none");
 			this.$cart_container.find(".checkout-btn").css({
 				"background-color": "var(--btn-primary)",
 				color: "var(--neutral)",
@@ -1018,6 +1021,7 @@ erpnext.PointOfSale.ItemCart = class {
 		frappe
 			.call({
 				method: "erpnext.selling.page.point_of_sale.point_of_sale.get_customer_recent_transactions",
+				type: "GET",
 				args: { customer: this.customer_info.customer },
 			})
 			.then((res) => {

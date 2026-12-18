@@ -22,8 +22,15 @@ def get_data():
 		"transactions": [
 			{
 				"label": _("Fulfillment"),
-				"items": ["Sales Invoice", "Pick List", "Delivery Note", "Maintenance Visit"],
+				"items": [
+					"Sales Invoice",
+					"Pick List",
+					"Delivery Note",
+					"Maintenance Schedule",
+					"Maintenance Visit",
+				],
 			},
+			{"label": _("Proforma"), "items": ["Proforma Invoice"]},
 			{"label": _("Purchasing"), "items": ["Material Request", "Purchase Order"]},
 			{"label": _("Projects"), "items": ["Project"]},
 			{"label": _("Manufacturing"), "items": ["Work Order", "BOM", "Blanket Order"]},

@@ -1,10 +1,21 @@
 # Copyright (c) 2019, Frappe Technologies Pvt. Ltd. and Contributors
 # See license.txt
 import frappe
+from frappe.handler import execute_cmd
+from frappe.utils import set_request
 
+from erpnext.accounts.doctype.accounting_dimension.accounting_dimension import (
+	get_accounting_dimensions,
+	get_checks_for_pl_and_bs_accounts,
+	get_dimensions,
+	get_dimensions_for_user,
+)
 from erpnext.accounts.doctype.journal_entry.test_journal_entry import make_journal_entry
 from erpnext.accounts.doctype.sales_invoice.test_sales_invoice import create_sales_invoice
+from erpnext.tests.permission_test_utils import as_user, make_fenced_user
 from erpnext.tests.utils import ERPNextTestSuite
+
+GET_DIMENSIONS = "erpnext.accounts.doctype.accounting_dimension.accounting_dimension.get_dimensions"
 
 
 class TestAccountingDimension(ERPNextTestSuite):
@@ -89,6 +100,33 @@ class TestAccountingDimension(ERPNextTestSuite):
 		self.assertEqual(gle.get("department"), "_Test Department - _TC")
 		self.assertEqual(gle1.get("department"), "_Test Department - _TC")
 
+	def test_dimension_filter_options_follow_dimensions(self):
+		def filter_options():
+			meta = frappe.get_meta("Accounting Dimension Filter")
+			return meta.get_field("accounting_dimension").options.split("\n")
+
+		dimension = frappe.get_doc({"doctype": "Accounting Dimension", "document_type": "Driver"}).insert()
+		self.assertIn("Driver", filter_options())
+
+		dimension.disabled = 1
+		dimension.save()
+		self.assertIn("Driver", filter_options())
+
+		frappe.get_doc(
+			{
+				"doctype": "Accounting Dimension Filter",
+				"accounting_dimension": "Driver",
+				"allow_or_restrict": "Restrict",
+				"apply_restriction_on_values": 0,
+				"company": "_Test Company",
+				"accounts": [{"applicable_on_account": "Sales - _TC"}],
+			}
+		).insert()
+
+		dimension.delete()
+		self.assertNotIn("Driver", filter_options())
+		self.assertFalse(frappe.db.exists("Accounting Dimension Filter", {"accounting_dimension": "Driver"}))
+
 	def test_child_table_not_allowed_as_dimension(self):
 		dimension = frappe.get_doc({"doctype": "Accounting Dimension", "document_type": "Sales Team"})
 		self.assertRaises(frappe.ValidationError, dimension.insert)
@@ -105,6 +143,11 @@ class TestAccountingDimension(ERPNextTestSuite):
 
 		si.department = ["_Test Department - _TC"]
 		self.assertNotIn("department", si.get_gl_dict({}))
+
+	def test_resave_does_not_warn_about_its_own_fields(self):
+		frappe.clear_messages()
+		frappe.get_doc("Accounting Dimension", "Location").save()
+		self.assertFalse([m for m in frappe.message_log if m.get("title") == "Fieldname Conflict"])
 
 	def test_mandatory(self):
 		location = frappe.get_doc("Accounting Dimension", "Location")

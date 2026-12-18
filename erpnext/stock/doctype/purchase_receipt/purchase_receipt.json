@@ -1489,5 +1489,7 @@
  "states": [],
  "timeline_field": "supplier",
  "title_field": "supplier_name",
- "track_changes": 1
+ "track_changes": 1,
+ "enable_upload_first_workflow": 1,
+ "link_display_mode": "Search"
 }

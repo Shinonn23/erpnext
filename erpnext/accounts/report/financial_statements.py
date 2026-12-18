@@ -5,13 +5,12 @@
 import copy
 import datetime
 import functools
-import math
 import re
 
 import frappe
 from frappe import _
 from frappe.query_builder.functions import Max, Min, Sum
-from frappe.utils import add_days, add_months, cint, cstr, flt, formatdate, get_first_day, getdate
+from frappe.utils import add_days, add_months, cstr, flt, formatdate, get_first_day, getdate
 from pypika.terms import Bracket, ExistsCriterion, LiteralValue
 
 from erpnext.accounts.doctype.accounting_dimension.accounting_dimension import (
@@ -28,6 +27,10 @@ from erpnext.accounts.report.dimension_filters import (
 	get_dimension_filters,
 )
 from erpnext.accounts.report.utils import convert_to_presentation_currency, get_currency
+from erpnext.accounts.report.utils import (
+	has_gl_entry_restrictions,
+	validate_date_range,
+)
 from erpnext.accounts.utils import get_fiscal_year, get_zero_cutoff
 
 
@@ -229,6 +232,7 @@ def get_period_list(
 	company=None,
 	reset_period_on_fy_change=True,
 	ignore_fiscal_year=False,
+	split_on_fiscal_year=False,
 ):
 	"""
 	Generate a list of time buckets between the provided from/to fiscal year or date range,
@@ -249,17 +253,14 @@ def get_period_list(
 	period_list = []
 
 	start_date = year_start_date
-	months = get_months(year_start_date, year_end_date)
 
-	for i in range(cint(math.ceil(months / months_to_add))):
+	while start_date <= year_end_date:
 		period = frappe._dict({"from_date": start_date})
 
-		if i == 0 and filter_based_on == "Date Range":
+		if start_date == year_start_date and filter_based_on == "Date Range" and periodicity == "Monthly":
 			to_date = add_months(get_first_day(start_date), months_to_add)
 		else:
 			to_date = add_months(start_date, months_to_add)
-
-		start_date = to_date
 
 		# Subtract one day from to_date, as it may be first day in next fiscal year or month
 		to_date = add_days(to_date, -1)
@@ -272,17 +273,24 @@ def get_period_list(
 			period.to_date = year_end_date
 
 		if not ignore_fiscal_year:
+			fiscal_year = get_fiscal_year(period.from_date, company=company)
+			if split_on_fiscal_year:
+				# Reports that reset accumulated values must retain each fiscal year's final balance.
+				period.to_date = min(period.to_date, getdate(fiscal_year[2]))
 			period.to_date_fiscal_year = get_fiscal_year(period.to_date, company=company)[0]
-			period.from_date_fiscal_year_start_date = get_fiscal_year(period.from_date, company=company)[1]
+			period.from_date_fiscal_year_start_date = fiscal_year[1]
 
 		period_list.append(period)
-
-		if period.to_date == year_end_date:
-			break
+		start_date = add_days(period.to_date, 1)
 
 	# common processing
+	used_keys = set()
 	for opts in period_list:
 		key = opts["to_date"].strftime("%b_%Y").lower()
+		if key in used_keys:
+			key = f"{key}_{opts['to_date'].day}"
+		used_keys.add(key)
+
 		if periodicity == "Monthly" and not accumulated_values:
 			label = formatdate(opts["to_date"], "MMM YYYY")
 		else:
@@ -290,7 +298,9 @@ def get_period_list(
 				label = get_label(periodicity, opts["from_date"], opts["to_date"])
 			else:
 				if reset_period_on_fy_change:
-					label = get_label(periodicity, opts.from_date_fiscal_year_start_date, opts["to_date"])
+					# a date range can start after its fiscal year does
+					label_start_date = max(opts.from_date_fiscal_year_start_date, year_start_date)
+					label = get_label(periodicity, label_start_date, opts["to_date"])
 				else:
 					label = get_label(periodicity, period_list[0].from_date, opts["to_date"])
 
@@ -335,8 +345,7 @@ def validate_dates(from_date, to_date):
 	if not from_date or not to_date:
 		frappe.throw(_("From Date and To Date are mandatory"))
 
-	if to_date < from_date:
-		frappe.throw(_("To Date cannot be less than From Date"))
+	validate_date_range({"from_date": from_date, "to_date": to_date})
 
 
 def get_months(start_date, end_date):
@@ -453,7 +462,7 @@ def calculate_values(
 
 				if entry.posting_date <= period.to_date:
 					if (accumulated_values or entry.posting_date >= period.from_date) and (
-						not ignore_accumulated_values_for_fy
+						not (accumulated_values and ignore_accumulated_values_for_fy)
 						or entry.fiscal_year == period.to_date_fiscal_year
 					):
 						d[period.key] = d.get(period.key, 0.0) + flt(entry.debit) - flt(entry.credit)
@@ -1011,20 +1020,13 @@ def compute_growth_view_data(data, columns):
 			data[row_idx][current_period_key] = growth_percent
 
 
-def compute_margin_view_data(data, columns):
-	if not columns:
+def compute_margin_view_data(data, columns, base_row: dict | None):
+	"""Express every row as a percentage of `base_row`, the income total row."""
+	if not columns or not base_row:
 		return
 
 	data_copy = copy.deepcopy(data)
-
-	base_row = None
-	for row in data_copy:
-		if row.get("account_name") == _("Income"):
-			base_row = row
-			break
-
-	if not base_row:
-		return
+	base_row = copy.deepcopy(base_row)
 
 	for row_idx in range(len(data_copy)):
 		# Taking the total income from each column (for all the financial years) as the base (100%)

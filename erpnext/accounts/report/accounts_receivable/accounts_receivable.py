@@ -9,7 +9,7 @@ from frappe import _, qb, query_builder, scrub
 from frappe.database.schema import get_definition
 from frappe.permissions import get_allowed_docs_for_doctype
 from frappe.query_builder import Criterion
-from frappe.query_builder.functions import Date, Substring, Sum
+from frappe.query_builder.functions import Substring, Sum
 from frappe.utils import cint, cstr, flt, getdate, nowdate
 from pypika import Case
 
@@ -299,11 +299,7 @@ class ReceivablePayableReport:
 			"paid",
 			"credit_note",
 			"outstanding",
-			"range1",
-			"range2",
-			"range3",
-			"range4",
-			"range5",
+			*[f"range{i}" for i in [0, *self.range_numbers]],
 			"future_amount",
 			"remaining_balance",
 		]
@@ -393,7 +389,7 @@ class ReceivablePayableReport:
 				row.invoiced_in_account_currency += amount_in_account_currency
 		else:
 			if self.is_invoice(ple):
-				if row.voucher_no == ple.voucher_no == ple.against_voucher_no:
+				if row.voucher_no == ple.voucher_no == ple.against_voucher_no and not self.is_return(ple):
 					row.paid -= amount
 					row.paid_in_account_currency -= amount_in_account_currency
 				else:
@@ -552,7 +548,7 @@ class ReceivablePayableReport:
 					"company": self.filters.company,
 					"docstatus": 1,
 				},
-				fields=["name", "due_date", "po_no", "sales_partner"],
+				fields=["name", "due_date", "po_no", "sales_partner", "is_return"],
 			)
 			for d in si_list:
 				self.invoice_details.setdefault(d.name, d)
@@ -582,7 +578,7 @@ class ReceivablePayableReport:
 					"company": self.filters.company,
 					"docstatus": 1,
 				},
-				fields=["name", "due_date", "bill_no", "bill_date"],
+				fields=["name", "due_date", "bill_no", "bill_date", "is_return"],
 			)
 
 			for pi in invoices:
@@ -632,6 +628,7 @@ class ReceivablePayableReport:
 
 	def get_payment_terms(self, row):
 		# build payment_terms for row
+		order_by = "due_date" if self.is_historical_report() else "ps.paid_amount desc, due_date"
 		# nosemgrep
 		payment_terms_details = frappe.db.sql(
 			f"""
@@ -645,7 +642,7 @@ class ReceivablePayableReport:
 				si.name = ps.parent and ps.parenttype = '{row.voucher_type}' and
 				si.name = %s and
 				si.is_return = 0
-			order by ps.paid_amount desc, due_date
+			order by {order_by}
 		""",
 			row.voucher_no,
 			as_dict=1,
@@ -657,6 +654,8 @@ class ReceivablePayableReport:
 		# Cr Note's don't have Payment Terms
 		if not payment_terms_details:
 			return
+
+		company_currency = frappe.get_value("Company", self.filters.get("company"), "default_currency")
 
 		# Advance allocated during invoicing is not considered in payment terms
 		# Deduct that from paid amount pre allocation
@@ -688,6 +687,18 @@ class ReceivablePayableReport:
 			term = frappe._dict(original_row)
 			self.append_payment_term(row, d, term, company_currency)
 
+	def get_advance_in_report_currency(self, invoice, company_currency):
+		"""The invoice's total advance is in the party account currency."""
+		advance = flt(invoice.total_advance)
+		if (
+			self.filters.get("in_party_currency")
+			or self.filters.get("party_account")
+			or invoice.party_account_currency == company_currency
+		):
+			return advance
+
+		return advance * flt(invoice.conversion_rate)
+
 	def append_payment_term(self, row, d, term, company_currency):
 		invoiced = d.base_payment_amount
 		paid_amount = d.base_paid_amount
@@ -706,11 +717,14 @@ class ReceivablePayableReport:
 			paid_amount = d.paid_amount
 
 		discounted_amount = d.discounted_amount
-		if d.get("allocated_terms") and not in_party_currency:
+		if d.get("allocated_terms") and not in_party_currency and not self.is_historical_report():
 			discounted_amount = flt(
 				d.base_payment_amount - d.base_paid_amount - d.base_outstanding,
 				get_currency_precision(),
 			)
+
+		if self.is_historical_report():
+			paid_amount = discounted_amount = 0.0
 
 		row.payment_terms.append(
 			term.update(
@@ -722,7 +736,7 @@ class ReceivablePayableReport:
 					"paid": paid_amount + discounted_amount,
 					"credit_note": 0.0,
 					"outstanding": d.base_outstanding
-					if d.get("allocated_terms") and not in_party_currency
+					if d.get("allocated_terms") and not in_party_currency and not self.is_historical_report()
 					else invoiced - paid_amount - discounted_amount,
 				}
 			)
@@ -730,6 +744,9 @@ class ReceivablePayableReport:
 
 		if paid_amount:
 			row["paid"] -= paid_amount + discounted_amount
+
+	def is_historical_report(self) -> bool:
+		return getdate(self.filters.get("report_date") or nowdate()) < getdate(nowdate())
 
 	def allocate_closing_to_term(self, row, term, key):
 		if row[key]:
@@ -790,7 +807,7 @@ class ReceivablePayableReport:
 				).as_("future_amount_in_base_currency"),
 			)
 			.where(
-				(pe.docstatus < 2)
+				(pe.docstatus == 1)
 				& (pe.posting_date > self.filters.report_date)
 				& (pe.party_type.isin(self.party_type))
 			)
@@ -830,7 +847,7 @@ class ReceivablePayableReport:
 				je.cheque_no.as_("future_ref"),
 			)
 			.where(
-				(je.docstatus < 2)
+				(je.docstatus == 1)
 				& (je.posting_date > self.filters.report_date)
 				& (jea.party_type.isin(self.party_type))
 				& (jea.reference_name.isnotnull())
@@ -883,14 +900,10 @@ class ReceivablePayableReport:
 				future_amount_field = "future_amount_in_base_currency"
 
 			if row.remaining_balance != 0 and future.get(future_amount_field):
-				if future.get(future_amount_field) > row.outstanding:
-					row.future_amount = row.outstanding
-					future[future_amount_field] = future.get(future_amount_field) - row.outstanding
-					row.remaining_balance = 0
-				else:
-					row.future_amount += future.get(future_amount_field)
-					future[future_amount_field] = 0
-					row.remaining_balance = row.outstanding - row.future_amount
+				amount = min(future.get(future_amount_field), row.remaining_balance)
+				row.future_amount += amount
+				future[future_amount_field] -= amount
+				row.remaining_balance = row.outstanding - row.future_amount
 
 				row.setdefault("future_ref", []).append(
 					cstr(future.future_ref) + "/" + cstr(future.future_date)
@@ -927,7 +940,8 @@ class ReceivablePayableReport:
 			# when ageing viewed by due date
 			entry_date = row.due_date or row.posting_date
 		elif self.filters.ageing_based_on == "Supplier Invoice Date":
-			entry_date = row.bill_date
+			# advances, journal entries and invoices without a bill date have none
+			entry_date = row.bill_date or row.posting_date
 		else:
 			entry_date = row.posting_date
 
@@ -961,17 +975,7 @@ class ReceivablePayableReport:
 		# get all the GL entries filtered by the given filters
 
 		self.prepare_conditions()
-
-		if self.filters.show_future_payments:
-			self.qb_selection_filter.append(
-				self.ple.posting_date.lte(self.filters.report_date)
-				| (
-					(self.ple.voucher_no == self.ple.against_voucher_no)
-					& (Date(self.ple.creation).lte(self.filters.report_date))
-				)
-			)
-		else:
-			self.qb_selection_filter.append(self.ple.posting_date.lte(self.filters.report_date))
+		self.qb_selection_filter.append(self.ple.posting_date.lte(self.filters.report_date))
 
 		ple = qb.DocType("Payment Ledger Entry")
 		query = (
@@ -1272,6 +1276,9 @@ class ReceivablePayableReport:
 						self.qb_selection_filter.append(
 							self.ple[dimension.fieldname].isin(self.filters[dimension.fieldname])
 						)
+
+	def is_return(self, ple):
+		return (self.invoice_details.get(ple.voucher_no) or {}).get("is_return")
 
 	def is_invoice(self, ple):
 		if ple.voucher_type in ("Sales Invoice", "Purchase Invoice"):

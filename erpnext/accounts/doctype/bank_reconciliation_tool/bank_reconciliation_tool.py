@@ -18,6 +18,7 @@ from erpnext import (
 	require_party_permission,
 )
 from erpnext.accounts.doctype.accounting_dimension.accounting_dimension import get_dimensions
+from erpnext.accounts.doctype.bank_clearance.bank_clearance import validate_clearance_date
 from erpnext.accounts.doctype.bank_transaction.bank_transaction import (
 	get_doctypes_for_bank_reconciliation,
 	get_total_allocated_amount,
@@ -115,7 +116,9 @@ def get_account_balance(bank_account: str, till_date: str | date, company: str):
 	)
 	data = get_entries(filters)
 
-	balance_as_per_system = get_balance_on(filters["account"], filters["report_date"])
+	balance_as_per_system = get_balance_on(
+		filters["account"], filters["report_date"], company=filters["company"]
+	)
 
 	total_debit, total_credit = 0.0, 0.0
 	for d in data:
@@ -127,7 +130,7 @@ def get_account_balance(bank_account: str, till_date: str | date, company: str):
 	return flt(balance_as_per_system) - flt(total_debit) + flt(total_credit) + amounts_not_reflected_in_system
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def update_bank_transaction(
 	bank_transaction_name: str | int,
 	reference_number: str | int,
@@ -160,7 +163,7 @@ def update_bank_transaction(
 	)[0]
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def create_journal_entry_bts(
 	bank_transaction_name: str | int,
 	reference_number: str | int | None = None,
@@ -190,6 +193,9 @@ def create_journal_entry_bts(
 		as_dict=True,
 	)[0]
 	company_account = frappe.get_value("Bank Account", bank_transaction.bank_account, "account")
+	if not second_account:
+		frappe.throw(_("Please select an Account"))
+
 	account_type = frappe.db.get_value("Account", second_account, "account_type")
 	if account_type in ["Receivable", "Payable"]:
 		if not (party_type and party):
@@ -243,13 +249,36 @@ def create_journal_entry_bts(
 	# if second account is of foreign currency, convert and set debit and credit fields.
 	if second_account_currency != company_default_currency:
 		exc_rate = get_exchange_rate(second_account_currency, company_default_currency, posting_date)
+		if not exc_rate:
+			if frappe.get_single_value("Currency Exchange Settings", "disabled"):
+				frappe.throw(
+					_(
+						"No exchange rate found for {0} to {1} on {2}. Create a Currency Exchange record, or enable live rates in Currency Exchange Settings."
+					).format(
+						second_account_currency,
+						company_default_currency,
+						frappe.utils.formatdate(posting_date),
+					)
+				)
+			# get_exchange_rate has already shown that the live rate could not be fetched
+			raise frappe.ValidationError
+
+		precision = frappe.get_precision(
+			"Journal Entry Account", "credit_in_account_currency", second_account_currency
+		)
+		credit = flt(deposit_in_company_currency / exc_rate, precision)
+		debit = flt(withdrawal_in_company_currency / exc_rate, precision)
+		if credit or debit:
+			# Journal Entry recalculates the base amount, so use the rate that gives back the bank amount
+			exc_rate = (deposit_in_company_currency + withdrawal_in_company_currency) / (credit + debit)
+
 		second_account_dict.update(
 			{
 				"exchange_rate": exc_rate,
 				"credit": deposit_in_company_currency,
 				"debit": withdrawal_in_company_currency,
-				"credit_in_account_currency": flt(deposit_in_company_currency / exc_rate) or 0,
-				"debit_in_account_currency": flt(withdrawal_in_company_currency / exc_rate) or 0,
+				"credit_in_account_currency": credit,
+				"debit_in_account_currency": debit,
 			}
 		)
 	else:
@@ -326,7 +355,7 @@ def create_journal_entry_bts(
 	return _reconcile_vouchers(bank_transaction_name, vouchers, is_new_voucher=True)
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def create_payment_entry_bts(
 	bank_transaction_name: str | int,
 	reference_number: str | int | None = None,
@@ -353,7 +382,7 @@ def create_payment_entry_bts(
 	bank_transaction = frappe.db.get_values(
 		"Bank Transaction",
 		bank_transaction_name,
-		fieldname=["name", "unallocated_amount", "deposit", "bank_account", "currency"],
+		fieldname=["name", "unallocated_amount", "deposit", "bank_account"],
 		as_dict=True,
 	)[0]
 
@@ -363,13 +392,7 @@ def create_payment_entry_bts(
 	company = frappe.get_cached_value("Account", bank_account, "company")
 	party_account = get_party_account(party_type, party, company)
 
-	bank_currency = bank_transaction.currency
-	party_currency = frappe.get_cached_value("Account", party_account, "account_currency")
-
-	exc_rate = get_exchange_rate(bank_currency, party_currency, posting_date)
-
 	amt_in_bank_acc_currency = bank_transaction.unallocated_amount
-	amount_in_party_currency = bank_transaction.unallocated_amount * exc_rate
 
 	pe = frappe.new_doc("Payment Entry")
 	pe.payment_type = payment_type
@@ -381,13 +404,12 @@ def create_payment_entry_bts(
 	pe.posting_date = posting_date
 	pe.paid_from = party_account if payment_type == "Receive" else bank_account
 	pe.paid_to = party_account if payment_type == "Pay" else bank_account
-	pe.paid_from_account_currency = party_currency if payment_type == "Receive" else bank_currency
-	pe.paid_to_account_currency = party_currency if payment_type == "Pay" else bank_currency
-	pe.paid_amount = amount_in_party_currency if payment_type == "Receive" else amt_in_bank_acc_currency
-	pe.received_amount = amount_in_party_currency if payment_type == "Pay" else amt_in_bank_acc_currency
+	pe.paid_amount = amt_in_bank_acc_currency if payment_type == "Pay" else 0
+	pe.received_amount = amt_in_bank_acc_currency if payment_type == "Receive" else 0
 	pe.mode_of_payment = mode_of_payment
 	pe.project = project
 	pe.cost_center = cost_center
+	set_multi_currency_amounts(pe)
 
 	if company_bank_account:
 		pe.bank_account = company_bank_account
@@ -448,7 +470,7 @@ def get_older_unreconciled_transactions(bank_account: str, from_date: str | date
 	return {"count": 0, "oldest_date": None}
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def update_clearance_date(
 	payment_document: str, payment_entry: str | int, account: str, clearance_date: str | date | None
 ):
@@ -472,10 +494,14 @@ def update_clearance_date(
 	if not payment_entry or not frappe.has_permission(payment_document, "write", doc=payment_entry):
 		_refuse()
 
+	frappe.get_doc("Account", account).check_permission("read")
+	voucher = frappe.get_doc(payment_document, payment_entry)
+	validate_clearance_date(voucher, clearance_date, account)
+
 	if payment_document == "Sales Invoice":
 		frappe.db.set_value(
 			"Sales Invoice Payment",
-			{"parent": payment_entry, "account": account, "amount": [">", 0]},
+			{"parent": payment_entry, "account": account, "amount": ["!=", 0]},
 			"clearance_date",
 			clearance_date,
 		)
@@ -484,15 +510,28 @@ def update_clearance_date(
 		frappe.db.set_value(payment_document, payment_entry, "clearance_date", clearance_date)
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def clear_clearing_date(voucher_type: str, voucher_name: str | int):
 	"""
 	Clear the clearing date of a voucher
 	"""
-	# using db_set to trigger notification
-	payment_entry = frappe.get_doc(voucher_type, voucher_name)
+	frappe.has_permission("Bank Clearance", ptype="write", throw=True)
+	if voucher_type not in get_doctypes_for_bank_reconciliation():
+		frappe.throw(
+			_("{0} is not a voucher this tool can clear").format(voucher_type), title=_("Invalid Voucher")
+		)
 
-	if payment_entry.has_permission("write"):
+	payment_entry = frappe.get_doc(voucher_type, voucher_name)
+	validate_clearance_date(payment_entry, None, None)
+
+	if voucher_type == "Sales Invoice":
+		frappe.db.set_value(
+			"Sales Invoice Payment",
+			{"parent": voucher_name, "amount": ["!=", 0]},
+			"clearance_date",
+			None,
+		)
+	else:
 		payment_entry.db_set("clearance_date", None)
 
 
@@ -548,7 +587,7 @@ def create_bulk_internal_transfer(bank_transaction_names: list[str | int], bank_
 	return output
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def create_internal_transfer(
 	bank_transaction_name: str | int,
 	posting_date: str | date,
@@ -1079,7 +1118,7 @@ def search_for_transfer_transaction(transaction_id: str | int):
 	return None
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def auto_reconcile_vouchers(
 	bank_account: str,
 	from_date: str | date | None = None,
@@ -1195,7 +1234,7 @@ def get_auto_reconcile_message(partially_reconciled, reconciled):
 	return alert_message, indicator
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def reconcile_vouchers(bank_transaction_name: str | int, vouchers: str, is_new_voucher: bool = False):
 	# updated clear date of all the vouchers based on the bank transaction
 	bank_transaction_name = cstr(bank_transaction_name)
@@ -1252,7 +1291,7 @@ def get_linked_payments(
 		"Bank Transaction", "read", doc=bank_transaction_name
 	):
 		_refuse()
-	return _get_linked_payments(
+	vouchers = _get_linked_payments(
 		bank_transaction_name,
 		document_types,
 		from_date,
@@ -1261,6 +1300,12 @@ def get_linked_payments(
 		from_reference_date,
 		to_reference_date,
 	)
+	# matching queries skip permissions, so drop the vouchers the user may not read
+	return [
+		voucher
+		for voucher in vouchers
+		if voucher.get("doctype") and _is_permitted(voucher["doctype"], voucher.get("name"), "read")
+	]
 
 
 def _get_linked_payments(
@@ -1363,6 +1408,7 @@ def check_matching(
 	from_reference_date=None,
 	to_reference_date=None,
 ):
+	document_types = document_types or []
 	exact_match = True if "exact_match" in document_types else False
 
 	common_filters = frappe._dict(

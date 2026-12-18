@@ -69,11 +69,15 @@ frappe.query_reports["Dimension-wise Accounts Balance Report"] = {
 };
 
 function get_accounting_dimension_options() {
-	let options = ["Cost Center", "Project", "Department", "Territory", "Sales Person"];
-	frappe.db.get_list("Accounting Dimension", { fields: ["document_type"], filters: { disabled: 0 } }).then((res) => {
-		res.forEach((dimension) => {
-			if (!options.includes(dimension.document_type)) options.push(dimension.document_type);
-		});
+	const can_access = (doctype) => frappe.model.can_read(doctype) || frappe.model.can_select(doctype);
+	const options = ["Cost Center", "Project", "Department", "Territory", "Sales Person"].filter(can_access);
+	frappe.xcall(
+		"erpnext.accounts.doctype.accounting_dimension.accounting_dimension.get_dimensions_for_user",
+		{}, "GET"
+	).then(([dimensions]) => {
+		for (const { document_type } of dimensions) {
+			if (can_access(document_type) && !options.includes(document_type)) options.push(document_type);
+		}
 	});
 	return options;
 }

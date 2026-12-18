@@ -159,7 +159,7 @@ erpnext.PartyOverview = class PartyOverview {
 		const token = (this.company_seq = (this.company_seq || 0) + 1);
 		this.companies_ready = false;
 		this.companies_request = frappe
-			.xcall(`${this.method_path}.get_${this.party_key}_companies`, { [this.party_key]: party }, "GET")
+			.xcall(`${this.method_path}.get_${this.party_key}_companies`, { [this.party_key]: party }, "QUERY")
 			.then((companies) => {
 				if (party !== this.party || token !== this.company_seq) return;
 				if (!companies.length) {

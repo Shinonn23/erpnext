@@ -19,7 +19,7 @@ class AccountingDimensionFilter(Document):
 		from erpnext.accounts.doctype.allowed_dimension.allowed_dimension import AllowedDimension
 		from erpnext.accounts.doctype.applicable_on_account.applicable_on_account import ApplicableOnAccount
 
-		accounting_dimension: DF.Literal[None]
+		accounting_dimension: DF.Literal["", "Cost Center", "Project"]
 		accounts: DF.Table[ApplicableOnAccount]
 		allow_or_restrict: DF.Literal["Allow", "Restrict"]
 		apply_restriction_on_values: DF.Check
@@ -97,6 +97,13 @@ def get_dimension_filter_map():
 			f.is_mandatory,
 		)
 	return dimension_filter_map
+
+
+def get_dimension_label(meta, fieldname):
+	"""Translated label of the dimension field, or the unscrubbed fieldname when the field no longer exists."""
+	if meta.has_field(fieldname):
+		return meta.get_translated_label(fieldname)
+	return frappe.unscrub(fieldname)
 
 
 def build_map(map_object, dimension, account, filter_value, allow_or_restrict, is_mandatory):

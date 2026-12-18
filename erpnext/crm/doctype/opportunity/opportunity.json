@@ -64,6 +64,7 @@
   "lost_detail_section",
   "lost_reasons",
   "order_lost_reason",
+  "lost_on",
   "column_break_56",
   "competitors",
   "contact_info",
@@ -186,6 +187,14 @@
    "fieldname": "order_lost_reason",
    "fieldtype": "Small Text",
    "label": "Detailed Reason",
+   "no_copy": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "lost_on",
+   "fieldtype": "Date",
+   "hidden": 1,
+   "label": "Lost On",
    "no_copy": 1,
    "read_only": 1
   },

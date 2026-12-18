@@ -3,6 +3,8 @@
 
 frappe.ui.form.on("Job Card", {
 	setup(frm) {
+		$(frm.wrapper).on("dirty", () => frm.events.keep_one_primary_button(frm));
+
 		frm.set_query("operation", () => ({
 			query: "erpnext.manufacturing.doctype.job_card.job_card.get_operations",
 			filters: { work_order: frm.doc.work_order },
@@ -183,13 +185,14 @@ frappe.ui.form.on("Job Card", {
 			},
 		}));
 
-		frm.trigger("toggle_operation_number");
-
 		const is_timer_running = frm.events.setup_job_action_buttons(frm, has_items);
 
 		if (!is_timer_running) {
 			frm.trigger("setup_stock_entry");
 		}
+
+		frm.events.hold_submit_until_job_is_done(frm, has_items);
+		frm.events.keep_one_primary_button(frm);
 
 		frm.trigger("setup_quality_inspection");
 
@@ -220,7 +223,7 @@ frappe.ui.form.on("Job Card", {
 		const excess_transfer_allowed = doc.__onload.job_card_excess_transfer;
 		const to_transfer =
 			has_items && doc.items.some((row) => flt(row.transferred_qty) < flt(row.required_qty));
-		const to_request = to_transfer;
+		const to_request = to_transfer && flt(doc.requested_qty) < flt(doc.for_quantity);
 
 		if (has_items && (to_request || excess_transfer_allowed)) {
 			frm.add_custom_button(
@@ -238,6 +241,150 @@ frappe.ui.form.on("Job Card", {
 				"Stock Entry"
 			);
 		}
+
+		const to_return =
+			doc.docstatus === 0 &&
+			has_items &&
+			doc.items.some((row) => flt(row.transferred_qty) > flt(row.consumed_qty));
+
+		if (to_return) {
+			frm.add_custom_button(
+				__("Return Components"),
+				() => frm.trigger("make_stock_return_entry"),
+				__("Create")
+			);
+		}
+	},
+
+	keep_one_primary_button(frm) {
+		const dashboard = $(frm.fields_dict["job_card_dashboard"].wrapper);
+		const has_primary = !!dashboard.find(".btn-primary").length;
+		frappe.ui.button
+			.dress(frm.page.btn_primary, { variant: has_primary ? "subtle" : "solid" })
+			.toggleClass("btn-primary", !has_primary);
+	},
+
+	hold_submit_until_job_is_done(frm, has_items) {
+		if (frm.doc.docstatus !== 0 || frm.is_new() || frm.is_dirty()) return;
+
+		const steps = frm.events.get_job_steps(frm, has_items);
+		if (steps.slice(0, -1).some((step) => !step.done)) {
+			frm.page.clear_primary_action();
+			frm.dashboard.clear_headline();
+		}
+	},
+
+	get_job_steps(frm, has_items) {
+		const { doc } = frm;
+		const needs_move = has_items && !doc.skip_material_transfer && !doc.is_corrective_job_card;
+		const steps = [];
+
+		if (needs_move) {
+			steps.push({
+				label: __("Move Materials"),
+				done: !doc.items.some((row) => flt(row.transferred_qty) < flt(row.required_qty)),
+			});
+		}
+
+		steps.push(
+			{ label: __("Start Job"), done: !!doc.time_logs?.length },
+			{ label: __("Complete Job"), done: frm.events.is_job_done(frm) },
+			{ label: __("Submit"), done: false }
+		);
+
+		return steps;
+	},
+
+	is_job_done(frm) {
+		const { doc } = frm;
+		const last_log = doc.time_logs?.[doc.time_logs.length - 1];
+		const qty_precision = precision("for_quantity", doc);
+		const accounted_qty = flt(doc.total_completed_qty) + flt(doc.process_loss_qty) + flt(doc.pending_qty);
+		const needs_end_time = !!doc.__onload?.enforce_time_logs;
+
+		const qty_done =
+			!flt(doc.for_quantity) ||
+			flt(accounted_qty, qty_precision) >= flt(doc.for_quantity, qty_precision);
+
+		return !!last_log && (!needs_end_time || !!last_log.to_time) && qty_done;
+	},
+
+	get_job_steps_html(frm, has_items) {
+		const steps = frm.events.get_job_steps(frm, has_items);
+		const current = steps.find((step) => !step.done);
+
+		const pills = steps
+			.map((step, idx) => {
+				const color = step.done ? "green" : step === current ? "blue" : "gray";
+				const mark = step.done ? "✓" : `${idx + 1}.`;
+				return `<span class="indicator-pill no-indicator-dot ${color}" style="flex-shrink:0;">${mark} ${step.label}</span>`;
+			})
+			.join(`<span class="text-muted" style="flex-shrink:0;">›</span>`);
+
+		return `<div style="display:flex;align-items:center;gap:6px;overflow-x:auto;margin-bottom:16px;">${pills}</div>`;
+	},
+
+	move_materials(frm) {
+		frm.call({ method: "get_material_shortages", doc: frm.doc, freeze: true }).then(({ message }) => {
+			if (!message?.length) {
+				frm.trigger("make_stock_entry");
+				return;
+			}
+
+			frm.events.show_shortage_dialog(frm, message);
+		});
+	},
+
+	show_shortage_dialog(frm, shortages) {
+		const escape = frappe.utils.escape_html;
+		const qty_precision = precision("for_quantity", frm.doc);
+		const qty = (value, uom) => `${format_number(value, null, qty_precision)} ${escape(uom || "")}`;
+		const rows = shortages
+			.map(
+				(row) => `<tr>
+					<td class="ellipsis">${escape(row.item_code)}</td>
+					<td class="ellipsis">${escape(row.warehouse)}</td>
+					<td class="text-right">${qty(row.qty_to_move, row.uom)}</td>
+					<td class="text-right">${qty(row.available_qty, row.uom)}</td>
+					<td class="text-right text-danger">${qty(row.shortage_qty, row.uom)}</td>
+				</tr>`
+			)
+			.join("");
+
+		const dialog = new frappe.ui.Dialog({
+			title: __("Not Enough Stock"),
+			size: "large",
+			fields: [
+				{
+					fieldtype: "HTML",
+					fieldname: "shortages",
+					options: `<p>${__(
+						"These raw materials are short in their source warehouse, so the transfer cannot be submitted yet."
+					)}</p>
+						<table class="table table-bordered" style="table-layout:fixed;">
+							<thead><tr>
+								<th>${__("Item")}</th>
+								<th>${__("Source Warehouse")}</th>
+								<th class="text-right">${__("To Move")}</th>
+								<th class="text-right">${__("In Stock")}</th>
+								<th class="text-right">${__("Short")}</th>
+							</tr></thead>
+							<tbody>${rows}</tbody>
+						</table>`,
+				},
+			],
+			primary_action_label: __("Request Missing Materials"),
+			primary_action() {
+				dialog.hide();
+				frm.events.make_material_request(frm, true);
+			},
+			secondary_action_label: __("Continue to Transfer"),
+			secondary_action() {
+				dialog.hide();
+				frm.trigger("make_stock_entry");
+			},
+		});
+		dialog.show();
 	},
 
 	// Renders the dashboard widget (info + timer + action buttons) into job_card_dashboard wrapper.
@@ -247,7 +394,11 @@ frappe.ui.form.on("Job Card", {
 	},
 
 	complete_job_card(frm) {
-		let pending_qty = frm.doc.for_quantity - frm.doc.total_completed_qty;
+		const qty_precision = precision("for_quantity", frm.doc);
+		let pending_qty = flt(
+			frm.doc.for_quantity - frm.doc.total_completed_qty - frm.doc.process_loss_qty,
+			qty_precision
+		);
 		if (frm.doc.pending_qty > 0) {
 			pending_qty = frm.doc.pending_qty;
 		}
@@ -266,7 +417,7 @@ frappe.ui.form.on("Job Card", {
 					const for_quantity = dialog.get_value("for_quantity");
 					const completed_qty = get_completable_qty(frm, for_quantity);
 					dialog.set_value("completed_qty", completed_qty);
-					dialog.set_value("pending_qty", for_quantity - completed_qty);
+					dialog.set_value("pending_qty", flt(for_quantity - completed_qty, qty_precision));
 					dialog.set_value("process_loss_qty", 0);
 				},
 			},
@@ -277,14 +428,18 @@ frappe.ui.form.on("Job Card", {
 				default: completed_qty,
 				change() {
 					const dialog = frm.job_completion_dialog;
-					const remaining =
+					const remaining = flt(
 						dialog.get_value("for_quantity") -
-						dialog.get_value("completed_qty") -
-						dialog.get_value("process_loss_qty");
+							dialog.get_value("completed_qty") -
+							dialog.get_value("process_loss_qty"),
+						qty_precision
+					);
 
 					if (remaining < 0) {
-						const max_completed_qty =
-							flt(dialog.get_value("for_quantity")) - flt(dialog.get_value("process_loss_qty"));
+						const max_completed_qty = flt(
+							dialog.get_value("for_quantity") - dialog.get_value("process_loss_qty"),
+							qty_precision
+						);
 						dialog.set_value("completed_qty", max_completed_qty);
 						frappe.throw(
 							__("Completed Quantity cannot be greater than {0}", [
@@ -302,22 +457,26 @@ frappe.ui.form.on("Job Card", {
 				fieldtype: "Float",
 				label: __("Pending Quantity"),
 				fieldname: "pending_qty",
-				default: pending_qty - completed_qty,
+				default: flt(pending_qty - completed_qty, qty_precision),
 				description: __("Qty left for a later cycle or for another job card."),
 				change() {
 					const dialog = frm.job_completion_dialog;
-					const process_loss_qty =
+					const process_loss_qty = flt(
 						dialog.get_value("for_quantity") -
-						dialog.get_value("completed_qty") -
-						dialog.get_value("pending_qty");
+							dialog.get_value("completed_qty") -
+							dialog.get_value("pending_qty"),
+						qty_precision
+					);
 
 					if (process_loss_qty < 0) {
 						dialog.set_value("pending_qty", 0);
 						frappe.throw(
 							__("Pending Quantity cannot be greater than {0}", [
 								get_qty_with_uom(
-									flt(dialog.get_value("for_quantity")) -
-										flt(dialog.get_value("completed_qty")),
+									flt(
+										dialog.get_value("for_quantity") - dialog.get_value("completed_qty"),
+										qty_precision
+									),
 									frm.doc.stock_uom
 								),
 							])
@@ -336,18 +495,22 @@ frappe.ui.form.on("Job Card", {
 				description: __("Qty scrapped in this cycle, nobody will produce it."),
 				onchange() {
 					const dialog = frm.job_completion_dialog;
-					const remaining =
+					const remaining = flt(
 						dialog.get_value("for_quantity") -
-						dialog.get_value("completed_qty") -
-						dialog.get_value("process_loss_qty");
+							dialog.get_value("completed_qty") -
+							dialog.get_value("process_loss_qty"),
+						qty_precision
+					);
 
 					if (remaining < 0) {
 						dialog.set_value("process_loss_qty", 0);
 						frappe.throw(
 							__("Process Loss Quantity cannot be greater than {0}", [
 								get_qty_with_uom(
-									flt(dialog.get_value("for_quantity")) -
-										flt(dialog.get_value("completed_qty")),
+									flt(
+										dialog.get_value("for_quantity") - dialog.get_value("completed_qty"),
+										qty_precision
+									),
 									frm.doc.stock_uom
 								),
 							])
@@ -371,9 +534,13 @@ frappe.ui.form.on("Job Card", {
 				fieldname: "sub_operation",
 				options: "Operation",
 				get_query() {
-					const non_completed = frm.doc.sub_operations.filter((d) => d.status === "Pending");
+					const target_qty = flt(
+						frm.doc.for_quantity - frm.doc.process_loss_qty,
+						precision("for_quantity", frm.doc)
+					);
+					const pending = frm.doc.sub_operations.filter((d) => flt(d.completed_qty) < target_qty);
 					return {
-						filters: { name: ["in", non_completed.map((d) => d.sub_operation)] },
+						filters: { name: ["in", pending.map((d) => d.sub_operation)] },
 					};
 				},
 				reqd: 1,
@@ -391,7 +558,7 @@ frappe.ui.form.on("Job Card", {
 				fieldtype: "Datetime",
 				label: __("End Time"),
 				fieldname: "end_time",
-				default: frappe.datetime.now_datetime(),
+				default: frappe.datetime.system_datetime(),
 			});
 		}
 
@@ -519,45 +686,47 @@ frappe.ui.form.on("Job Card", {
 	},
 
 	operation(frm) {
-		frm.trigger("toggle_operation_number");
-
-		if (frm.doc.operation && frm.doc.work_order) {
-			frappe.call({
-				method: "erpnext.manufacturing.doctype.job_card.job_card.get_operation_details",
-				args: {
-					work_order: frm.doc.work_order,
-					operation: frm.doc.operation,
-				},
-				callback(r) {
-					if (!r.message) return;
-
-					if (r.message.length == 1) {
-						frm.set_value("operation_id", r.message[0].name);
-					} else {
-						const args = r.message.map((row) => ({ label: row.idx, value: row.name }));
-						const description = __("Operation {0} added multiple times in the work order {1}", [
-							frm.doc.operation,
-							frm.doc.work_order,
-						]);
-						frm.set_df_property("operation_row_number", "options", args);
-						frm.set_df_property("operation_row_number", "description", description);
-					}
-
-					frm.trigger("toggle_operation_number");
-				},
-			});
+		if (frm.doc.operation_id) {
+			frm.set_value("operation_id", "");
 		}
-	},
 
-	operation_row_number(frm) {
-		if (frm.doc.operation_row_number) {
-			frm.set_value("operation_id", frm.doc.operation_row_number);
-		}
-	},
+		if (!frm.doc.operation || !frm.doc.work_order) return;
 
-	toggle_operation_number(frm) {
-		frm.toggle_display("operation_row_number", !frm.doc.operation_id && frm.doc.operation);
-		frm.toggle_reqd("operation_row_number", !frm.doc.operation_id && frm.doc.operation);
+		const { operation, work_order } = frm.doc;
+		const is_current = () => frm.doc.operation === operation && frm.doc.work_order === work_order;
+
+		frappe.call({
+			method: "erpnext.manufacturing.doctype.job_card.job_card.get_operation_details",
+			type: "GET",
+			args: { work_order, operation },
+			callback(r) {
+				if (!is_current() || !r.message || !r.message.length) return;
+
+				if (r.message.length == 1) {
+					frm.set_value("operation_id", r.message[0].name);
+				} else {
+					frappe.prompt(
+						{
+							fieldname: "operation_row",
+							fieldtype: "Select",
+							label: __("Operation Row"),
+							options: r.message.map((row) => ({ label: row.idx, value: row.name })),
+							reqd: 1,
+							description: __("Operation {0} is added multiple times in the work order {1}", [
+								operation,
+								work_order,
+							]),
+						},
+						(values) => {
+							if (is_current()) {
+								frm.set_value("operation_id", values.operation_row);
+							}
+						},
+						__("Select Operation Row")
+					);
+				}
+			},
+		});
 	},
 
 	make_time_log(frm, args) {
@@ -605,7 +774,11 @@ frappe.ui.form.on("Job Card", {
 		const { time_logs, status } = doc;
 
 		// ── Determine which action buttons to show ────────────────────────
-		const has_remaining_qty = doc.for_quantity + doc.process_loss_qty > doc.total_completed_qty;
+		const accounted_qty = flt(
+			doc.total_completed_qty + doc.process_loss_qty,
+			precision("for_quantity", doc)
+		);
+		const has_remaining_qty = doc.for_quantity > accounted_qty;
 		const pending_transfer =
 			has_items && doc.items.some((row) => flt(row.transferred_qty) < flt(row.required_qty));
 		const materials_ready = doc.skip_material_transfer || doc.is_corrective_job_card || !pending_transfer;
@@ -676,7 +849,10 @@ frappe.ui.form.on("Job Card", {
 			check: { d: '<polyline points="20 6 9 17 4 12"/>', sw: 3 },
 		};
 
+		const show_move = has_remaining_qty && !materials_ready;
+
 		const buttons_html = [
+			show_move && btn("btn-primary jcd-btn-move", "truck", __("Move Materials")),
 			show_start && btn("btn-primary jcd-btn-start", "play", __("Start Job")),
 			show_resume && btn("btn-primary jcd-btn-resume", "play", __("Resume Job")),
 			show_pause && btn("btn-default jcd-btn-pause", "pause", __("Pause Job")),
@@ -690,6 +866,7 @@ frappe.ui.form.on("Job Card", {
 			<div class="job-card-dashboard-widget"
 				style="border:1px solid var(--border-color);border-radius:var(--border-radius-lg,8px);
 					background:var(--card-bg,#fff);padding:16px 20px;margin-bottom:16px;">
+				${frm.events.get_job_steps_html(frm, has_items)}
 				<div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;">
 					<div>
 						<div style="font-size:10px;color:var(--text-muted);font-weight:600;
@@ -712,6 +889,10 @@ frappe.ui.form.on("Job Card", {
 			</div>`);
 
 		// ── Wire up button click handlers ─────────────────────────────────
+		if (show_move) {
+			wrapper.find(".jcd-btn-move").on("click", () => frm.events.move_materials(frm));
+		}
+
 		if (show_start) {
 			wrapper.find(".jcd-btn-start").on("click", () => {
 				const has_no_employee = !frm.doc.employee || !frm.doc.employee.length;
@@ -728,11 +909,11 @@ frappe.ui.form.on("Job Card", {
 							reqd: 1,
 							filters: { status: "Active" },
 						},
-						(d) => frm.events.start_timer(frm, frappe.datetime.now_datetime(), d.employees),
+						(d) => frm.events.start_timer(frm, frappe.datetime.system_datetime(), d.employees),
 						__("Assign Job to Employee")
 					);
 				} else {
-					frm.events.start_timer(frm, frappe.datetime.now_datetime(), frm.doc.employee);
+					frm.events.start_timer(frm, frappe.datetime.system_datetime(), frm.doc.employee);
 				}
 			});
 		}
@@ -742,7 +923,7 @@ frappe.ui.form.on("Job Card", {
 				frm.call({
 					method: "resume_job",
 					doc: frm.doc,
-					args: { start_time: frappe.datetime.now_datetime() },
+					args: { start_time: frappe.datetime.system_datetime() },
 					callback() {
 						frm.reload_doc();
 					},
@@ -755,7 +936,7 @@ frappe.ui.form.on("Job Card", {
 				frm.call({
 					method: "pause_job",
 					doc: frm.doc,
-					args: { end_time: frappe.datetime.now_datetime() },
+					args: { end_time: frappe.datetime.system_datetime() },
 					callback() {
 						frm.reload_doc();
 					},
@@ -779,14 +960,11 @@ frappe.ui.form.on("Job Card", {
 			timer_el.text(`${pad(h)}:${pad(m)}:${pad(s)}`);
 		};
 
-		let current_increment = frm.events.get_current_time(frm);
-		update_stopwatch(current_increment);
+		const tick = () => update_stopwatch(frm.events.get_current_time(frm));
+		tick();
 
 		if (is_actively_running) {
-			frm._jcd_timer_interval = setInterval(() => {
-				current_increment += 1;
-				update_stopwatch(current_increment);
-			}, 1000);
+			frm._jcd_timer_interval = setInterval(tick, 1000);
 		}
 
 		// Demote Submit to btn-default when an action button is already primary.
@@ -801,20 +979,30 @@ frappe.ui.form.on("Job Card", {
 	},
 
 	get_current_time(frm) {
-		let current_time = 0;
+		// union of the intervals, so parallel operators count once; UTC gives wall-clock diffs, as on the server
+		const now = frappe.datetime.system_datetime();
+		const intervals = frm.doc.time_logs
+			.filter((d) => d.from_time)
+			.map((d) => [moment.utc(d.from_time), moment.utc(d.to_time || now)])
+			.sort((a, b) => a[0] - b[0]);
 
-		frm.doc.time_logs.forEach((d) => {
-			if (d.to_time) {
-				if (d.time_in_mins) {
-					current_time += flt(d.time_in_mins, 2) * 60;
-				} else {
-					current_time += get_seconds_diff(d.to_time, d.from_time);
-				}
-			} else {
-				current_time += get_seconds_diff(frappe.datetime.now_datetime(), d.from_time);
+		let current_time = 0;
+		let current_start = null;
+		let current_end = null;
+		intervals.forEach(([start, end]) => {
+			if (current_end && start <= current_end) {
+				current_end = moment.max(current_end, end);
+				return;
 			}
+			if (current_end) {
+				current_time += current_end.diff(current_start, "seconds", true);
+			}
+			[current_start, current_end] = [start, end];
 		});
 
+		if (current_end) {
+			current_time += current_end.diff(current_start, "seconds", true);
+		}
 		return current_time;
 	},
 
@@ -827,7 +1015,6 @@ frappe.ui.form.on("Job Card", {
 	},
 
 	for_quantity(frm) {
-		frm.doc.items = [];
 		frm.call({
 			method: "get_required_items",
 			doc: frm.doc,
@@ -837,10 +1024,11 @@ frappe.ui.form.on("Job Card", {
 		});
 	},
 
-	make_material_request(frm) {
+	make_material_request(frm, only_shortage = false) {
 		frappe.model.open_mapped_doc({
 			method: "erpnext.manufacturing.doctype.job_card.job_card.make_material_request",
 			frm: frm,
+			args: only_shortage === true ? { only_shortage: 1 } : null,
 			run_link_triggers: true,
 		});
 	},
@@ -850,6 +1038,18 @@ frappe.ui.form.on("Job Card", {
 			method: "erpnext.manufacturing.doctype.job_card.job_card.make_stock_entry",
 			frm: frm,
 			run_link_triggers: true,
+		});
+	},
+
+	make_stock_return_entry(frm) {
+		frappe.call({
+			method: "erpnext.manufacturing.doctype.job_card.job_card.make_stock_return_entry",
+			args: { job_card: frm.doc.name },
+			callback(r) {
+				if (r.exc) return;
+				const doc = frappe.model.sync(r.message)[0];
+				frappe.set_route("Form", doc.doctype, doc.name);
+			},
 		});
 	},
 

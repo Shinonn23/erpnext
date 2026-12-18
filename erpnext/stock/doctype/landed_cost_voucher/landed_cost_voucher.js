@@ -198,6 +198,7 @@ frappe.ui.form.on("Landed Cost Purchase Receipt", {
 		var d = locals[cdt][cdn];
 		if (d.receipt_document) {
 			frappe.call({
+				type: "QUERY",
 				method: "get_receipt_document_details",
 				doc: frm.doc,
 				args: {
@@ -220,6 +221,7 @@ frappe.ui.form.on("Landed Cost Vendor Invoice", {
 		var d = locals[cdt][cdn];
 		if (d.vendor_invoice) {
 			frappe.call({
+				type: "QUERY",
 				method: "get_vendor_invoice_amount",
 				doc: frm.doc,
 				args: {

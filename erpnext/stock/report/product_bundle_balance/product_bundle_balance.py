@@ -2,12 +2,16 @@
 # License: GNU General Public License v3. See license.txt
 
 
+import math
+from decimal import Decimal
+
 import frappe
 from frappe import _
 from frappe.query_builder.functions import IfNull, Max
 from frappe.utils import flt
 from pypika.terms import ExistsCriterion
 
+from erpnext.stock.doctype.packed_item.packed_item import get_component_conversion_factor
 from erpnext.stock.report.stock_ledger.stock_ledger import get_item_group_condition
 from erpnext.stock.report.storage_location_utils import (
 	add_location_column,
@@ -31,6 +35,10 @@ def execute(filters=None):
 		required_items = pb_details[parent_item]
 		warehouse_company_map = {}
 		for child_item in required_items:
+			# in stock UOM; round off float noise (0.1 * 12 is 1.2000000000000002)
+			child_item.stock_qty = flt(
+				flt(child_item.qty) * get_component_conversion_factor(child_item, child_item.stock_uom), 9
+			)
 			child_item_balance = stock_balance.get(child_item.item_code, frappe._dict())
 			for warehouse, sle in child_item_balance.items():
 				if flt(sle.qty_after_transaction) > 0:
@@ -68,10 +76,16 @@ def execute(filters=None):
 					"storage_location": location or None,
 					"uom": child_item_detail.uom,
 					"actual_qty": flt(child_item_balance.qty_after_transaction),
-					"minimum_qty": flt(child_item_detail.qty),
+					"minimum_qty": child_item_detail.stock_qty,
 					"company": company,
 				}
-				child_row["bundle_qty"] = child_row["actual_qty"] // child_row["minimum_qty"]
+				# divide as decimals, 1.2 / 0.4 is 2.9999999999999996 in floats
+				child_row["bundle_qty"] = max(
+					0,
+					math.floor(
+						Decimal(str(child_row["actual_qty"])) / Decimal(str(child_row["minimum_qty"]))
+					),
+				)
 				child_rows.append(child_row)
 
 			min_bundle_qty = min(map(lambda d: d["bundle_qty"], child_rows))
@@ -244,6 +258,7 @@ def get_stock_ledger_entries(filters, items):
 		)
 		.select(sle.item_code, sle.warehouse, sle.qty_after_transaction, sle.company)
 		.where(sle.is_cancelled == 0)
+		.orderby(sle.creation)
 	)
 
 	if filters.get("warehouse"):
@@ -264,8 +279,8 @@ def get_stock_ledger_entries(filters, items):
 	if filters.get("company"):
 		query = query.where(sle.company == filters.get("company"))
 
-	if filters.get("data"):
-		query = query.where(sle.posting_date <= filters.get("data"))
+	if filters.get("date"):
+		query = query.where(sle.posting_date <= filters.get("date"))
 
 	return query.run(as_dict=True)
 
@@ -298,7 +313,7 @@ def get_item_wise_max_posting_datetime(filters, items):
 	if filters.get("company"):
 		query = query.where(sle.company == filters.get("company"))
 
-	if filters.get("data"):
-		query = query.where(sle.posting_date <= filters.get("data"))
+	if filters.get("date"):
+		query = query.where(sle.posting_date <= filters.get("date"))
 
 	return query

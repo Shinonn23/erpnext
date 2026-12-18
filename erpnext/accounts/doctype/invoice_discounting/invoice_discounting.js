@@ -134,12 +134,12 @@ frappe.ui.form.on("Invoice Discounting", {
 					fieldtype: "Currency",
 				},
 			],
-			primary_action: function () {
-				var data = d.get_values();
+			primary_action: function (data) {
 				data.company = frm.doc.company;
 
 				frappe.call({
 					method: "erpnext.accounts.doctype.invoice_discounting.invoice_discounting.get_invoices",
+					type: "QUERY",
 					args: {
 						filters: data,
 					},

@@ -146,6 +146,27 @@ frappe.ui.form.on("BOM", {
 				title: __("Mandatory"),
 			});
 		}
+
+		frm.events.set_default_last_step(frm);
+	},
+
+	set_default_last_step(frm) {
+		const steps = frm.doc.operations || [];
+		if (!frm.doc.track_semi_finished_goods || !steps.length) return;
+
+		if (!steps.some((row) => row.is_final_finished_good)) {
+			const makes_bom_item = steps.filter((row) => row.finished_good === frm.doc.item);
+			const last_step = steps[steps.length - 1];
+			if (makes_bom_item.length === 1) {
+				makes_bom_item[0].is_final_finished_good = 1;
+			} else if (!makes_bom_item.length && !last_step.finished_good) {
+				last_step.is_final_finished_good = 1;
+			}
+		}
+
+		steps
+			.filter((row) => row.is_final_finished_good && !row.finished_good)
+			.forEach((row) => (row.finished_good = frm.doc.item));
 	},
 
 	set_company_filters: function (frm, fieldname) {
@@ -195,6 +216,71 @@ frappe.ui.form.on("BOM", {
 		});
 
 		frm.fields_dict["operations"].grid.reset_grid();
+		frm.events.render_stage_summary(frm);
+	},
+
+	render_stage_summary(frm) {
+		const wrapper = frm.get_field("stage_summary")?.$wrapper;
+		if (!wrapper) return;
+
+		wrapper.empty();
+		if (!frm.doc.track_semi_finished_goods || !frm.doc.operations?.length) return;
+
+		const can_add = !frm.is_new() && frm.doc.docstatus === 0;
+		const rows = frm.doc.operations.map((row) => frm.events.get_stage_summary_row(frm, row, can_add));
+
+		wrapper.html(`
+			<div style="border:1px solid var(--border-color);border-radius:var(--border-radius-md);margin-bottom:var(--margin-lg);">
+				${rows.join("")}
+			</div>`);
+
+		wrapper.find(".stage-add-materials").on("click", (event) => {
+			const row = frm.doc.operations.find((d) => d.name === $(event.currentTarget).attr("data-row"));
+			frm.events._prompt_for_raw_materials(frm, row);
+		});
+	},
+
+	get_stage_summary_row(frm, row, can_add) {
+		const escape = frappe.utils.escape_html;
+		const count = (frm.doc.items || []).filter(
+			(item) => item.item_code && cint(item.operation_row_id) === cint(row.idx)
+		).length;
+
+		let [color, status] = ["red", __("No raw materials")];
+		if (count) {
+			[color, status] = [
+				"green",
+				count === 1 ? __("1 raw material") : __("{0} raw materials", [count]),
+			];
+		} else if (row.bom_no) {
+			[color, status] = ["blue", __("From BOM")];
+		}
+
+		const makes = row.finished_good ? escape(row.finished_good) : __("Output Item not set");
+		const last = row.is_final_finished_good
+			? ` <span class="text-muted">(${__("Last Step")})</span>`
+			: "";
+		const add_button =
+			can_add && !count && !row.bom_no
+				? `<button class="btn btn-xs btn-default stage-add-materials" data-row="${row.name}">${__(
+						"Add Raw Materials"
+				  )}</button>`
+				: "";
+
+		const border =
+			row.idx < frm.doc.operations.length ? "border-bottom:1px solid var(--border-color);" : "";
+
+		return `<div style="display:flex;align-items:center;gap:12px;height:40px;padding:0 12px;${border}">
+			<span class="ellipsis" style="flex:2;">${row.idx}. ${escape(row.operation || "")}</span>
+			<span class="ellipsis" style="flex:3;">${__("Makes")} ${makes}${last}</span>
+			<span style="flex:2;"><span class="indicator-pill no-indicator-dot ${color}">${status}</span></span>
+			<span style="flex:0 0 140px;text-align:right;white-space:nowrap;">${add_button}</span>
+		</div>`;
+	},
+
+	quantity(frm) {
+		erpnext.bom.calculate_op_cost(frm.doc);
+		erpnext.bom.calculate_total(frm.doc);
 	},
 
 	with_operations: function (frm) {
@@ -207,6 +293,27 @@ frappe.ui.form.on("BOM", {
 
 	fg_based_operating_cost: function (frm) {
 		frm.set_df_property("with_operations", "hidden", frm.doc.fg_based_operating_cost ? 1 : 0);
+	},
+
+	toggle_with_operations(frm) {
+		if (cint(frappe.boot.sysdefaults.enable_operations_and_job_cards)) {
+			return;
+		}
+
+		frm.toggle_enable("with_operations", frm.doc.with_operations);
+		frm.set_df_property(
+			"with_operations",
+			"description",
+			__("To use operations, enable {0} in {1}.", [
+				`<b>${__("Enable Operations & Job Cards")}</b>`,
+				frappe.utils.get_form_link(
+					"Manufacturing Settings",
+					"Manufacturing Settings",
+					true,
+					__("Manufacturing Settings")
+				),
+			])
+		);
 	},
 
 	onload_post_render: function (frm) {
@@ -232,19 +339,24 @@ frappe.ui.form.on("BOM", {
 
 	default_target_warehouse(frm) {
 		frm.set_value("default_target_storage_location", "");
-		if (frm.doc.default_source_warehouse) {
 			frm.doc.operations.forEach((d) => {
 				if (d.fg_warehouse !== frm.doc.default_target_warehouse) {
 					frappe.model.set_value(d.doctype, d.name, "fg_storage_location", "");
 				}
 				frappe.model.set_value(d.doctype, d.name, "fg_warehouse", frm.doc.default_target_warehouse);
 			});
-		}
+		// Valuation Rate secondary items are valued in this warehouse
+		frm.doc.secondary_items.forEach((d) => {
+			if (d.valuation_type === "Valuation Rate") {
+				erpnext.bom.fetch_secondary_item_cost(frm.doc, d.doctype, d.name);
+			}
+		});
 	},
 
 	refresh(frm) {
 		frm.toggle_enable("item", frm.doc.__islocal);
 
+		frm.trigger("toggle_with_operations");
 		frm.trigger("toggle_fields_for_semi_finished_goods");
 
 		frm.set_indicator_formatter("item_code", function (doc) {
@@ -266,10 +378,7 @@ frappe.ui.form.on("BOM", {
 			frm.add_custom_button(
 				__("Browse BOM"),
 				function () {
-					frappe.route_options = {
-						bom: frm.doc.name,
-					};
-					frappe.set_route("Tree", "BOM");
+					frappe.set_route("bom-browser", frm.doc.name);
 				},
 				__("Actions")
 			);
@@ -536,6 +645,14 @@ frappe.ui.form.on("BOM", {
 						reqd: 1,
 					},
 					{
+						fieldname: "uom",
+						label: __("UOM"),
+						fieldtype: "Link",
+						options: "UOM",
+						in_list_view: 1,
+						read_only: 1,
+					},
+					{
 						fieldname: "source_warehouse",
 						label: __("Source Warehouse"),
 						fieldtype: "Link",
@@ -582,6 +699,7 @@ frappe.ui.form.on("BOM", {
 				item_code: d.item_code,
 				variant_item_code: "",
 				qty: flt(d.qty / frm.doc.quantity) * flt(bom_qty),
+				uom: d.uom,
 				source_warehouse: d.source_warehouse,
 				operation: d.operation,
 			});
@@ -629,6 +747,7 @@ frappe.ui.form.on("BOM", {
 		// instead of keeping the old ones.
 		if (frm.doc.routing && frm.doc.with_operations) {
 			frappe.call({
+				type: "QUERY",
 				doc: frm.doc,
 				method: "get_routing",
 				freeze: true,
@@ -672,24 +791,42 @@ frappe.ui.form.on("BOM Operation", {
 		);
 	},
 
-	bom_no(frm, cdt, cdn) {
-		let row = locals[cdt][cdn];
+	is_final_finished_good(frm) {
+		frm.events.render_stage_summary(frm);
+	},
 
-		if (row.bom_no && row.finished_good) {
-			frappe.call({
-				method: "add_materials_from_bom",
-				doc: frm.doc,
-				args: {
-					finished_good: row.finished_good,
-					bom_no: row.bom_no,
-					operation_row_id: row.idx,
-					qty: row.finished_good_qty,
-				},
-				callback(r) {
-					refresh_field("items");
-				},
-			});
+	operations_add(frm) {
+		frm.events.render_stage_summary(frm);
+	},
+
+	operations_remove(frm) {
+		frm.events.render_stage_summary(frm);
+	},
+
+	async bom_no(frm, cdt, cdn) {
+		let row = locals[cdt][cdn];
+		if (!row.bom_no) return;
+
+		if (!row.finished_good) {
+			const { message } = await frappe.db.get_value("BOM", row.bom_no, "item");
+			await frappe.model.set_value(cdt, cdn, "finished_good", message?.item);
 		}
+
+		frappe.call({
+			method: "add_materials_from_bom",
+			doc: frm.doc,
+			args: {
+				finished_good: row.finished_good,
+				bom_no: row.bom_no,
+				operation_row_id: row.idx,
+				qty: row.finished_good_qty,
+				replace: 1,
+			},
+			callback() {
+				refresh_field("items");
+				frm.events.render_stage_summary(frm);
+			},
+		});
 	},
 });
 
@@ -712,6 +849,11 @@ erpnext.bom.BomController = class BomController extends erpnext.TransactionContr
 		if (child.bom_no) {
 			child.bom_no = "";
 		}
+
+		// the previous item's UOM does not apply to the new item
+		child.uom = "";
+		child.conversion_factor = 0;
+		child.stock_qty = 0;
 
 		if (doc.item == child.item_code) {
 			child.do_not_explode = 1;
@@ -759,6 +901,9 @@ cur_frm.cscript.hour_rate = function (doc) {
 };
 
 cur_frm.cscript.time_in_mins = cur_frm.cscript.hour_rate;
+cur_frm.cscript.batch_size = cur_frm.cscript.hour_rate;
+cur_frm.cscript.set_cost_based_on_bom_qty = cur_frm.cscript.hour_rate;
+cur_frm.cscript.fixed_time = cur_frm.cscript.hour_rate;
 
 cur_frm.cscript.bom_no = function (doc, cdt, cdn) {
 	get_bom_material_detail(doc, cdt, cdn, false);
@@ -776,6 +921,7 @@ var get_bom_material_detail = function (doc, cdt, cdn, secondary_items) {
 	var d = locals[cdt][cdn];
 	if (d.item_code) {
 		return frappe.call({
+			type: "QUERY",
 			doc: doc,
 			method: "get_bom_material_detail",
 			args: {
@@ -840,13 +986,23 @@ erpnext.bom.calculate_op_cost = function (doc) {
 
 	if (doc.with_operations) {
 		doc.operations.forEach((item) => {
-			let operating_cost = flt((flt(item.hour_rate) * flt(item.time_in_mins)) / 60, 2);
-			let base_operating_cost = flt(operating_cost * doc.conversion_rate, 2);
+			let operating_cost = (flt(item.hour_rate) * flt(item.time_in_mins)) / 60;
+			let base_operating_cost = operating_cost * flt(doc.conversion_rate);
+			let cost_per_unit = operating_cost / (flt(item.batch_size) || 1);
+			let base_cost_per_unit = base_operating_cost / (flt(item.batch_size) || 1);
 			frappe.model.set_value("BOM Operation", item.name, {
-				operating_cost: operating_cost,
-				base_operating_cost: base_operating_cost,
+				operating_cost: flt(operating_cost, precision("operating_cost", item)),
+				base_operating_cost: flt(base_operating_cost, precision("base_operating_cost", item)),
+				cost_per_unit: cost_per_unit,
+				base_cost_per_unit: base_cost_per_unit,
 			});
 
+			// as is_costed_per_batch in bom.py
+			const batch_based = doc.__onload?.batch_based_operations?.includes(item.operation);
+			if (!item.fixed_time && (item.set_cost_based_on_bom_qty || batch_based)) {
+				operating_cost = cost_per_unit * flt(doc.quantity);
+				base_operating_cost = base_cost_per_unit * flt(doc.quantity);
+			}
 			doc.operating_cost += operating_cost;
 			doc.base_operating_cost += base_operating_cost;
 		});
@@ -889,8 +1045,35 @@ erpnext.bom.calculate_rm_cost = function (doc) {
 	cur_frm.set_value("base_raw_material_cost", base_total_rm_cost);
 };
 
+// Valuation Rate and Manual rows keep their cost; % of Component Cost rows split the rest
+erpnext.bom.calculate_secondary_items_cost = function (doc) {
+	const rows = doc.secondary_items || [];
+	const cost_precision = precision("raw_material_cost", doc);
+	const has_own_cost = (row) => ["Valuation Rate", "Manual"].includes(row.valuation_type);
+	const own_cost = rows
+		.filter(has_own_cost)
+		.reduce((total, row) => total + flt(row.cost, cost_precision), 0);
+	const allocation_basis = flt(doc.raw_material_cost) - own_cost;
+
+	let total = 0;
+	let base_total = 0;
+	rows.forEach((row) => {
+		row.cost = has_own_cost(row)
+			? flt(row.cost, cost_precision)
+			: flt((allocation_basis * flt(row.cost_allocation_per)) / 100, cost_precision);
+		row.base_cost = flt(row.cost * flt(doc.conversion_rate), cost_precision);
+		total += row.cost;
+		base_total += row.base_cost;
+	});
+
+	doc.secondary_items_cost = total;
+	doc.base_secondary_items_cost = base_total;
+	refresh_field(["secondary_items", "secondary_items_cost", "base_secondary_items_cost"]);
+};
+
 // Calculate Total Cost
 erpnext.bom.calculate_total = function (doc) {
+	erpnext.bom.calculate_secondary_items_cost(doc);
 	var total_cost = flt(doc.operating_cost) + flt(doc.raw_material_cost) - flt(doc.secondary_items_cost);
 	var base_total_cost =
 		flt(doc.base_operating_cost) + flt(doc.base_raw_material_cost) - flt(doc.base_secondary_items_cost);
@@ -1039,9 +1222,24 @@ frappe.ui.form.on("BOM Operation", "operations_remove", function (frm) {
 	erpnext.bom.calculate_total(frm.doc);
 });
 
+frappe.ui.form.on("BOM Item", {
+	items_add(frm) {
+		frm.events.render_stage_summary(frm);
+	},
+
+	item_code(frm) {
+		frm.events.render_stage_summary(frm);
+	},
+
+	operation_row_id(frm) {
+		frm.events.render_stage_summary(frm);
+	},
+});
+
 frappe.ui.form.on("BOM Item", "items_remove", function (frm) {
 	erpnext.bom.calculate_rm_cost(frm.doc);
 	erpnext.bom.calculate_total(frm.doc);
+	frm.events.render_stage_summary(frm);
 });
 
 frappe.tour["BOM"] = [
@@ -1083,33 +1281,58 @@ frappe.ui.form.on("BOM Secondary Item", {
 			frappe.model.set_value(cdt, cdn, { cost: 0, base_cost: 0 });
 		}
 	},
+	process_loss_per(frm, cdt, cdn) {
+		if (locals[cdt][cdn].valuation_type === "Valuation Rate") {
+			erpnext.bom.fetch_secondary_item_cost(frm.doc, cdt, cdn);
+		}
+	},
 });
 
 erpnext.bom.fetch_secondary_item_cost = function (doc, cdt, cdn) {
-	const row = locals[cdt][cdn];
-	if (!row.item_code) return;
+	const args = {
+		item_code: locals[cdt][cdn].item_code,
+		company: doc.company,
+		warehouse: doc.default_target_warehouse || "",
+	};
+	if (!args.item_code) return;
 
+	// not a doc method: its reply syncs back the row as sent, undoing later edits
 	frappe.call({
-		doc: doc,
-		method: "get_bom_material_detail",
-		args: {
-			company: doc.company,
-			item_code: row.item_code,
-			uom: row.uom,
-			stock_uom: row.stock_uom,
-			conversion_factor: row.conversion_factor,
-			warehouse: doc.default_target_warehouse,
-			set_rate_based_on_warehouse: 1,
-			force_valuation_rate: 1,
-			fetch_rate: 1,
-			bom_no: "",
-		},
+		type: "GET",
+		method: "erpnext.manufacturing.doctype.bom.bom.get_secondary_item_valuation_rate",
+		args: args,
 		callback(r) {
-			const cost = flt(r.message.rate) * flt(row.stock_qty);
-			frappe.model.set_value(cdt, cdn, {
-				cost: cost,
-				base_cost: cost * flt(doc.conversion_rate || 1),
-			});
+			const row = locals[cdt][cdn];
+			doc = locals[doc.doctype][doc.name];
+			// the form may have been reloaded meanwhile
+			if (!doc || !row || row.valuation_type !== "Valuation Rate") return;
+
+			// the item, company or warehouse changed while the rate was being fetched
+			if (
+				row.item_code !== args.item_code ||
+				doc.company !== args.company ||
+				(doc.default_target_warehouse || "") !== args.warehouse
+			) {
+				erpnext.bom.fetch_secondary_item_cost(doc, cdt, cdn);
+				return;
+			}
+
+			const loss_qty = Math.min(
+				flt(
+					(flt(row.stock_qty) * flt(row.process_loss_per)) / 100,
+					precision("process_loss_qty", row)
+				),
+				flt(row.stock_qty)
+			);
+			const produced_qty = flt(row.stock_qty) - loss_qty;
+			const conversion_rate = flt(doc.conversion_rate || 1);
+			const cost = (flt(r.message) / conversion_rate) * produced_qty;
+			frappe.model
+				.set_value(cdt, cdn, {
+					cost: cost,
+					base_cost: cost * conversion_rate,
+				})
+				.then(() => erpnext.bom.calculate_total(doc));
 		},
 	});
 };
@@ -1150,8 +1373,7 @@ frappe.ui.form.on("BOM", {
 			title: __("Add Raw Materials"),
 			fields: fields,
 			primary_action_label: __("Add"),
-			primary_action: () => {
-				let values = frm._bom_rm_dialog.get_values();
+			primary_action: (values) => {
 				if (values) {
 					frm.events._add_raw_materials(frm, values);
 					frm._bom_rm_dialog.hide();
@@ -1231,6 +1453,6 @@ frappe.ui.form.on("BOM", {
 				operation_row_id: values.operation_row_id,
 				items: values.items,
 			},
-		});
+		}).then(() => frm.events.render_stage_summary(frm));
 	},
 });

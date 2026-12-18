@@ -9,9 +9,9 @@ const countSource = fs.readFileSync(
 const gridSource = fs.readFileSync(
   new URL("../../../../frappe/frappe/public/js/frappe/form/grid.js", import.meta.url), "utf8"
 );
-const uploadSource = gridSource.slice(
-  gridSource.indexOf("\tsetup_allow_bulk_edit() {"), gridSource.indexOf("\n\tsetup_download() {")
-);
+const importSource = fs.readFileSync(
+  new URL("../../../../frappe/frappe/public/js/frappe/form/grid_import.js", import.meta.url), "utf8"
+).replace("export default class GridImport", "class GridImport");
 const setupFieldsSource = gridSource.slice(
   gridSource.indexOf("\tsetup_fields() {"), gridSource.indexOf("\n\t_apply_mask_overrides() {")
 );
@@ -48,8 +48,10 @@ function upload(fieldnames, rows, stockCount = true, numberFormat = "#,###.##", 
     doctype: "Stock Count",
     docname: "STOCK-COUNT-TEST",
     doc: { items: [], status: "In Progress", docstatus: 0 },
-    fields_dict: { items: { grid } },
+    fields_dict: { items: { grid }, scan_storage_location: {} },
     set_query() {},
+    get_perm: () => true,
+    dirty() {},
     get_docfield: () => grid.df,
     clear_table() { this.doc.items = []; },
     add_child() {
@@ -62,15 +64,20 @@ function upload(fieldnames, rows, stockCount = true, numberFormat = "#,###.##", 
   };
   grid.frm = frm;
   const context = {
-    $: jquery, __: (s) => s, cint: (v) => parseInt(v, 10) || 0, window: {},
+    erpnext: { stock_count: {} },
+    $: jquery, cstr: (v) => String(v ?? ""), __: (s) => s, cint: (v) => typeof v === "boolean" ? Number(v) : parseInt(v, 10) || 0, window: {},
     frappe: {
+      provide() {},
+      get_meta: () => itemMeta,
+      model: { is_value_type: () => true },
+      call({ method }) { assert.equal(method, "erpnext.stock.doctype.inventory_dimension.inventory_dimension.get_inventory_dimensions"); },
       flags: {},
       boot: { sysdefaults: { number_format: numberFormat } },
       defaults: { is_enabled: () => false },
-      ui: { form: { on: (doctype, events) => { handlers[doctype] = events; } },
+      ui: { toast() {}, form: { on: (doctype, events) => { handlers[doctype] = events; } },
         FileUploader: class { constructor(options) { uploader = options; } } },
       meta: { get_docfield: (doctype, fieldname) => doctype === "Stock Count" ? canonicalDocfield : itemMeta.fields.find((field) => field.fieldname === fieldname) },
-      utils: { csv_to_array: JSON.parse, get_decoded_string: (s) => s },
+      utils: { string_to_boolean: (value) => value === "1" || value.toLowerCase() === "true", csv_to_array: JSON.parse, get_decoded_string: (s) => s },
       msgprint() {}, throw(message) { throw Error(message); },
     },
   };
@@ -83,12 +90,18 @@ function upload(fieldnames, rows, stockCount = true, numberFormat = "#,###.##", 
     assert.notEqual(grid.df, initial);
     assert.equal(grid.df, canonicalDocfield);
   }
-  vm.runInNewContext(`({${uploadSource}}).setup_allow_bulk_edit`, context).call(grid);
-  click();
-  assert.equal(uploader.as_dataurl, true);
-  const csv = [["Bulk Edit"], [], fieldnames, [], [], [], ["------"], ...rows];
+  vm.runInNewContext(importSource + "\nglobalThis.GridImport = GridImport;", context);
+  const importer = new context.GridImport(grid);
+  importer.state = {
+    import_type: "Insert New Records",
+    column_map: Object.fromEntries(fieldnames.map((field, i) => [i, field])),
+    skipped_rows: new Set(),
+  };
+  // Count calculation belongs to the importer preview; exercise its real apply
+  // and conversion path with the Stock Count callback registered on the grid.
+  importer.get_import_counts = () => ({ insert: rows.length, update: 0, skip: 0 });
   try {
-    uploader.on_success({ dataurl: JSON.stringify(csv) });
+    importer.apply_rows(rows);
   } catch (error) {
     error.rows = JSON.parse(JSON.stringify(frm.doc.items));
     throw error;

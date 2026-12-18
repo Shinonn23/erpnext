@@ -384,6 +384,7 @@ class TestAllocatedInvoiceSettlement(unittest.TestCase):
 			patch.object(frappe, "session", Row(user="accounting")),
 			patch.object(frappe, "get_doc", return_value=payment),
 			patch.object(frappe, "msgprint"),
+			patch.object(accounts_utils, "update_voucher_outstanding") as update_outstanding,
 			patch(
 				"erpnext.accounts.doctype.payment_request.payment_request.update_payment_requests_as_per_pe_references"
 			),
@@ -395,6 +396,8 @@ class TestAllocatedInvoiceSettlement(unittest.TestCase):
 		self.assertEqual(values["total_amount"], 10700)
 		self.assertNotIn("allocated_amount", values)
 		payment.make_advance_gl_entries.assert_called_once_with(row, cancel=1)
+
+		update_outstanding.assert_called_once_with("Purchase Order", "PO-1", None, None, None)
 
 	def test_current_settlement_reads_lock_invoice_before_references_and_payment(self):
 		doc = self.invoice()
