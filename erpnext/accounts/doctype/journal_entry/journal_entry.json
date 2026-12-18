@@ -23,7 +23,7 @@
   "amended_from",
   "is_system_generated",
   "journal_context_section",
-  "journal_entry_reason",
+  "remark",
   "section_break99",
   "mode_of_payment",
   "cheque_no",
@@ -87,7 +87,6 @@
   "title",
   "column_break3",
   "custom_remark",
-  "remark",
   "user_remark",
   "party_not_required",
   "printing_settings",
@@ -349,7 +348,6 @@
    "search_index": 1
   },
   {
-   "depends_on": "eval:doc.custom_remark || doc.remark",
    "fieldname": "remark",
    "fieldtype": "Small Text",
    "in_global_search": 1,
@@ -357,8 +355,7 @@
    "label": "Remark",
    "no_copy": 1,
    "oldfieldname": "remark",
-   "oldfieldtype": "Small Text",
-   "read_only_depends_on": "eval: !doc.custom_remark"
+   "oldfieldtype": "Small Text"
   },
   {
    "depends_on": "eval:doc.inter_company_journal_entry_reference || doc.voucher_type === 'Inter Company Journal Entry'",
@@ -746,11 +743,6 @@
    "fieldtype": "Select",
    "label": "Journal Entry Purpose",
    "options": "General Entry\nDoubtful Debt Provision"
-  },
-  {
-   "fieldname": "journal_entry_reason",
-   "fieldtype": "Small Text",
-   "label": "Reason for Journal Entry"
   },
   {
    "fieldname": "tax_suspense_clearance",
