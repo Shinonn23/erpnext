@@ -39,6 +39,8 @@ DEBIT_CREDIT_DICT = {
 	"credit_in_transaction_currency": None,
 }
 
+CATEGORIZE_BY_DEPARTMENT = "Categorize by Department"
+
 REVERSED_ENTRY = """CASE WHEN is_cancelled = 1 OR remarks = CONCAT('On cancellation of ', voucher_no)
 	THEN 1 ELSE 0 END"""
 
@@ -317,12 +319,11 @@ def get_conditions(filters):
 		else:
 			conditions.append("posting_date >=%(from_date)s")
 
-	# opening balance calculation is done only if filtered on account/party
-	# so from_date filter is not applied
+	# Include prior entries when filtering by account or party, or showing balances by group.
 	elif not (
 		filters.get("account")
 		or filters.get("party")
-		or filters.get("categorize_by") in ["Categorize by Account", "Categorize by Party"]
+		or filters.get("categorize_by") in ["Categorize by Account", "Categorize by Party", CATEGORIZE_BY_DEPARTMENT]
 	):
 		if not ignore_is_opening:
 			conditions.append("(posting_date >=%(from_date)s or is_opening = 'Yes')")
@@ -440,8 +441,10 @@ def get_translated_labels_for_totals():
 
 
 def get_data_with_opening_closing(filters, account_details, accounting_dimensions, gl_entries):
-	def add_total_to_data(totals, key):
+	def add_total_to_data(totals, key, department=None):
 		row = totals[key]
+		if department is not None:
+			row.department = department
 		row["account"] = labels[key]
 		data.append(row)
 
@@ -473,24 +476,29 @@ def get_data_with_opening_closing(filters, account_details, accounting_dimension
 		)
 		set_total = filters.get("categorize_by") or not filters.voucher_no
 
-		for acc_dict in gle_map.values():
-			if not acc_dict.entries:
+		by_department = filters.get("categorize_by") == CATEGORIZE_BY_DEPARTMENT
+		for group, acc_dict in gle_map.items():
+			if not acc_dict.entries and not (
+				by_department and (acc_dict.totals.opening.debit or acc_dict.totals.opening.credit)
+			):
 				continue
+
+			department = (group or _("No Department")) if by_department else None
 
 			# opening
 			data.append({"debit_in_transaction_currency": None, "credit_in_transaction_currency": None})
 			if set_opening_closing:
-				add_total_to_data(acc_dict.totals, "opening")
+				add_total_to_data(acc_dict.totals, "opening", department)
 
-			data += acc_dict.entries
+			data.extend(acc_dict.entries)
 
 			# totals
 			if set_total:
-				add_total_to_data(acc_dict.totals, "total")
+				add_total_to_data(acc_dict.totals, "total", department)
 
 			# closing
 			if set_opening_closing:
-				add_total_to_data(acc_dict.totals, "closing")
+				add_total_to_data(acc_dict.totals, "closing", department)
 
 		data.append({"debit_in_transaction_currency": None, "credit_in_transaction_currency": None})
 	else:
@@ -531,6 +539,8 @@ def get_totals_dict():
 
 
 def get_group_by_field(group_by):
+	if group_by == CATEGORIZE_BY_DEPARTMENT:
+		return "department"
 	if group_by == "Categorize by Party":
 		return "party"
 	elif group_by in ["Categorize by Voucher (Consolidated)", "Categorize by Account"]:
@@ -544,12 +554,15 @@ def initialize_gle_map(gl_entries, filters):
 	group_by = get_group_by_field(filters.get("categorize_by"))
 
 	for gle in gl_entries:
-		group_by_value = gle.get(group_by)
+		group_by_value = cstr(gle.department) if group_by == "department" else gle.get(group_by)
 		if group_by_value not in gle_map:
 			gle_map[group_by_value] = _dict(
 				totals=get_totals_dict(),
 				entries=[],
 			)
+
+	if group_by == "department":
+		return dict(sorted(gle_map.items(), key=lambda item: (not item[0], item[0])))
 	return gle_map
 
 
@@ -608,7 +621,7 @@ def get_accountwise_gle(filters, accounting_dimensions, gl_entries, gle_map):
 
 	totals = get_totals_dict()
 	for gle in gl_entries:
-		group_by_value = gle.get(group_by)
+		group_by_value = cstr(gle.department) if group_by == "department" else gle.get(group_by)
 		gle.voucher_subtype = _(gle.voucher_subtype)
 		gle.remarks = _(gle.remarks)
 		gle.party_type = _(gle.party_type)
@@ -867,8 +880,13 @@ def get_columns(filters):
 			}
 		)
 
+	if filters.get("categorize_by") == CATEGORIZE_BY_DEPARTMENT:
+		columns.insert(2, {"label": _("Department"), "fieldname": "department", "width": 180})
+
 	if filters.get("include_dimensions"):
 		for dimension in ("Project", "Department", "Territory", "Sales Person"):
+			if dimension == "Department" and filters.get("categorize_by") == CATEGORIZE_BY_DEPARTMENT:
+				continue
 			columns.append(
 				{
 					"label": _(dimension),
@@ -1153,7 +1171,7 @@ def _build_gl_conditions_duckdb(filters):
 	elif not (
 		filters.get("account")
 		or filters.get("party")
-		or filters.get("categorize_by") in ["Categorize by Account", "Categorize by Party"]
+		or filters.get("categorize_by") in ["Categorize by Account", "Categorize by Party", CATEGORIZE_BY_DEPARTMENT]
 	):
 		if not ignore_is_opening:
 			conditions.append("(posting_date >= ? OR is_opening = 'Yes')")
