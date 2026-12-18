@@ -159,6 +159,10 @@
                     <th style="width: 8em; text-align: left;">{%= __("Date") %}</th>
                     <th style="text-align: left;">{%= __("Voucher Details") %}</th>
 
+                    {% if(filters.categorize_by === "Categorize by Department") { %}
+                        <th style="text-align: left;">{%= __("Department") %}</th>
+                    {% } %}
+
                     {% if(filters.show_remarks) { %}
                         <th style="text-align: left;">{%= __("Remarks") %}</th>
                     {% } %}
@@ -215,6 +219,10 @@
 
 							{% } %}
 						</td>
+
+						{% if(filters.categorize_by === "Categorize by Department") { %}
+							<td class="text-left">{%= frappe.utils.escape_html(row.department || "") %}</td>
+						{% } %}
 
 						{% if(filters.show_remarks) { %}
 						<td class="text-left">

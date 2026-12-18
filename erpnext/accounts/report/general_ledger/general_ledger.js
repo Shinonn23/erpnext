@@ -65,7 +65,11 @@ frappe.query_reports["General Ledger"] = {
 			label: __("Voucher No"),
 			fieldtype: "Data",
 			on_change: function () {
-				frappe.query_report.set_filter_value("categorize_by", "Categorize by Voucher (Consolidated)");
+				if (
+					frappe.query_report.get_filter_value("categorize_by") !== "Categorize by Department"
+				) {
+					frappe.query_report.set_filter_value("categorize_by", "Categorize by Voucher (Consolidated)");
+				}
 			},
 		},
 		{
@@ -145,6 +149,10 @@ frappe.query_reports["General Ledger"] = {
 				{
 					label: __("Categorize by Account"),
 					value: "Categorize by Account",
+				},
+				{
+					label: __("Categorize by Department"),
+					value: "Categorize by Department",
 				},
 				{
 					label: __("Categorize by Party"),
