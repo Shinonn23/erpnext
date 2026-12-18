@@ -66,7 +66,9 @@ frappe.query_reports["General Ledger"] = {
 			fieldtype: "Data",
 			on_change: function () {
 				if (
-					frappe.query_report.get_filter_value("categorize_by") !== "Categorize by Department"
+					!["Categorize by Department", "Categorize by Department (Consolidated)"].includes(
+						frappe.query_report.get_filter_value("categorize_by")
+					)
 				) {
 					frappe.query_report.set_filter_value("categorize_by", "Categorize by Voucher (Consolidated)");
 				}
@@ -153,6 +155,10 @@ frappe.query_reports["General Ledger"] = {
 				{
 					label: __("Categorize by Department"),
 					value: "Categorize by Department",
+				},
+				{
+					label: __("Categorize by Department (Consolidated)"),
+					value: "Categorize by Department (Consolidated)",
 				},
 				{
 					label: __("Categorize by Party"),

@@ -40,6 +40,8 @@ DEBIT_CREDIT_DICT = {
 }
 
 CATEGORIZE_BY_DEPARTMENT = "Categorize by Department"
+DEPARTMENT_CONSOLIDATED = "Categorize by Department (Consolidated)"
+DEPARTMENT_GROUPINGS = (CATEGORIZE_BY_DEPARTMENT, DEPARTMENT_CONSOLIDATED)
 
 REVERSED_ENTRY = """CASE WHEN is_cancelled = 1 OR remarks = CONCAT('On cancellation of ', voucher_no)
 	THEN 1 ELSE 0 END"""
@@ -323,7 +325,7 @@ def get_conditions(filters):
 	elif not (
 		filters.get("account")
 		or filters.get("party")
-		or filters.get("categorize_by") in ["Categorize by Account", "Categorize by Party", CATEGORIZE_BY_DEPARTMENT]
+		or filters.get("categorize_by") in ["Categorize by Account", "Categorize by Party", *DEPARTMENT_GROUPINGS]
 	):
 		if not ignore_is_opening:
 			conditions.append("(posting_date >=%(from_date)s or is_opening = 'Yes')")
@@ -476,7 +478,7 @@ def get_data_with_opening_closing(filters, account_details, accounting_dimension
 		)
 		set_total = filters.get("categorize_by") or not filters.voucher_no
 
-		by_department = filters.get("categorize_by") == CATEGORIZE_BY_DEPARTMENT
+		by_department = filters.get("categorize_by") in DEPARTMENT_GROUPINGS
 		for group, acc_dict in gle_map.items():
 			if not acc_dict.entries and not (
 				by_department and (acc_dict.totals.opening.debit or acc_dict.totals.opening.credit)
@@ -539,7 +541,7 @@ def get_totals_dict():
 
 
 def get_group_by_field(group_by):
-	if group_by == CATEGORIZE_BY_DEPARTMENT:
+	if group_by in DEPARTMENT_GROUPINGS:
 		return "department"
 	if group_by == "Categorize by Party":
 		return "party"
@@ -570,7 +572,9 @@ def get_accountwise_gle(filters, accounting_dimensions, gl_entries, gle_map):
 	entries = []
 	consolidated_gle = {}
 	group_by = get_group_by_field(filters.get("categorize_by"))
-	group_by_voucher_consolidated = filters.get("categorize_by") == "Categorize by Voucher (Consolidated)"
+	categorize_by = filters.get("categorize_by")
+	group_by_voucher_consolidated = categorize_by == "Categorize by Voucher (Consolidated)"
+	consolidate_by_department = categorize_by == DEPARTMENT_CONSOLIDATED
 
 	if filters.get("show_net_values_in_party_account"):
 		account_type_map = get_account_type_map(filters.get("company"))
@@ -639,7 +643,7 @@ def get_accountwise_gle(filters, accounting_dimensions, gl_entries, gle_map):
 			update_value_in_dict(totals, "closing", gle, True)
 
 		elif gle.posting_date <= to_date or (cstr(gle.is_opening) == "Yes" and show_opening_entries):
-			if not group_by_voucher_consolidated:
+			if not (group_by_voucher_consolidated or consolidate_by_department):
 				update_value_in_dict(gle_map[group_by_value].totals, "total", gle)
 				update_value_in_dict(gle_map[group_by_value].totals, "closing", gle)
 				update_value_in_dict(totals, "total", gle)
@@ -647,7 +651,7 @@ def get_accountwise_gle(filters, accounting_dimensions, gl_entries, gle_map):
 
 				gle_map[group_by_value].entries.append(gle)
 
-			elif group_by_voucher_consolidated:
+			else:
 				keylist = [
 					gle.get("posting_date"),
 					gle.get("voucher_type"),
@@ -657,16 +661,20 @@ def get_accountwise_gle(filters, accounting_dimensions, gl_entries, gle_map):
 					gle.get("party"),
 				]
 
-				if immutable_ledger:
+				if consolidate_by_department:
+					keylist.insert(0, group_by_value)
+					if filters.get("add_values_in_transaction_currency"):
+						keylist.append(gle.transaction_currency)
+				elif immutable_ledger:
 					keylist.append(gle.get("creation"))
 
 				if filters.get("include_dimensions"):
 					for dim in accounting_dimensions:
 						keylist.append(gle.get(dim))
 					keylist.append(gle.get("cost_center"))
-					keylist.extend(
-						gle.get(dim) for dim in ("project", "department", "territory", "sales_person")
-					)
+					keylist.extend(gle.get(dim) for dim in ("project", "territory", "sales_person"))
+					if not consolidate_by_department:
+						keylist.append(gle.department)
 
 				key = tuple(keylist)
 				if key not in consolidated_gle:
@@ -690,10 +698,16 @@ def get_accountwise_gle(filters, accounting_dimensions, gl_entries, gle_map):
 				if val := gle.get(dimension):
 					gle[dimension] = _(val)
 
-	for value in consolidated_gle.values():
+	for key, value in consolidated_gle.items():
+		if consolidate_by_department:
+			group = gle_map[key[0]]
+			update_value_in_dict(group.totals, "total", value)
+			update_value_in_dict(group.totals, "closing", value)
+			group.entries.append(value)
+		else:
+			entries.append(value)
 		update_value_in_dict(totals, "total", value)
 		update_value_in_dict(totals, "closing", value)
-		entries.append(value)
 
 	return totals, entries
 
@@ -880,12 +894,12 @@ def get_columns(filters):
 			}
 		)
 
-	if filters.get("categorize_by") == CATEGORIZE_BY_DEPARTMENT:
+	if filters.get("categorize_by") in DEPARTMENT_GROUPINGS:
 		columns.insert(2, {"label": _("Department"), "fieldname": "department", "width": 180})
 
 	if filters.get("include_dimensions"):
 		for dimension in ("Project", "Department", "Territory", "Sales Person"):
-			if dimension == "Department" and filters.get("categorize_by") == CATEGORIZE_BY_DEPARTMENT:
+			if dimension == "Department" and filters.get("categorize_by") in DEPARTMENT_GROUPINGS:
 				continue
 			columns.append(
 				{
@@ -1171,7 +1185,7 @@ def _build_gl_conditions_duckdb(filters):
 	elif not (
 		filters.get("account")
 		or filters.get("party")
-		or filters.get("categorize_by") in ["Categorize by Account", "Categorize by Party", CATEGORIZE_BY_DEPARTMENT]
+		or filters.get("categorize_by") in ["Categorize by Account", "Categorize by Party", *DEPARTMENT_GROUPINGS]
 	):
 		if not ignore_is_opening:
 			conditions.append("(posting_date >= ? OR is_opening = 'Yes')")

@@ -152,6 +152,7 @@
 		</div>
     {% } %}
 
+    {% var by_department = ["Categorize by Department", "Categorize by Department (Consolidated)"].includes(filters.categorize_by); %}
     <div class="report-table">
         <table>
             <thead>
@@ -159,7 +160,7 @@
                     <th style="width: 8em; text-align: left;">{%= __("Date") %}</th>
                     <th style="text-align: left;">{%= __("Voucher Details") %}</th>
 
-                    {% if(filters.categorize_by === "Categorize by Department") { %}
+                    {% if(by_department) { %}
                         <th style="text-align: left;">{%= __("Department") %}</th>
                     {% } %}
 
@@ -220,7 +221,7 @@
 							{% } %}
 						</td>
 
-						{% if(filters.categorize_by === "Categorize by Department") { %}
+						{% if(by_department) { %}
 							<td class="text-left">{%= frappe.utils.escape_html(row.department || "") %}</td>
 						{% } %}
 
