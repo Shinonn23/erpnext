@@ -1138,11 +1138,16 @@ class JournalEntry(AccountsController):
 		if self.get("custom_remark"):
 			return
 
+		if self.cheque_no and not self.cheque_date:
+			msgprint(_("Please enter Reference date"), raise_exception=frappe.MandatoryError)
+
+		previous = self.get_doc_before_save()
+		if self.remark and (not previous or self.remark != previous.remark):
+			self.custom_remark = 1
+			return
+
 		if self.cheque_no:
-			if self.cheque_date:
-				r.append(_("Reference #{0} dated {1}").format(self.cheque_no, formatdate(self.cheque_date)))
-			else:
-				msgprint(_("Please enter Reference date"), raise_exception=frappe.MandatoryError)
+			r.append(_("Reference #{0} dated {1}").format(self.cheque_no, formatdate(self.cheque_date)))
 
 		for d in self.get("accounts"):
 			if d.reference_type == "Sales Invoice" and d.credit:
